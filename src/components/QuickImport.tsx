@@ -65,6 +65,9 @@ export function QuickLink() {
       <button type="submit" className="btn primary" disabled={!url || busy}>
         <Icon name="play" size={16} /> {t('quick.read')}
       </button>
+      <button type="button" className="btn ghost" disabled={!url || busy} onClick={() => url && void quickImport(url, { raw: true })} title={t('quick.raw.hint')}>
+        <Icon name="image" size={16} /> {t('quick.raw')}
+      </button>
     </form>
   );
 }

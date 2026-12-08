@@ -2998,3 +2998,83 @@ svg .art-bubble {
 .font-serif {
   font-family: Georgia, 'Times New Roman', serif;
 }
+
+/* ---------- reading aloud with ElevenLabs ---------- */
+
+.voice-notice {
+  max-width: min(92vw, 520px);
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 14px;
+  background: rgba(15, 14, 20, 0.9);
+  color: #fff;
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  text-align: left;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+}
+.eleven-cast li {
+  grid-template-areas: 'dot name gender' 'voice voice actions';
+}
+.cast-desc {
+  display: block;
+  font-weight: 400;
+  font-size: 0.78rem;
+  white-space: normal;
+}
+.eleven-voice {
+  grid-area: voice;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+.eleven-actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.voice-picker {
+  max-width: 600px;
+}
+.voice-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.voice-filters input:not([type='checkbox']) {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.voice-results {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  max-height: 45vh;
+  overflow: auto;
+}
+.voice-results .list-row {
+  padding: 8px 4px;
+  min-height: 48px;
+}
+.quick-link .btn.ghost {
+  white-space: nowrap;
+}
+@media (max-width: 520px) {
+  .quick-link {
+    flex-wrap: wrap;
+  }
+  .quick-link .quick-field {
+    flex-basis: 100%;
+  }
+  .quick-link .btn {
+    flex: 1;
+    justify-content: center;
+  }
+}

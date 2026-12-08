@@ -1,0 +1,189 @@
+/**
+ * The sound of reading aloud with expressive voices: the lines, the sounds
+ * of the actions and a background ambience, mixed with the Web Audio API.
+ * The ambience is lowered while a line is said, and changes with a
+ * crossfade. The audio context is opened from a tap (iOS plays nothing
+ * otherwise), then everything can start on its own.
+ */
+import { getSettings } from './settings';
+
+let ctx: AudioContext | null = null;
+let master: GainNode;
+let voiceBus: GainNode;
+let sfxBus: GainNode;
+let ambienceBus: GainNode;
+let ambience: { id: string; source: AudioBufferSourceNode; gain: GainNode } | null = null;
+const live = new Set<AudioBufferSourceNode>();
+const decoded = new Map<string, Promise<AudioBuffer>>();
+
+/** Ambience level while a line is said, relative to its own. */
+const DUCK = 0.45;
+
+export function stageAvailable(): boolean {
+  return typeof window !== 'undefined' && ('AudioContext' in window || 'webkitAudioContext' in window);
+}
+
+/** Opens the audio from a tap. */
+export function unlockStage(): void {
+  if (!stageAvailable()) return;
+  if (!ctx) {
+    const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    ctx = new Ctor();
+    master = ctx.createGain();
+    master.connect(ctx.destination);
+    voiceBus = ctx.createGain();
+    sfxBus = ctx.createGain();
+    ambienceBus = ctx.createGain();
+    voiceBus.connect(master);
+    sfxBus.connect(master);
+    ambienceBus.connect(master);
+  }
+  // Heard even with the ring switch on silent, like a video (iOS 17 Audio Session API).
+  const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+  if (session) {
+    try {
+      session.type = 'playback';
+    } catch {
+      /* refused while another app holds the audio */
+    }
+  }
+  void ctx.resume().catch(() => undefined);
+  // A silent sound started inside the tap: some WebKit versions need it.
+  const silent = ctx.createBuffer(1, 1, 22050);
+  const src = ctx.createBufferSource();
+  src.buffer = silent;
+  src.connect(master);
+  src.start();
+  applyVolumes();
+}
+
+/** The volumes of the settings, applied now. */
+export function applyVolumes(): void {
+  if (!ctx) return;
+  const s = getSettings().eleven;
+  voiceBus.gain.value = s.voiceVolume;
+  sfxBus.gain.value = s.sfxVolume;
+  ambienceBus.gain.value = s.ambienceVolume;
+}
+
+/** Decoded audio of some bytes (kept by key: a sound used again is not decoded again). */
+export function decode(key: string, bytes: ArrayBuffer): Promise<AudioBuffer> {
+  if (!ctx) return Promise.reject(new Error('Audio non ouvert'));
+  let job = decoded.get(key);
+  if (!job) {
+    // decodeAudioData takes the buffer over: a copy is given.
+    job = ctx.decodeAudioData(bytes.slice(0));
+    decoded.set(key, job);
+    job.catch(() => decoded.delete(key));
+    // Lines are not reused much: the memory of old ones is freed.
+    if (decoded.size > 80) decoded.delete(decoded.keys().next().value as string);
+  }
+  return job;
+}
+
+function play(buffer: AudioBuffer, bus: GainNode, gain = 1): AudioBufferSourceNode {
+  const src = ctx!.createBufferSource();
+  src.buffer = buffer;
+  const g = ctx!.createGain();
+  g.gain.value = gain;
+  src.connect(g);
+  g.connect(bus);
+  live.add(src);
+  src.onended = () => live.delete(src);
+  src.start();
+  return src;
+}
+
+function duck(on: boolean): void {
+  if (!ctx || !ambience) return;
+  const now = ctx.currentTime;
+  const level = getSettings().eleven.ambienceVolume * (on ? DUCK : 1);
+  ambienceBus.gain.cancelScheduledValues(now);
+  ambienceBus.gain.setTargetAtTime(level, now, on ? 0.08 : 0.35);
+}
+
+/** Says a line; resolves when it is said, or at once when `signal` stops it. */
+export function playLine(buffer: AudioBuffer, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (!ctx || signal.aborted) return resolve();
+    void ctx.resume().catch(() => undefined);
+    duck(true);
+    const src = play(buffer, voiceBus);
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+      duck(false);
+      resolve();
+    };
+    const stop = () => {
+      try {
+        src.stop();
+      } catch {
+        /* already ended */
+      }
+      finish();
+    };
+    src.addEventListener('ended', finish);
+    // In case "ended" never comes (context suspended by the system).
+    const timer = setTimeout(finish, buffer.duration * 1000 + 1500);
+    signal.addEventListener('abort', stop, { once: true });
+  });
+}
+
+/** Plays a sound effect; returns its length in seconds. */
+export function playEffect(buffer: AudioBuffer, gain = 1): number {
+  if (!ctx) return 0;
+  void ctx.resume().catch(() => undefined);
+  play(buffer, sfxBus, gain);
+  return buffer.duration;
+}
+
+/** The background ambience (null: silence), with a crossfade. The same one goes on. */
+export function setAmbience(id: string | null, buffer?: AudioBuffer, gain = 1): void {
+  if (!ctx) return;
+  if (ambience && ambience.id === id) return;
+  const now = ctx.currentTime;
+  if (ambience) {
+    const old = ambience;
+    old.gain.gain.setTargetAtTime(0, now, 0.6);
+    setTimeout(() => {
+      try {
+        old.source.stop();
+      } catch {
+        /* already stopped */
+      }
+    }, 3000);
+    ambience = null;
+  }
+  if (!id || !buffer) return;
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.loop = true;
+  const g = ctx.createGain();
+  g.gain.value = 0;
+  g.gain.setTargetAtTime(gain, now, 0.8);
+  source.connect(g);
+  g.connect(ambienceBus);
+  source.start();
+  ambience = { id, source, gain: g };
+}
+
+export function currentAmbience(): string | null {
+  return ambience?.id ?? null;
+}
+
+/** Stops every sound (the ambience fades out). */
+export function stopStage(): void {
+  for (const src of live) {
+    try {
+      src.stop();
+    } catch {
+      /* already ended */
+    }
+  }
+  live.clear();
+  setAmbience(null);
+}

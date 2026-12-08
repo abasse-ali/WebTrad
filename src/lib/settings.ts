@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { DEFAULT_SPEED } from './autoscroll';
-import type { LlmSettings, Settings } from './types';
+import type { ElevenSettings, LlmSettings, Settings } from './types';
 
 const KEY = 'webtrad.settings.v1';
 
@@ -122,6 +122,17 @@ const defaultLlm: LlmSettings = {
   model: LLM_PRESETS[0].model,
 };
 
+export const DEFAULT_ELEVEN: ElevenSettings = {
+  apiKey: '',
+  model: '',
+  sfx: true,
+  ambience: true,
+  voiceVolume: 1,
+  sfxVolume: 0.7,
+  ambienceVolume: 0.35,
+  reserve: 1500,
+};
+
 export const DEFAULT_SETTINGS: Settings = {
   v: 4,
   uiLang: browserUiLang(),
@@ -140,6 +151,8 @@ export const DEFAULT_SETTINGS: Settings = {
   background: true,
   scrollSpeed: DEFAULT_SPEED,
   voiceRate: 1,
+  voiceEngine: 'device',
+  eleven: DEFAULT_ELEVEN,
 };
 
 function load(): Settings {
@@ -160,7 +173,8 @@ function load(): Settings {
     // A model the provider retired: every request was refused.
     if (llm.preset === 'nvidia' && RETIRED_MODELS.has(llm.model)) llm.model = NVIDIA_MODEL;
     if (llm.proofModel && RETIRED_MODELS.has(llm.proofModel)) llm.proofModel = '';
-    return { ...DEFAULT_SETTINGS, ...parsed, v: 4, llm };
+    const eleven = { ...DEFAULT_ELEVEN, ...(parsed.eleven ?? {}) };
+    return { ...DEFAULT_SETTINGS, ...parsed, v: 4, llm, eleven };
   } catch {
     return DEFAULT_SETTINGS;
   }

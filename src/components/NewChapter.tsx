@@ -45,6 +45,7 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
   const [tab, setTab] = useState<'files' | 'urls'>(initialUrl || handoff ? 'urls' : 'files');
   const [images, setImages] = useState<ImportedImage[]>([]);
   const [title, setTitle] = useState('');
+  const [raw, setRaw] = useState(false);
   const [source, setSource] = useState(settings.sourceLang);
   const [target, setTarget] = useState(settings.targetLang);
   // Images sent by the bookmark stay listed: on an iPhone they can be copied into the home-screen app.
@@ -191,7 +192,7 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
   const start = async () => {
     if (images.length === 0) return;
     // Must run inside the click: lets the browser download its translation model.
-    warmUpTranslator(source, target);
+    if (!raw) warmUpTranslator(source, target);
     setBusy(t('common.loading'));
     setError(null);
     try {
@@ -205,8 +206,9 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
         origin: link.origin,
         nextUrl: link.next,
         coverBlob,
+        raw,
       });
-      void startChapter(chapter.id);
+      if (!raw) void startChapter(chapter.id);
       navigate(`/read/${encodeURIComponent(chapter.id)}`);
     } catch (err) {
       const message = (err as Error).message;
@@ -374,8 +376,15 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
         <p className="muted small">
           {t('new.engine', { engine: engineLabel })} · <a href="#/settings">{t('nav.settings')}</a>
         </p>
+        <label className="check">
+          <input type="checkbox" checked={raw} onChange={(e) => setRaw(e.target.checked)} />
+          <span>
+            {t('new.raw')}
+            <small className="block muted">{t('new.raw.hint')}</small>
+          </span>
+        </label>
         <button ref={startButton} className="btn primary big" disabled={images.length === 0 || busy !== null} onClick={start}>
-          <Icon name="sparkles" /> {t('new.start')}
+          <Icon name={raw ? 'play' : 'sparkles'} /> {t(raw ? 'new.startRaw' : 'new.start')}
         </button>
       </section>
     </div>

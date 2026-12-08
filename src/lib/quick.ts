@@ -99,19 +99,21 @@ export interface QuickOptions {
   title?: string;
   targetLang?: string;
   layout?: Chapter['layout'];
+  /** Read as it is, without translating. */
+  raw?: boolean;
 }
 
 export async function quickImport(url: string, options: QuickOptions = {}): Promise<void> {
   const settings = getSettings();
   const targetLang = options.targetLang ?? settings.targetLang;
   const t = (key: MessageKey, vars?: Record<string, string | number>) => translate(settings.uiLang, key, vars);
-  warmUpTranslator(settings.sourceLang, targetLang);
+  if (!options.raw) warmUpTranslator(settings.sourceLang, targetLang);
   controller?.abort();
   const own = new AbortController();
   controller = own;
   const progress = (done: number, total: number) => set({ url, message: t('new.fetching', { done, total }) });
   set({ url, message: t('new.readingPage') });
-  logInfo('import', `Lecture rapide demandée : ${url}`);
+  logInfo('import', `Lecture rapide demandée${options.raw ? ' (sans traduire)' : ''} : ${url}`);
   try {
     let found: (UrlImportResult & { page?: string }) | null;
     const viaBrowser = () => importFromBrowser(url, browserLabels(t), progress, true);
@@ -144,8 +146,9 @@ export async function quickImport(url: string, options: QuickOptions = {}): Prom
       origin: found.page ?? (isImageUrl(url) ? undefined : url),
       nextUrl: found.nextUrl,
       coverBlob: found.coverBlob,
+      raw: options.raw,
     });
-    void startChapter(chapter.id);
+    if (!options.raw) void startChapter(chapter.id);
     set(null);
     navigate(`/read/${encodeURIComponent(chapter.id)}`);
   } catch (err) {

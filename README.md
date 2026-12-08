@@ -132,6 +132,30 @@ Le bouton haut-parleur du lecteur lit le chapitre bulle par bulle, avec une **vo
 
 Sur iPhone, des voix plus naturelles se téléchargent dans Réglages › Accessibilité › Contenu énoncé › Voix.
 
+### Comme un animé : voix ElevenLabs, bruitages et ambiance
+
+Dans *Réglages › Lecture à voix haute*, choisissez **ElevenLabs** et collez votre clé (le compte gratuit, 10 000
+crédits par mois, suffit pour 2 à 4 chapitres) :
+
+- **Mise en scène par l’IA** : avant de lire une page, votre IA de traduction (celle des Réglages, sans crédit
+  ElevenLabs) dit qui parle, **comment** chaque réplique est jouée (colère, chuchotement, rire, peur, sarcasme…), les
+  **bruitages** des actions dessinées (coups, pas, portes, téléphone, explosion…) et l’**ambiance** de la scène
+  (pluie, ville, forêt, foule…). C’est fait une fois par page et gardé (`src/lib/direction.ts`).
+- **Une voix ElevenLabs par personnage**, jouée avec ces émotions (modèles Eleven v4/v3). Elle est choisie
+  automatiquement parmi les voix du compte (genre, âge, description donnée par l’IA), et se change dans
+  *Voix des personnages* : **Mes voix**, la **bibliothèque** ElevenLabs, ou **Créer** une voix à partir d’une
+  description (« young man, arrogant, deep voice, anime dub »), à écouter avant de la garder. Une voix clonée sur
+  elevenlabs.io (où l’on confirme avoir les droits sur la voix) apparaît dans *Mes voix*.
+- **Bruitages et ambiance** tirés d’un catalogue fixe (`src/lib/sfx.ts`) : chaque son n’est créé qu’**une fois**
+  puis réutilisé dans tous les chapitres ; l’ambiance tourne en boucle sous les voix, baisse quand on parle et
+  change avec la scène (`src/lib/stage.ts`, Web Audio).
+- **Crédits ménagés** : tout ce qui est créé est gardé sur l’appareil (relire ne coûte rien, `src/lib/clips.ts`) ;
+  aucun nouveau son sous la « réserve pour les voix » ; quand les crédits sont épuisés, les voix de l’appareil
+  prennent le relais sans interrompre la lecture.
+
+Sur le site web, ElevenLabs peut refuser les appels venant d’un navigateur ; l’application iPhone passe par le
+réseau de l’iPhone.
+
 ## Utilisation
 
 ```bash
@@ -162,6 +186,10 @@ d’un autre site sans son accord (CORS) ; WebTrad essaie donc, dans l’ordre :
 
 Les images du chapitre sont repérées automatiquement (elles partagent le même dossier ; logos, pubs et images
 minuscules sont écartés) et le titre est déduit de la page.
+
+**Lire tel quel** : le bouton *Sans traduire* (à côté de *Lire*), ou la case *Ne pas traduire* de l’import, ouvre
+le chapitre tel qu’il est, sans OCR ni traduction (chapitre déjà en français, ou à lire en VO). Le lecteur propose
+*Traduire* si l’on change d’avis ; le chapitre suivant s’importe de la même façon.
 
 L’adresse `…/#/new?url=<adresse du chapitre>` ouvre directement l’import sur ce lien (c’est ce qu’utilise le bouton
 « Importer le chapitre suivant »).

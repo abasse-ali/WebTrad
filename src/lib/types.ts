@@ -26,6 +26,8 @@ export interface Chapter {
   stats?: { done: number; errors: number; total: number };
   /** How it is laid out: a vertical webtoon, a manga read right to left, a comic read left to right. */
   layout?: ComicLayout;
+  /** Read as it is: imported without OCR nor translation (the pages are shown as they came). */
+  raw?: boolean;
 }
 
 export type ComicLayout = 'webtoon' | 'manga' | 'comic';
@@ -112,6 +114,28 @@ export interface Bubble {
   kind?: 'dialogue' | 'thought' | 'narration' | 'sign';
 }
 
+/** A sound heard while reading aloud, played just before the text `before` ("" = after the page's last text). */
+export interface SoundCue {
+  before: string;
+  /** Id in the sound catalog (sfx.ts). */
+  sound: string;
+}
+
+/**
+ * How a page is played when read aloud with expressive voices, found once by
+ * the AI (direction.ts): the delivery of each text, the sounds of the
+ * actions, the background ambience.
+ */
+export interface PageDirection {
+  /** Version of the direction (asked again when it changes). */
+  v: number;
+  /** Delivery of each text, by bubble id: ElevenLabs audio tags ("[angry] [shouting]"). */
+  lines: Record<string, { tags?: string }>;
+  sounds: SoundCue[];
+  /** Background ambience id (sfx.ts), "none" for silence, undefined to keep the previous one. */
+  ambience?: string;
+}
+
 export interface Page {
   id: string;
   chapterId: string;
@@ -127,6 +151,8 @@ export interface Page {
   /** Incremented on every change (cheap equality check for the UI). */
   rev?: number;
   bubbles: Bubble[];
+  /** Reading aloud with expressive voices: delivery, sounds and ambience of the page. */
+  direction?: PageDirection;
 }
 
 export type ProviderId = 'auto' | 'chrome' | 'google' | 'mymemory' | 'llm';
@@ -136,6 +162,23 @@ export type ThemeId = 'auto' | 'light' | 'dark';
 /** `original`: capitals when the source lettering is in capitals. */
 export type LetterCase = 'original' | 'upper' | 'normal';
 export type ReaderMode = 'translated' | 'original' | 'compare';
+/** Voices of reading aloud: the device's own, or ElevenLabs' expressive ones. */
+export type VoiceEngine = 'device' | 'eleven';
+
+export interface ElevenSettings {
+  apiKey: string;
+  /** Text-to-speech model; empty: the most expressive one of the account. */
+  model: string;
+  /** Sounds of the actions drawn (impacts, steps, doors…). */
+  sfx: boolean;
+  /** Background ambience of the scenes (rain, city, forest…). */
+  ambience: boolean;
+  voiceVolume: number;
+  sfxVolume: number;
+  ambienceVolume: number;
+  /** Credits kept for the voices: no new sound is made below this. */
+  reserve: number;
+}
 
 export interface LlmSettings {
   preset: string;
@@ -190,4 +233,7 @@ export interface Settings {
   scrollSpeed: number;
   /** Reading aloud: speed of the voices (1 = normal). */
   voiceRate: number;
+  /** Reading aloud: device voices or ElevenLabs. */
+  voiceEngine: VoiceEngine;
+  eleven: ElevenSettings;
 }
