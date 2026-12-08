@@ -515,6 +515,8 @@ export async function createChapter(input: {
   nextUrl?: string;
   coverBlob?: Blob;
   layout?: Chapter['layout'];
+  /** Read as it is: no OCR, no translation (the pages are ready at once). */
+  raw?: boolean;
 }): Promise<Chapter> {
   const chapterId = uid();
   const pages: Page[] = [];
@@ -533,7 +535,7 @@ export async function createChapter(input: {
       width: size.width,
       height: size.height,
       blob: image.blob,
-      status: 'pending',
+      status: input.raw ? 'done' : 'pending',
       bubbles: [],
     });
   }
@@ -554,6 +556,7 @@ export async function createChapter(input: {
     origin: input.origin,
     nextUrl: input.nextUrl,
     layout: input.layout,
+    ...(input.raw ? { raw: true, stats: { done: pages.length, errors: 0, total: pages.length } } : {}),
   };
   const known = await seriesCoverOf(chapter.title).catch(() => undefined);
   if (known?.chosen || (known && !chapter.seriesCover)) {

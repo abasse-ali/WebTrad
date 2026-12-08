@@ -18,6 +18,14 @@ export interface CastMember {
   /** Voice given for reading aloud (its name), with its pitch. */
   voice?: string;
   pitch?: number;
+  /** How the character sounds, as the AI described it ("young man, calm, deep voice"). */
+  voiceDesc?: string;
+  /** "child", "teen", "young adult", "adult", "old". */
+  age?: string;
+  /** ElevenLabs voice given to the character (chosen by the reader or given automatically). */
+  eleven?: { id: string; name: string; chosen?: boolean };
+  /** NVIDIA Magpie speaker given to the character ("Aria", "Pascal"…). */
+  magpie?: { speaker: string; chosen?: boolean };
 }
 
 type Store = Record<string, Record<string, CastMember>>;
@@ -106,6 +114,9 @@ export function resetVoices(title: string): void {
   for (const m of Object.values(cast)) {
     delete m.voice;
     delete m.pitch;
+    // ElevenLabs voices chosen by the reader are kept; the automatic ones are given again.
+    if (!m.eleven?.chosen) delete m.eleven;
+    if (!m.magpie?.chosen) delete m.magpie;
   }
   save(store);
 }

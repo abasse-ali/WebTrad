@@ -6,6 +6,15 @@ import { logInfo } from '../lib/log';
 import { isRunning } from '../lib/pipeline';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { ensureSpeakers, needsSpeakers, readable } from '../lib/speakers';
+import { ensureDirection, needsDirection } from '../lib/direction';
+import { accountCredits, dubActive, estimateCost, isMainCharacter, lineAudio, magpieLine, magpieReady, soundAudio, soundsActive } from '../lib/dub';
+import { ElevenError } from '../lib/eleven';
+import { MagpieError } from '../lib/magpie';
+import { MagpieCast } from './MagpieCast';
+import { AMBIENCES, SOUNDS } from '../lib/sfx';
+import { applyVolumes, currentAmbience, decode, playEffect, playLine, setAmbience, stopStage, unlockStage } from '../lib/stage';
+import { logWarn } from '../lib/log';
+import { ElevenCast } from './ElevenCast';
 import type { Bubble, Chapter, Page } from '../lib/types';
 import {
   loadVoices,
@@ -51,6 +60,7 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
   const [now, setNow] = useState<{ page: Page; bubble: Bubble; key: string } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [castOpen, setCastOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
   // The chapter and texts change while reading (pages saved, characters
@@ -117,7 +127,84 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
       });
     }
     if (signal.aborted) return;
+    // Expressive voices (ElevenLabs, NVIDIA), sounds and ambience, or the device's voices.
+    const engine = getSettings().voiceEngine;
+    const dub = dubActive();
+    const magpie = magpieReady(chapter.targetLang);
+    const fx = soundsActive();
+    const staged = engine !== 'device' && (dub || magpie || fx.sfx || fx.ambience);
+    if (staged) applyVolumes();
+    // A voice that failed for good (credits spent, key refused) is left for the next one.
+    let elevenOff = false;
+    let magpieOff = false;
+    /** Who says a line: ElevenLabs, NVIDIA's voices, or the device's. */
+    const providerFor = (b: Bubble): 'eleven' | 'magpie' | 'device' => {
+      const nv = magpie && !magpieOff;
+      if (engine === 'eleven' && dub && !elevenOff) {
+        // Credits saved: ElevenLabs for the main characters, NVIDIA for the others and the narration.
+        if (getSettings().eleven.mixNvidia && nv && !isMainCharacter(chapter.title, b)) return 'magpie';
+        return 'eleven';
+      }
+      return engine !== 'device' && nv ? 'magpie' : 'device';
+    };
+    const audioFor = (prov: 'eleven' | 'magpie', p: Page, b: Bubble, s?: AbortSignal) => (prov === 'eleven' ? lineAudio(chapter, p, b, s) : magpieLine(chapter, p, b, s));
     let { page, item } = pos.current ?? fromScreen();
+    if (dub && engine === 'eleven') {
+      // What the rest of the chapter costs, against the credits left.
+      void accountCredits().then((c) => {
+        if (!c || signal.aborted) return;
+        const need = estimateCost(pagesRef.current, page, (b) => providerFor(b) === 'eleven');
+        if (need > c.left) setNotice(t(magpie ? 'reader.voice.credits.lowNvidia' : 'reader.voice.credits.low', { need, left: c.left }));
+      });
+    }
+    const sayWithDevice = async (b: Bubble) => {
+      const text = spokenText(b.translation);
+      const pick = voiceForSpeaker(chapter.title, speakerOfBubble(b), b.gender, voices.current, b.speaker);
+      await speak(text, chapter.targetLang, prosody(text, b.kind, pick), getSettings().voiceRate, signal);
+    };
+    /** The sounds of the page that come before the text `before` ("" = after its last text). */
+    const playCues = async (p: Page, before: string) => {
+      if (!fx.sfx) return;
+      for (const cue of p.direction?.sounds ?? []) {
+        if (cue.before !== before || signal.aborted) continue;
+        // A sound still being made is not waited for long: the reading goes on.
+        const bytes = await Promise.race([soundAudio('sfx', cue.sound), new Promise<undefined>((r) => setTimeout(() => r(undefined), 1500))]);
+        if (!bytes || signal.aborted) continue;
+        try {
+          const length = playEffect(await decode(`sfx:${cue.sound}`, bytes), SOUNDS[cue.sound]?.gain ?? 1);
+          await new Promise((r) => setTimeout(r, Math.min(length * 600, 900)));
+        } catch {
+          /* undecodable sound: skipped */
+        }
+      }
+    };
+    /** The ambience of the page (kept when the page says nothing of it). */
+    const ambienceOf = (p: Page) => {
+      if (!fx.ambience) return;
+      const id = p.direction?.ambience;
+      if (id === undefined || id === currentAmbience()) return;
+      if (id === 'none') return setAmbience(null);
+      void soundAudio('ambience', id).then(async (bytes) => {
+        if (!bytes || signal.aborted) return;
+        setAmbience(id, await decode(`ambience:${id}`, bytes), AMBIENCES[id]?.gain ?? 1);
+      });
+    };
+    /** Sounds and the next lines made ahead, while this one is said. */
+    const prepare = (p: Page, items: Bubble[], from: number) => {
+      if (fx.sfx) for (const cue of p.direction?.sounds ?? []) void soundAudio('sfx', cue.sound);
+      for (const b of items.slice(from, from + 2)) {
+        const prov = providerFor(b);
+        if (prov !== 'device') void audioFor(prov, p, b).catch(() => undefined);
+      }
+    };
+    /** Says a line with a voice made on a server; false when that voice could not say it. */
+    const sayWith = async (prov: 'eleven' | 'magpie', p: Page, b: Bubble): Promise<boolean> => {
+      const line = await audioFor(prov, p, b, signal);
+      if (!line) return false;
+      const rate = prov === 'magpie' ? Math.min(1.25, Math.max(0.85, getSettings().voiceRate)) : 1;
+      await playLine(await decode(line.key, line.bytes), signal, rate);
+      return true;
+    };
     while (page < pagesRef.current.length) {
       let p = pagesRef.current[page];
       // A page still being translated: its turn comes once it is done. Not
@@ -135,7 +222,15 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
         if (signal.aborted) return;
         p = pagesRef.current[page];
       }
-      if (needsSpeakers(p)) {
+      if (staged && needsDirection(p)) {
+        // Who speaks and how, the sounds and the ambience (the AI, once per page).
+        setStatus(t('reader.voice.direction'));
+        try {
+          p = await ensureDirection(p, chapter, signal);
+        } catch {
+          if (signal.aborted) return;
+        }
+      } else if (!staged && needsSpeakers(p)) {
         setStatus(t('reader.voice.cast'));
         try {
           p = await ensureSpeakers(p, chapter, signal);
@@ -145,10 +240,15 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
       }
       setStatus(null);
       if (signal.aborted) return;
-      // The characters of the next page are found while this one is read.
+      // The next page is prepared while this one is read.
       const next = pagesRef.current[page + 1];
-      if (next && next.status === 'done' && needsSpeakers(next)) void ensureSpeakers(next, chapter).catch(() => undefined);
+      if (next && next.status === 'done') {
+        if (staged && needsDirection(next)) void ensureDirection(next, chapter).catch(() => undefined);
+        else if (!staged && needsSpeakers(next)) void ensureSpeakers(next, chapter).catch(() => undefined);
+      }
+      ambienceOf(p);
       const items = readable(p.bubbles, chapter.layout);
+      prepare(p, items, item);
       // A page without text: shown for a moment as the reading goes on to
       // the next one (it stayed on the last bubble read, as if stuck).
       if (items.length === 0 && p.status === 'done') {
@@ -161,20 +261,52 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
         pos.current = { page, item };
         const b = items[item];
         const key = speakerOfBubble(b);
+        await playCues(p, b.id);
+        if (signal.aborted) return;
         setNow({ page: p, bubble: b, key });
         scrollTo(p, b);
-        const text = spokenText(b.translation);
-        const pick = voiceForSpeaker(chapter.title, key, b.gender, voices.current, b.speaker);
-        await speak(text, chapter.targetLang, prosody(text, b.kind, pick), getSettings().voiceRate, signal);
+        const prov = providerFor(b);
+        if (prov !== 'device') {
+          // A line not made yet takes a moment: said so after a short while.
+          const slow = setTimeout(() => setStatus(t('reader.voice.making')), 900);
+          prepare(p, items, item + 1);
+          if (item + 1 >= items.length && next?.direction) prepare(next, readable(next.bubbles, chapter.layout), 0);
+          let said = false;
+          try {
+            said = await sayWith(prov, p, b);
+          } catch (err) {
+            if (signal.aborted) return;
+            if (err instanceof ElevenError && (err.code === 'quota' || err.code === 'auth')) {
+              elevenOff = true;
+              setNotice(t(err.code === 'quota' ? (magpie ? 'reader.voice.eleven.quotaNvidia' : 'reader.voice.eleven.quota') : 'reader.voice.eleven.auth'));
+            }
+            if (err instanceof MagpieError && err.code === 'auth') {
+              magpieOff = true;
+              setNotice(t('reader.voice.nvidia.auth'));
+            }
+            logWarn('voix', `Voix ${prov === 'eleven' ? 'ElevenLabs' : 'NVIDIA'} indisponible : ${(err as Error).message.slice(0, 140)}`);
+            // The next voice of the chain says this line.
+            const again = providerFor(b);
+            if (again !== 'device' && again !== prov) said = await sayWith(again, p, b).catch(() => false);
+          } finally {
+            clearTimeout(slow);
+            setStatus(null);
+          }
+          if (signal.aborted) return;
+          if (!said) await sayWithDevice(b);
+        } else await sayWithDevice(b);
         if (signal.aborted) return;
         await new Promise((r) => setTimeout(r, GAP_MS));
         if (signal.aborted) return;
       }
+      await playCues(p, '');
+      if (signal.aborted) return;
       page++;
       item = 0;
     }
     // The end of the chapter.
     pos.current = null;
+    setAmbience(null);
     setNow(null);
     setState('pause');
     setStatus(t('reader.voice.end'));
@@ -186,12 +318,14 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
     else {
       run.current?.abort();
       stopSpeaking();
+      stopStage();
     }
   }, [state, play]);
   useEffect(
     () => () => {
       run.current?.abort();
       stopSpeaking();
+      stopStage();
     },
     [],
   );
@@ -219,6 +353,7 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
   const toggle = () => {
     if (state === 'play') return setState('pause');
     unlockSpeech();
+    unlockStage();
     setStatus(null);
     // Scrolled away while paused: reading goes on from what is on screen.
     const p = pos.current ? pagesRef.current[pos.current.page] : undefined;
@@ -229,6 +364,7 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
 
   const step = (by: number) => {
     unlockSpeech();
+    unlockStage();
     const cur = pos.current ?? fromScreen();
     let { page, item } = { page: cur.page, item: cur.item + by };
     const list = pagesRef.current;
@@ -283,6 +419,11 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
     <>
       {now && state === 'play' && <div ref={mark} className="voice-mark" style={{ '--hue': hue } as CSSProperties} aria-hidden="true" />}
       <div className="voice-panel">
+        {notice && (
+          <button className="voice-notice" onClick={() => setNotice(null)} title={t('common.close')}>
+            {notice}
+          </button>
+        )}
         {(status || who) && (
           <button className="voice-who" style={{ '--hue': hue } as CSSProperties} onClick={() => setCastOpen(true)} title={t('reader.voice.cast.title')}>
             {status ?? (
@@ -319,15 +460,20 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
           </button>
         </div>
       </div>
-      {castOpen && (
-        <CastDialog
-          chapter={chapter}
-          voices={voices.current}
-          onClose={() => setCastOpen(false)}
-          onPause={() => setState('pause')}
-          t={t}
-        />
-      )}
+      {castOpen &&
+        (getSettings().voiceEngine === 'eleven' && dubActive() ? (
+          <ElevenCast chapter={chapter} onClose={() => setCastOpen(false)} onPause={() => setState('pause')} />
+        ) : getSettings().voiceEngine !== 'device' && magpieReady(chapter.targetLang) ? (
+          <MagpieCast chapter={chapter} onClose={() => setCastOpen(false)} onPause={() => setState('pause')} />
+        ) : (
+          <CastDialog
+            chapter={chapter}
+            voices={voices.current}
+            onClose={() => setCastOpen(false)}
+            onPause={() => setState('pause')}
+            t={t}
+          />
+        ))}
     </>
   );
 }

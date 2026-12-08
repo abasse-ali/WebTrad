@@ -14,6 +14,7 @@ import type { FontId, LetterCase, OcrEngine, ProviderId, ThemeId } from '../lib/
 import { Icon } from './Icon';
 import { checkNow, installNow, type UpdateStatus } from '../lib/update';
 import { LangSelect } from './LangSelect';
+import { VoiceSettings } from './VoiceSettings';
 
 const PROVIDERS: ProviderId[] = ['auto', 'chrome', 'google', 'mymemory', 'llm'];
 
@@ -424,6 +425,8 @@ export function SettingsPage() {
           {modelsError && <p className="small error">{modelsError}</p>}
         </section>
       )}
+
+      <VoiceSettings />
 
       <section className="panel">
         <h2>{t('settings.render')}</h2>

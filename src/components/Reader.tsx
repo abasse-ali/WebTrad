@@ -26,6 +26,7 @@ import { LangSelect } from './LangSelect';
 import { PageView } from './PageView';
 import { ReadAloud } from './ReadAloud';
 import { unlockSpeech } from '../lib/voices';
+import { unlockStage } from '../lib/stage';
 
 const NO_BUSY: string[] = [];
 /** Scroll distance in one direction that hides or brings back the top bar. */
@@ -58,6 +59,7 @@ export function Reader({ id }: { id: string }) {
   const [voiceOn, setVoiceOn] = useState(false);
   const startVoice = () => {
     unlockSpeech();
+    unlockStage();
     setAuto('off');
     setVoiceOn(true);
   };
@@ -450,6 +452,14 @@ export function Reader({ id }: { id: string }) {
     void startChapter(id, { pageIds: pages.filter((p) => p.status === 'done' && p.bubbles.length > 0).map((p) => p.id), proofreadOnly: true });
   };
 
+  /** A chapter imported without translation: translated now. */
+  const translateRaw = async () => {
+    if (!pages) return;
+    await patchChapter(id, { raw: false });
+    for (const p of pages) await patchPage(p.id, { bubbles: [], status: 'pending', error: undefined });
+    void startChapter(id, { pageIds: pages.map((p) => p.id) });
+  };
+
   const reanalyseAll = async () => {
     setMenuOpen(false);
     if (!pages || !window.confirm(t('reader.reanalyseConfirm'))) return;
@@ -507,7 +517,7 @@ export function Reader({ id }: { id: string }) {
     download: 'reader.phase.download',
   };
   const progress = running && job && job.total > 0 ? (job.done + job.failed) / job.total : 0;
-  const hasStatus = running || (pending > 0 && Boolean(pages)) || exporting !== null || notice !== null || editing;
+  const hasStatus = running || (pending > 0 && Boolean(pages)) || exporting !== null || notice !== null || editing || (chapter?.raw === true && !running);
   // Anything the reader must see or is interacting with keeps the bar in place.
   const pinned = editing || menuOpen || langOpen || renameOpen || exportOpen || draft !== null || exporting !== null || attention;
   const hidden = barHidden && !pinned;
@@ -655,6 +665,14 @@ export function Reader({ id }: { id: string }) {
 
         {hasStatus && (
           <div className="reader-status" role="status">
+            {chapter?.raw && !running && (
+              <span className="row gap">
+                {t('reader.raw')}
+                <button className="btn small primary" onClick={() => void translateRaw()}>
+                  <Icon name="sparkles" size={14} /> {t('reader.raw.translate')}
+                </button>
+              </span>
+            )}
             {running && job && (
               <span>
                 {job.total === 0
@@ -733,7 +751,7 @@ export function Reader({ id }: { id: string }) {
                   onClick={(e) => {
                     // Like a reading app: straight to the next chapter, translated as it opens.
                     e.preventDefault();
-                    void quickImport(nextImport);
+                    void quickImport(nextImport, { raw: chapter?.raw });
                   }}
                 >
                   <Icon name="download" />
