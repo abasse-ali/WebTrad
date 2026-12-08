@@ -3,6 +3,7 @@ import { formatBytes, useT } from '../i18n';
 import { clearClips, clipsSize } from '../lib/clips';
 import { accountCredits, forgetAccountVoices } from '../lib/dub';
 import { listTtsModels, type Credits, type ElevenModel } from '../lib/eleven';
+import { nvidiaKey } from '../lib/magpie';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { applyVolumes } from '../lib/stage';
 import type { ElevenSettings, VoiceEngine } from '../lib/types';
@@ -52,15 +53,37 @@ export function VoiceSettings() {
         <span>{t('settings.voice.engine')}</span>
         <select value={s.voiceEngine} onChange={(ev) => updateSettings({ voiceEngine: ev.target.value as VoiceEngine })}>
           <option value="device">{t('settings.voice.engine.device')}</option>
+          <option value="nvidia">{t('settings.voice.engine.nvidia')}</option>
           <option value="eleven">{t('settings.voice.engine.eleven')}</option>
         </select>
       </label>
       {s.voiceEngine === 'device' && <p className="muted small">{t('settings.voice.device.hint')}</p>}
 
-      {s.voiceEngine === 'eleven' && (
+      {s.voiceEngine !== 'device' && (
         <>
           <label className="field">
-            <span>{t('settings.eleven.key')}</span>
+            <span>{t('settings.nvidia.key')}</span>
+            <input
+              type="password"
+              value={s.ttsNvidiaKey ?? ''}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={nvidiaKey() && !s.ttsNvidiaKey ? t('settings.nvidia.key.fromAi') : 'nvapi-…'}
+              onChange={(ev) => updateSettings({ ttsNvidiaKey: ev.target.value })}
+            />
+          </label>
+          <p className="muted small">{t(nvidiaKey() ? 'settings.nvidia.hint' : 'settings.nvidia.noKey')}</p>
+          {s.voiceEngine === 'eleven' && (
+            <label className="check">
+              <input type="checkbox" checked={e.mixNvidia} onChange={(ev) => setEleven({ mixNvidia: ev.target.checked })} />
+              <span>
+                {t('settings.eleven.mix')}
+                <small className="block muted">{t('settings.eleven.mix.hint')}</small>
+              </span>
+            </label>
+          )}
+          <label className="field">
+            <span>{t(s.voiceEngine === 'eleven' ? 'settings.eleven.key' : 'settings.eleven.keySounds')}</span>
             <input
               type="password"
               value={e.apiKey}
@@ -89,18 +112,22 @@ export function VoiceSettings() {
           </div>
           {error && <p className="error small">{error}</p>}
 
-          <label className="field">
-            <span>{t('settings.eleven.model')}</span>
-            <select value={e.model} onChange={(ev) => setEleven({ model: ev.target.value })}>
-              <option value="">{t('settings.eleven.model.auto')}</option>
-              {(models ?? (e.model ? [{ id: e.model, name: e.model }] : [])).map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <p className="muted small">{t('settings.eleven.model.hint')}</p>
+          {s.voiceEngine === 'eleven' && (
+            <>
+              <label className="field">
+                <span>{t('settings.eleven.model')}</span>
+                <select value={e.model} onChange={(ev) => setEleven({ model: ev.target.value })}>
+                  <option value="">{t('settings.eleven.model.auto')}</option>
+                  {(models ?? (e.model ? [{ id: e.model, name: e.model }] : [])).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="muted small">{t('settings.eleven.model.hint')}</p>
+            </>
+          )}
 
           <label className="check">
             <input type="checkbox" checked={e.sfx} onChange={(ev) => setEleven({ sfx: ev.target.checked })} />

@@ -131,6 +131,7 @@ export const DEFAULT_ELEVEN: ElevenSettings = {
   sfxVolume: 0.7,
   ambienceVolume: 0.35,
   reserve: 1500,
+  mixNvidia: true,
 };
 
 export const DEFAULT_SETTINGS: Settings = {

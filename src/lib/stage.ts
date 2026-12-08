@@ -81,9 +81,10 @@ export function decode(key: string, bytes: ArrayBuffer): Promise<AudioBuffer> {
   return job;
 }
 
-function play(buffer: AudioBuffer, bus: GainNode, gain = 1): AudioBufferSourceNode {
+function play(buffer: AudioBuffer, bus: GainNode, gain = 1, rate = 1): AudioBufferSourceNode {
   const src = ctx!.createBufferSource();
   src.buffer = buffer;
+  src.playbackRate.value = rate;
   const g = ctx!.createGain();
   g.gain.value = gain;
   src.connect(g);
@@ -102,13 +103,13 @@ function duck(on: boolean): void {
   ambienceBus.gain.setTargetAtTime(level, now, on ? 0.08 : 0.35);
 }
 
-/** Says a line; resolves when it is said, or at once when `signal` stops it. */
-export function playLine(buffer: AudioBuffer, signal: AbortSignal): Promise<void> {
+/** Says a line (faster or slower with `rate`); resolves when it is said, or at once when `signal` stops it. */
+export function playLine(buffer: AudioBuffer, signal: AbortSignal, rate = 1): Promise<void> {
   return new Promise((resolve) => {
     if (!ctx || signal.aborted) return resolve();
     void ctx.resume().catch(() => undefined);
     duck(true);
-    const src = play(buffer, voiceBus);
+    const src = play(buffer, voiceBus, 1, rate);
     let done = false;
     const finish = () => {
       if (done) return;
@@ -128,7 +129,7 @@ export function playLine(buffer: AudioBuffer, signal: AbortSignal): Promise<void
     };
     src.addEventListener('ended', finish);
     // In case "ended" never comes (context suspended by the system).
-    const timer = setTimeout(finish, buffer.duration * 1000 + 1500);
+    const timer = setTimeout(finish, (buffer.duration / rate) * 1000 + 1500);
     signal.addEventListener('abort', stop, { once: true });
   });
 }

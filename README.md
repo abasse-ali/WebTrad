@@ -153,8 +153,16 @@ crédits par mois, suffit pour 2 à 4 chapitres) :
   aucun nouveau son sous la « réserve pour les voix » ; quand les crédits sont épuisés, les voix de l’appareil
   prennent le relais sans interrompre la lecture.
 
-Sur le site web, ElevenLabs peut refuser les appels venant d’un navigateur ; l’application iPhone passe par le
-réseau de l’iPhone.
+**Voix NVIDIA gratuites (Magpie TTS)** : *Réglages › Lecture à voix haute › NVIDIA Magpie* lit avec la clé NVIDIA
+gratuite (celle du moteur IA est reprise) : 10 voix françaises, chacune avec des variantes jouées (colère, tristesse,
+peur, joie, calme…) choisies d’après le ton trouvé par la mise en scène (`src/lib/magpie.ts`). En mode ElevenLabs,
+**Économiser les crédits** garde ElevenLabs pour les 4 personnages principaux et donne les voix NVIDIA aux autres et
+à la narration ; quand les crédits ElevenLabs sont épuisés, NVIDIA lit tout. La chaîne est donc
+ElevenLabs → NVIDIA → voix de l’appareil, sans jamais couper la lecture. Les bruitages et l’ambiance restent faits par
+ElevenLabs (clé facultative en mode NVIDIA).
+
+Sur le site web, ElevenLabs et NVIDIA peuvent refuser les appels venant d’un navigateur ; l’application iPhone passe
+par le réseau de l’iPhone.
 
 ## Utilisation
 

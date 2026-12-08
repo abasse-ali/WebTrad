@@ -162,8 +162,8 @@ export type ThemeId = 'auto' | 'light' | 'dark';
 /** `original`: capitals when the source lettering is in capitals. */
 export type LetterCase = 'original' | 'upper' | 'normal';
 export type ReaderMode = 'translated' | 'original' | 'compare';
-/** Voices of reading aloud: the device's own, or ElevenLabs' expressive ones. */
-export type VoiceEngine = 'device' | 'eleven';
+/** Voices of reading aloud: the device's own, NVIDIA's (free), or ElevenLabs' expressive ones. */
+export type VoiceEngine = 'device' | 'nvidia' | 'eleven';
 
 export interface ElevenSettings {
   apiKey: string;
@@ -178,6 +178,8 @@ export interface ElevenSettings {
   ambienceVolume: number;
   /** Credits kept for the voices: no new sound is made below this. */
   reserve: number;
+  /** Credits saved: ElevenLabs for the main characters only, NVIDIA's voices for the others and the narration. */
+  mixNvidia: boolean;
 }
 
 export interface LlmSettings {
@@ -233,7 +235,9 @@ export interface Settings {
   scrollSpeed: number;
   /** Reading aloud: speed of the voices (1 = normal). */
   voiceRate: number;
-  /** Reading aloud: device voices or ElevenLabs. */
+  /** Reading aloud: device voices, NVIDIA or ElevenLabs. */
   voiceEngine: VoiceEngine;
   eleven: ElevenSettings;
+  /** NVIDIA key for the voices; empty: the one of the AI settings. */
+  ttsNvidiaKey?: string;
 }

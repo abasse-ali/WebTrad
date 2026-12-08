@@ -12,6 +12,7 @@ import { castOf, isNarrator, speakerKey, updateMember, type CastMember } from '.
 import { getClip, hashKey, putClip, type ClipKind } from './clips';
 import { bestModel, credits, listTtsModels, myVoices, soundEffect, speech, takesTags, type Credits, type ElevenVoice } from './eleven';
 import { logInfo, logWarn } from './log';
+import { SPEAKER_GENDER, magpieLocale, nvidiaKey, speakersFor, synthesize, voiceName } from './magpie';
 import { getSettings } from './settings';
 import { AMBIENCES, SOUNDS } from './sfx';
 import type { Bubble, Chapter, Page } from './types';
@@ -29,11 +30,29 @@ export function dubActive(): boolean {
   return getSettings().voiceEngine === 'eleven' && elevenKey() !== '';
 }
 
-/** Sounds of the actions and ambiences are played. */
+/** NVIDIA's voices can be used (a key and a language they speak). */
+export function magpieReady(lang: string): boolean {
+  return getSettings().voiceEngine !== 'device' && nvidiaKey() !== '' && magpieLocale(lang) !== undefined;
+}
+
+/** Sounds of the actions and ambiences are played (made by ElevenLabs, with either voices). */
 export function soundsActive(): { sfx: boolean; ambience: boolean } {
   const s = getSettings();
-  const on = elevenKey() !== '' && s.voiceEngine === 'eleven';
+  const on = elevenKey() !== '' && s.voiceEngine !== 'device';
   return { sfx: on && s.eleven.sfx, ambience: on && s.eleven.ambience };
+}
+
+/** How many characters count as "main" (ElevenLabs voices when credits are saved). */
+const MAIN_CHARACTERS = 4;
+
+/** One of the characters seen most in the series. */
+export function isMainCharacter(title: string, b: Pick<Bubble, 'speaker' | 'kind'>): boolean {
+  if (!b.speaker || isNarrator(b.speaker) || b.kind === 'narration' || b.kind === 'sign') return false;
+  const key = speakerKey(b.speaker);
+  return castOf(title)
+    .filter((m) => m.key !== NARRATOR && !isNarrator(m.label))
+    .slice(0, MAIN_CHARACTERS)
+    .some((m) => m.key === key);
 }
 
 // --- one request at a time or two (the free plan allows 2 at once) ---------------
@@ -78,10 +97,10 @@ function spend(n: number): void {
 }
 
 /** Credits a chapter would cost from a page on (lines not made yet are not known: all counted). */
-export function estimateCost(pages: Page[], from = 0): number {
+export function estimateCost(pages: Page[], from = 0, counts: (b: Bubble) => boolean = () => true): number {
   let chars = 0;
   for (const p of pages.slice(from)) {
-    for (const b of p.bubbles) if (!b.hidden && b.seam !== 'prev') chars += spokenText(b.translation).length;
+    for (const b of p.bubbles) if (!b.hidden && b.seam !== 'prev' && counts(b)) chars += spokenText(b.translation).length;
   }
   return chars;
 }
@@ -233,6 +252,60 @@ export async function sampleAudio(voiceId: string, text: string, language: strin
   const model = await speechModel();
   const key = `sample:${hashKey(`${model}|${voiceId}|${text}`)}`;
   return kept(key, 'sample', () => speech(elevenKey(), voiceId, text, { model, language }), text.length);
+}
+
+// --- NVIDIA Magpie (free) ---------------------------------------------------------------
+
+/** Speakers preferred for the narration, calm first. */
+const NARRATOR_SPEAKERS = ['Pascal', 'Louise', 'Aria'];
+
+/**
+ * The Magpie speaker of a character: the one chosen or given before, else a
+ * speaker of their gender used by the fewest characters of the series.
+ */
+export async function magpieSpeakerOf(title: string, b: Pick<Bubble, 'speaker' | 'gender' | 'kind'>, lang: string): Promise<string | undefined> {
+  const speakers = Object.keys(await speakersFor(lang));
+  if (speakers.length === 0) return undefined;
+  const named = Boolean(b.speaker) && !isNarrator(b.speaker);
+  const narrator = b.kind === 'narration' || b.kind === 'sign' || (Boolean(b.speaker) && !named) || (!b.speaker && !b.gender);
+  const key = narrator ? NARRATOR : named ? speakerKey(b.speaker!) : '';
+  const cast = castOf(title);
+  const member = key ? cast.find((m) => m.key === key) : undefined;
+  if (member?.magpie && speakers.includes(member.magpie.speaker)) return member.magpie.speaker;
+  let pick: string;
+  if (narrator) pick = NARRATOR_SPEAKERS.find((s) => speakers.includes(s)) ?? speakers[0];
+  else {
+    const gender = member?.gender ?? b.gender;
+    const pool = speakers.filter((s) => !gender || SPEAKER_GENDER[s] === gender);
+    const uses = (s: string) => cast.filter((m) => m.magpie?.speaker === s).length;
+    // Narration has its own voice: characters get the others first.
+    const narratorVoice = cast.find((m) => m.key === NARRATOR)?.magpie?.speaker;
+    pick = [...(pool.length > 0 ? pool : speakers)].sort((a, z) => uses(a) + (a === narratorVoice ? 5 : 0) - (uses(z) + (z === narratorVoice ? 5 : 0)))[0];
+  }
+  if (key) updateMember(title, key, { magpie: { speaker: pick } }, narrator ? 'Narrateur' : b.speaker);
+  return pick;
+}
+
+/** A line said by NVIDIA's voice of its character, acted with the variant matching its tone (made once, then kept). */
+export async function magpieLine(chapter: Chapter, page: Page, b: Bubble, signal?: AbortSignal): Promise<LineAudio> {
+  const locale = magpieLocale(chapter.targetLang);
+  if (!locale) throw new Error(`Pas de voix NVIDIA pour « ${chapter.targetLang} »`);
+  const speakers = await speakersFor(chapter.targetLang);
+  const speaker = await magpieSpeakerOf(chapter.title, b, chapter.targetLang);
+  if (!speaker) throw new Error('Aucune voix NVIDIA');
+  const voice = voiceName(locale, speaker, speakers[speaker] ?? [], page.direction?.lines[b.id]?.tags);
+  const text = spokenText(b.translation);
+  const key = `line:${hashKey(`magpie|${voice}|${text}`)}`;
+  const bytes = await kept(key, 'line', () => synthesize(text, locale, voice, nvidiaKey(), signal), 0);
+  return { key, bytes };
+}
+
+/** A sample said by a Magpie speaker. */
+export async function magpieSample(speaker: string, text: string, lang: string): Promise<ArrayBuffer> {
+  const locale = magpieLocale(lang);
+  if (!locale) throw new Error(`Pas de voix NVIDIA pour « ${lang} »`);
+  const voice = voiceName(locale, speaker, []);
+  return kept(`sample:${hashKey(`magpie|${voice}|${text}`)}`, 'sample', () => synthesize(text, locale, voice), 0);
 }
 
 /** Credits a new sound may cost (sound effects are billed by the second). */
