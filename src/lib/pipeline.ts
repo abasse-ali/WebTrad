@@ -22,7 +22,7 @@ import { looksLikeSpeech, isDrawnEffect, isScreenChat, isSeriesTitle, isSoundEff
 import { seriesOf } from './series';
 import { charactersFor, rememberSpeakers } from './cast';
 import { alignToBubbles } from './align';
-import { AUTO, normaliseSourceCode, sourceLanguage } from './languages';
+import { AUTO, normaliseSourceCode, sameLanguage, sourceLanguage } from './languages';
 import type { Bubble, Chapter, Page } from './types';
 
 // --- job state store ----------------------------------------------------------
@@ -2202,6 +2202,21 @@ export async function proofreadChapter(
   return fixed;
 }
 
+/**
+ * A chapter already in the language it would be translated into: shown as it
+ * is, with no OCR nor translation (the texts found so far are dropped, they
+ * would only be lettered over themselves). The next chapters of the series
+ * are imported the same way.
+ */
+async function readAsIs(chapter: Chapter): Promise<void> {
+  for (const p of await getPages(chapter.id)) {
+    if (p.status !== 'done' || p.bubbles.length > 0 || p.error) await patchPage(p.id, { status: 'done', bubbles: [], error: undefined, stalled: 0 });
+  }
+  await patchChapter(chapter.id, { raw: true, sameLanguage: true });
+  await refreshStats(chapter.id);
+  logInfo('job', `« ${chapter.title} » est déjà en ${chapter.targetLang} : affiché tel quel, sans traduction`, { langue: chapter.sourceLang });
+}
+
 export function startChapter(chapterId: string, opts: StartOptions = {}): Promise<void> {
   if (isRunning(chapterId)) return Promise.resolve();
   const controller = new AbortController();
@@ -2233,6 +2248,16 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
         message: progress !== undefined ? `${message} ${Math.round(progress * 100)}%` : message,
       }),
     );
+    // Already in the target language: nothing to read nor translate.
+    const asIs = async (): Promise<boolean> => {
+      if (opts.proofreadOnly || !sameLanguage(chapter.sourceLang, chapter.targetLang)) return false;
+      await readAsIs(chapter);
+      setOcrStatusListener(null);
+      setJob(chapterId, { running: false, phase: 'idle', pageIndex: null, message: undefined });
+      controllers.delete(chapterId);
+      return true;
+    };
+    if (await asIs()) return;
     // Local OCR needs the language up front; the AI vision mode reports it itself.
     if (chapter.sourceLang === AUTO && todo.length > 0 && !visionEnabled() && !opts.translateOnly) {
       const dStart = performance.now();
@@ -2241,6 +2266,7 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
       chapter.sourceLang = code;
       chapter.autoSource = true;
       await patchChapter(chapterId, { sourceLang: code, autoSource: true });
+      if (await asIs()) return;
     }
     let done = 0;
     let failed = 0;
@@ -2416,6 +2442,7 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
       return proofreadChapter(chapter, batch, controller.signal, !last);
     };
     const startedAt = Date.now();
+    let sameFound = false;
     const worker = async (n: number) => {
       while (nextPage < units.length && !controller.signal.aborted && !stopped) {
         // The provider refused a request for going too fast: one page at a
@@ -2431,6 +2458,12 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
         }
         const unit = units[nextPage++];
         if ((await doUnit(unit)) === 'stop') return;
+        // The AI said the chapter is already in the target language: the rest is not sent.
+        if (!opts.translateOnly && !opts.proofreadOnly && sameLanguage(chapter.sourceLang, chapter.targetLang)) {
+          sameFound = true;
+          controller.abort();
+          return;
+        }
         if (proofreads && nextPage < units.length)
           proofing = proofing.then(() =>
             proofreadSoFar(false).catch((err) => {
@@ -2442,6 +2475,13 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
     if (opts.proofreadOnly) done = todo.length;
     else await Promise.all(Array.from({ length: Math.min(parallel, todo.length) }, (_, n) => worker(n)));
     await proofing;
+    if (sameFound) {
+      await readAsIs(chapter);
+      setOcrStatusListener(null);
+      setJob(chapterId, { running: false, phase: 'idle', pageIndex: null, message: undefined });
+      controllers.delete(chapterId);
+      return;
+    }
     if (done > 0 && !controller.signal.aborted && !stopped && (visionEnabled() || st.provider === 'llm')) {
       setJob(chapterId, { phase: 'translate', pageIndex: null, message: 'Relecture des traductions…' });
       try {

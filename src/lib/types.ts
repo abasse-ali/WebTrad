@@ -28,6 +28,8 @@ export interface Chapter {
   layout?: ComicLayout;
   /** Read as it is: imported without OCR nor translation (the pages are shown as they came). */
   raw?: boolean;
+  /** Read as it is because it is already in the target language (found when it was processed). */
+  sameLanguage?: boolean;
 }
 
 export type ComicLayout = 'webtoon' | 'manga' | 'comic';

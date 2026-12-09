@@ -27,6 +27,7 @@ import { PageView } from './PageView';
 import { ReadAloud } from './ReadAloud';
 import { unlockSpeech } from '../lib/voices';
 import { unlockStage } from '../lib/stage';
+import { displayName } from '../lib/languages';
 
 const NO_BUSY: string[] = [];
 /** Scroll distance in one direction that hides or brings back the top bar. */
@@ -455,7 +456,7 @@ export function Reader({ id }: { id: string }) {
   /** A chapter imported without translation: translated now. */
   const translateRaw = async () => {
     if (!pages) return;
-    await patchChapter(id, { raw: false });
+    await patchChapter(id, { raw: false, sameLanguage: false });
     for (const p of pages) await patchPage(p.id, { bubbles: [], status: 'pending', error: undefined });
     void startChapter(id, { pageIds: pages.map((p) => p.id) });
   };
@@ -488,8 +489,9 @@ export function Reader({ id }: { id: string }) {
     setLangOpen(false);
     const sourceChanged = source !== chapter.sourceLang;
     await stopChapter(id);
-    await patchChapter(id, { sourceLang: source, targetLang: target, autoSource: false });
-    if (sourceChanged) {
+    await patchChapter(id, { sourceLang: source, targetLang: target, autoSource: false, raw: false, sameLanguage: false });
+    // A chapter read as it is has no text yet: it is read from the start.
+    if (sourceChanged || chapter.raw) {
       for (const p of pages) await patchPage(p.id, { bubbles: [], status: 'pending', error: undefined });
       void startChapter(id, { pageIds: pages.map((p) => p.id) });
     } else {
@@ -667,10 +669,16 @@ export function Reader({ id }: { id: string }) {
           <div className="reader-status" role="status">
             {chapter?.raw && !running && (
               <span className="row gap">
-                {t('reader.raw')}
-                <button className="btn small primary" onClick={() => void translateRaw()}>
-                  <Icon name="sparkles" size={14} /> {t('reader.raw.translate')}
-                </button>
+                {chapter.sameLanguage ? t('reader.raw.same', { lang: displayName(chapter.targetLang, settings.uiLang) }) : t('reader.raw')}
+                {chapter.sameLanguage ? (
+                  <button className="btn small ghost" onClick={() => setLangOpen(true)}>
+                    <Icon name="globe" size={14} /> {t('reader.languages')}
+                  </button>
+                ) : (
+                  <button className="btn small primary" onClick={() => void translateRaw()}>
+                    <Icon name="sparkles" size={14} /> {t('reader.raw.translate')}
+                  </button>
+                )}
               </span>
             )}
             {running && job && (
