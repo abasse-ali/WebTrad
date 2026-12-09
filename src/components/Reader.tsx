@@ -464,7 +464,7 @@ export function Reader({ id }: { id: string }) {
   const translateRaw = async () => {
     if (!pages) return;
     await patchChapter(id, { raw: false, sameLanguage: false });
-    for (const p of pages) await patchPage(p.id, { bubbles: [], status: 'pending', error: undefined });
+    for (const p of pages) await patchPage(p.id, { bubbles: [], status: 'pending', error: undefined, textRead: undefined, direction: undefined });
     void startChapter(id, { pageIds: pages.map((p) => p.id) });
   };
 
@@ -499,7 +499,7 @@ export function Reader({ id }: { id: string }) {
     await patchChapter(id, { sourceLang: source, targetLang: target, autoSource: false, raw: false, sameLanguage: false });
     // A chapter read as it is has no text yet: it is read from the start.
     if (sourceChanged || chapter.raw) {
-      for (const p of pages) await patchPage(p.id, { bubbles: [], status: 'pending', error: undefined });
+      for (const p of pages) await patchPage(p.id, { bubbles: [], status: 'pending', error: undefined, textRead: undefined, direction: undefined });
       void startChapter(id, { pageIds: pages.map((p) => p.id) });
     } else {
       void startChapter(id, { pageIds: pages.filter((p) => p.bubbles.length > 0).map((p) => p.id), translateOnly: true });

@@ -3,7 +3,7 @@ import type { MessageKey } from '../i18n';
 import { useT } from '../i18n';
 import { castOf, isNarrator, resetVoices, updateMember } from '../lib/cast';
 import { logInfo } from '../lib/log';
-import { isRunning } from '../lib/pipeline';
+import { ensureText, isRunning, needsText, textLanguage } from '../lib/pipeline';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { ensureSpeakers, needsSpeakers, readable } from '../lib/speakers';
 import { ensureDirection, needsDirection } from '../lib/direction';
@@ -72,6 +72,8 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
   const pos = useRef<Position | null>(null);
   const run = useRef<AbortController | null>(null);
   const voices = useRef<VoiceInfo[]>([]);
+  /** The language the voices were chosen for. */
+  const voicesLang = useRef('');
   const mark = useRef<HTMLDivElement>(null);
 
   /** The first bubble on screen (or below it), where reading starts. */
@@ -84,10 +86,20 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
       const items = readable(p.bubbles, chapter.layout);
       const item = items.findIndex((b) => r.top + (b.y + b.h) * k > 40);
       if (item >= 0) return { page: i, item };
-      if (r.top >= 0) return { page: i, item: 0 };
+      // A page whose texts are not read yet (a chapter read as it is): from it, once read.
+      if (r.top >= 0 || (needsText(p, chapterRef.current) && r.bottom > window.innerHeight * 0.3)) return { page: i, item: 0 };
     }
     return { page: 0, item: 0 };
   }, []);
+
+  /** The first text of the page still on screen (its length when all are above it). */
+  const itemOnScreen = (p: Page, items: Bubble[]): number => {
+    const r = document.getElementById(`page-${p.index}`)?.getBoundingClientRect();
+    if (!r) return 0;
+    const k = r.height / p.height;
+    const i = items.findIndex((b) => r.top + (b.y + b.h) * k > 40);
+    return i < 0 ? items.length : i;
+  };
 
   const onScreen = (p: Page, b: Bubble) => {
     const r = document.getElementById(`page-${p.index}`)?.getBoundingClientRect();
@@ -118,11 +130,22 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
     const ctrl = new AbortController();
     run.current = ctrl;
     const { signal } = ctrl;
-    const chapter = chapterRef.current;
+    let chapter = chapterRef.current;
     const t = tRef.current;
-    if (voices.current.length === 0) {
-      voices.current = voicesFor(await loadVoices(), chapter.targetLang);
-      logInfo('voix', `Lecture à voix haute : ${voices.current.length} voix pour « ${chapter.targetLang} »`, {
+    // A chapter read as it is: its texts are said in the language they are in.
+    let lang = chapter.targetLang;
+    if (chapter.raw) {
+      try {
+        lang = await textLanguage(chapter, pagesRef.current, signal);
+      } catch {
+        if (signal.aborted) return;
+      }
+      chapter = { ...chapter, sourceLang: lang, targetLang: lang };
+    }
+    if (voices.current.length === 0 || voicesLang.current !== lang) {
+      voices.current = voicesFor(await loadVoices(), lang);
+      voicesLang.current = lang;
+      logInfo('voix', `Lecture à voix haute : ${voices.current.length} voix pour « ${lang} »`, {
         voix: voices.current.map((v) => `${v.voice.name}${v.gender ? ` (${v.gender === 'female' ? 'F' : 'H'})` : ''}`).join(', ').slice(0, 300),
       });
     }
@@ -148,6 +171,8 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
       return engine !== 'device' && nv ? 'magpie' : 'device';
     };
     const audioFor = (prov: 'eleven' | 'magpie', p: Page, b: Bubble, s?: AbortSignal) => (prov === 'eleven' ? lineAudio(chapter, p, b, s) : magpieLine(chapter, p, b, s));
+    // Started from what is on screen: once the texts of that page are read, from the first one shown.
+    let aim = pos.current === null;
     let { page, item } = pos.current ?? fromScreen();
     if (dub && engine === 'eleven') {
       // What the rest of the chapter costs, against the credits left.
@@ -222,6 +247,18 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
         if (signal.aborted) return;
         p = pagesRef.current[page];
       }
+      if (needsText(p, chapter)) {
+        // A chapter read as it is: the texts of the page read on the device first.
+        setStatus(t('reader.voice.reading'));
+        try {
+          p = await ensureText(p, chapter, lang, signal);
+          if (aim) item = itemOnScreen(p, readable(p.bubbles, chapter.layout));
+        } catch (err) {
+          if (signal.aborted) return;
+          logWarn('voix', `Texte de la page ${p.index + 1} non lu : ${(err as Error).message.slice(0, 140)}`);
+        }
+      }
+      aim = false;
       if (staged && needsDirection(p)) {
         // Who speaks and how, the sounds and the ambience (the AI, once per page).
         setStatus(t('reader.voice.direction'));
@@ -242,7 +279,11 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
       if (signal.aborted) return;
       // The next page is prepared while this one is read.
       const next = pagesRef.current[page + 1];
-      if (next && next.status === 'done') {
+      if (next && needsText(next, chapter)) {
+        void ensureText(next, chapter, lang)
+          .then((n) => (staged ? ensureDirection(n, chapter) : ensureSpeakers(n, chapter)))
+          .catch(() => undefined);
+      } else if (next && next.status === 'done') {
         if (staged && needsDirection(next)) void ensureDirection(next, chapter).catch(() => undefined);
         else if (!staged && needsSpeakers(next)) void ensureSpeakers(next, chapter).catch(() => undefined);
       }

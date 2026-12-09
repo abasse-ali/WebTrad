@@ -103,6 +103,12 @@ export interface Bubble {
   fontScale?: number;
   /** When true the original text is left untouched on the page. */
   hidden?: boolean;
+  /**
+   * Text of a chapter read as it is (already in the reader's language, or
+   * imported without translating): said aloud, never lettered over the
+   * drawing, which already shows it.
+   */
+  asDrawn?: boolean;
   /** Set when the user typed the translation by hand. */
   edited?: boolean;
   /**
@@ -157,6 +163,8 @@ export interface Page {
   bubbles: Bubble[];
   /** Reading aloud with expressive voices: delivery, sounds and ambience of the page. */
   direction?: PageDirection;
+  /** A chapter read as it is: the texts of the page were read on the device for reading aloud. */
+  textRead?: boolean;
 }
 
 export type ProviderId = 'auto' | 'chrome' | 'google' | 'mymemory' | 'llm';
