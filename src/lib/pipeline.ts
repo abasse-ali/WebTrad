@@ -18,7 +18,7 @@ import { translateTexts } from './translate';
 import { CONTENT_REFUSED, forgetProofModel, isDailyQuota, lastRateLimitAt, llmEngine, proofModelFor, proofreadTexts, visionTranslate } from './translate/llm';
 import { resumeAfterQuota, switchToBackup } from './backup';
 import { TranslateError } from './translate/types';
-import { looksLikeSpeech, isDrawnEffect, isScreenChat, isSeriesTitle, isSoundEffect, isWatermark } from './text';
+import { looksLikeSpeech, isDrawnEffect, isScreenChat, isSeriesTitle, isSoundEffect, isWatermark, withoutWatermark } from './text';
 import { seriesOf } from './series';
 import { charactersFor, rememberSpeakers } from './cast';
 import { alignToBubbles } from './align';
@@ -2341,7 +2341,15 @@ export function joinPieces(found: DetectedText[]): DetectedText[] {
 
 /** The texts of a page as the voice says them: whole words, in sentence case (capitals are spelt out). */
 export function spokenFrom(found: DetectedText[], lang: string): Bubble[] {
-  return joinPieces(found.filter((d) => /[\p{L}\p{N}]/u.test(d.text) && !isWatermark(d.text))).map((d) => ({
+  const texts = found.flatMap((d) => {
+    if (!/[\p{L}\p{N}]/u.test(d.text)) return [];
+    // A sound effect drawn on the artwork (PAN, GRRRR): heard, not read out.
+    if (!d.area && isDrawnEffect(d.text)) return [];
+    // The site's address lettered over a bubble: the bubble is still said.
+    const text = withoutWatermark(d.text);
+    return text ? [{ ...d, text }] : [];
+  });
+  return joinPieces(texts).map((d) => ({
     id: uid(),
     x: d.box.x,
     y: d.box.y,

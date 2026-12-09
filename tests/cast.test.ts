@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NARRATOR, TONES, castOf, charactersFor, freeTone, rememberSpeakers, roleOf, sameCharacter, updateMember } from '../src/lib/cast';
+import { NARRATOR, castOf, charactersFor, rememberSpeakers, roleOf, sameCharacter, updateMember } from '../src/lib/cast';
 import { bestVoice, estimateCost, isMainCharacter, magpieVoiceOf } from '../src/lib/dub';
 import { linesBefore } from '../src/lib/speakers';
 import { chorusOf } from '../src/lib/translate/llm';
 import { SPEAKER_GENDER } from '../src/lib/magpie';
-import { speakerOfBubble, voiceForSpeaker, voicesFor } from '../src/lib/voices';
+import { freePitch, speakerOfBubble, voiceForSpeaker, voicesFor } from '../src/lib/voices';
 import type { Bubble, Page } from '../src/lib/types';
 
 const store = new Map<string, string>();
@@ -76,10 +76,13 @@ describe('a voice of their own', () => {
     expect(pick([voices[2]])).toBe('girl');
   });
 
-  it('plays a shared voice higher or lower, each character its own way', () => {
-    expect(freeTone([])).toBe(1);
-    expect(freeTone([undefined])).toBe(TONES[1]);
-    expect(freeTone([1, TONES[1]])).toBe(TONES[2]);
+  it('says a shared device voice a little higher or lower, each character its own way', () => {
+    expect(freePitch([])).toBe(1);
+    const second = freePitch([1]);
+    expect(second).not.toBe(1);
+    expect(Math.abs(second - 1)).toBeLessThanOrEqual(0.1);
+    expect(freePitch([1, second])).not.toBe(second);
+    expect(freePitch([], 0.97)).not.toBe(1);
   });
 
   it('keeps NVIDIA’s narrator voice for the narrator alone, a voice per character while there are', async () => {
@@ -89,13 +92,11 @@ describe('a voice of their own', () => {
     const given = [];
     for (const name of men) given.push(await magpieVoiceOf(TITLE, { speaker: name, gender: 'male', kind: 'dialogue' }, 'fr'));
     const speakers = given.map((g) => g!.speaker);
-    // Four men's voices besides the narrator's: one each, then shared with a tone of its own.
+    // Four men's voices besides the narrator's: one each, then shared as they are (no speed changed).
     expect(speakers.slice(0, 4).every((s) => SPEAKER_GENDER[s] === 'male' && s !== 'Pascal')).toBe(true);
     expect(new Set(speakers.slice(0, 4)).size).toBe(4);
     expect(speakers).not.toContain('Pascal');
-    expect(given[4]!.tone).toBeDefined();
-    expect(given[4]!.tone).not.toBe(1);
-    expect(given[5]!.speaker === given[4]!.speaker ? given[5]!.tone !== given[4]!.tone : true).toBe(true);
+    expect(given[4]).toEqual({ speaker: given[4]!.speaker });
     // Kept: the same voice the next time.
     expect(await magpieVoiceOf(TITLE, { speaker: 'Grid', kind: 'dialogue' }, 'fr')).toEqual(given[0]);
     // A woman gets a woman's voice; someone not told is never the narrator.

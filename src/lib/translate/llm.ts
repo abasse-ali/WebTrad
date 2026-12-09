@@ -904,8 +904,10 @@ const SPEAKER_RULES = `- "speaker": who says it, so that it can be read aloud wi
  * speaker is often drawn away from the bubble (on the next image, past the
  * cut), and a scene is a conversation.
  */
-export const VOICE_RULES = `- The shape tells who says a text. Rectangular boxes (narration, a caption giving a character's name and title, a game or system window) are the narrator's: "narrator", kind "narration". Round or oval bubbles are said by a character; cloud-like or dotted ones are a character's thoughts (kind "thought").
-- A bubble's tail points at the one who says it: follow it to them, even into the next panel. A bubble with no tail, beside a character, is that character's.
+export const VOICE_RULES = `- The shape tells who says a text. Rectangular boxes (narration, a caption giving a character's name and title, a game or system window) are the narrator's: "narrator", kind "narration". Round or oval bubbles are said by a character; cloud-like or dotted ones are a character's thoughts (kind "thought"), and so are bubbles with a blurred, hairy black rim (thought or muttering).
+- A bubble's tail points at the one who says it: follow it to them, even into the next panel. A trail of small circles leading from a bubble is a thought's tail: it leads to the one thinking. A bubble with no tail, beside a character, is that character's.
+- Small text lettered on the artwork next to a character, without a bubble ("my body moves by itself…"), is that character muttering; big stylised letters of a noise (PAN, BZZZ, GRRR) are sound effects, said by no one.
+- A red line ending in a small red disc with a number prolongs the tail of the bubble of that number: the character it points at says that bubble (it was found by measuring the tail; trust it over a guess). Several such lines with one number: a bubble with several tails.
 - A bubble with several tails is said together by every character a tail points at (a cry in unison, a group answering): give one of them as "speaker" and all of them in "together" (["Grid", "Irene"]); else "together": [].
 - A caption naming a character ("PASCAL, 11th high priest…") tells who is drawn there: call them by that name from then on.
 - A sentence running over several bubbles is said by one character. In a conversation the lines usually alternate between the characters of the scene: "Lines just before", when given, says who spoke last. Give every bubble its speaker: "unknown" only when nothing at all tells.
@@ -1066,12 +1068,12 @@ export async function identifySpeakers(
   context: { characters?: string; before?: string },
   signal?: AbortSignal,
   llm: LlmSettings = getSettings().llm,
-): Promise<Map<number, Pick<VisionBubble, 'speaker' | 'gender' | 'kind'> & { sameAs?: string; chorus?: string[] }>> {
+): Promise<Map<number, Pick<VisionBubble, 'speaker' | 'gender' | 'kind' | 'sfx'> & { sameAs?: string; chorus?: string[] }>> {
   const prompt = `You help read a manga, manhwa or webtoon page aloud with one voice per character. In the image, each text has a red number next to it. For every number, say who speaks it:
 ${SPEAKER_RULES}
 ${VOICE_RULES}
 ${SAME_AS_RULE}
-Answer with JSON only: {"items":[{"id":<number>,"speaker":"...","together":[],"same_as":"","gender":"male|female|unknown","kind":"dialogue|thought|narration|sign"}]}, one entry per number.`;
+Answer with JSON only: {"items":[{"id":<number>,"speaker":"...","together":[],"same_as":"","gender":"male|female|unknown","kind":"dialogue|thought|narration|sign|sfx"}]}, one entry per number.`;
   const answer = await chat(
     llm,
     [
@@ -1094,14 +1096,15 @@ Answer with JSON only: {"items":[{"id":<number>,"speaker":"...","together":[],"s
   );
   const parsed = parseJsonAnswer<{ items?: unknown[] } | unknown[]>(answer);
   const list = Array.isArray(parsed) ? parsed : (parsed.items ?? []);
-  const out = new Map<number, Pick<VisionBubble, 'speaker' | 'gender' | 'kind'> & { sameAs?: string; chorus?: string[] }>();
+  const out = new Map<number, Pick<VisionBubble, 'speaker' | 'gender' | 'kind' | 'sfx'> & { sameAs?: string; chorus?: string[] }>();
   for (const raw of list) {
     const item = raw as { id?: unknown; speaker?: unknown; gender?: unknown; kind?: unknown; same_as?: unknown; together?: unknown };
     const id = Number(item.id);
     if (!Number.isFinite(id)) continue;
     const sameAs = typeof item.same_as === 'string' ? item.same_as.trim().slice(0, 60) : '';
     const chorus = chorusOf(item);
-    out.set(id, { ...speakerOf(item), ...(sameAs ? { sameAs } : {}), ...(chorus ? { chorus } : {}) });
+    const sfx = /^(sfx|sound|effect|onomat)/i.test(String(item.kind ?? ''));
+    out.set(id, { ...speakerOf(item), ...(sameAs ? { sameAs } : {}), ...(chorus ? { chorus } : {}), ...(sfx ? { sfx } : {}) });
   }
   return out;
 }

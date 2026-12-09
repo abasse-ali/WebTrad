@@ -9,6 +9,7 @@ import { getPage, patchPage } from './db';
 import { context2d, createCanvas, decodeImage, type DecodedImage } from './image';
 import { logInfo, logWarn } from './log';
 import { visionEnabled } from './pipeline';
+import { tailsOf, type Tail } from './tails';
 import { identifySpeakers } from './translate/llm';
 import type { Around, Bubble, Chapter, Page } from './types';
 
@@ -89,6 +90,7 @@ export async function numberedStrips(page: Page, items: Bubble[], around: Around
     const stripH = Math.min(total, Math.round(W * 2.2));
     const middle = (b: Bubble) => up + b.y + b.h / 2;
     const out: { image: string; items: Bubble[] }[] = [];
+    let arrows = 0;
     let left = [...items];
     while (left.length > 0) {
       const first = left[0];
@@ -104,8 +106,24 @@ export async function numberedStrips(page: Page, items: Bubble[], around: Around
         const y1 = Math.min(top + stripH, part.at + part.h);
         if (y1 > y0) c.drawImage(part.img.source, 0, part.from + y0 - part.at, part.img.width, y1 - y0, 0, (y0 - top) * k, canvas.width, (y1 - y0) * k);
       }
+      // The tails of the bubbles, found on the image as it is (before anything is drawn on it).
+      const tails = new Map<Bubble, Tail[]>();
+      try {
+        const px = { data: c.getImageData(0, 0, canvas.width, canvas.height).data, width: canvas.width, height: canvas.height };
+        for (const b of inStrip) {
+          const found = tailsOf(px, { x: b.x * k, y: (up + b.y - top) * k, w: b.w * k, h: b.h * k });
+          if (found.length > 0) tails.set(b, found);
+        }
+      } catch {
+        /* no arrows: the AI follows the tails by itself */
+      }
       // A red number beside each text (left of it, or right when there is no room).
       const r = Math.max(10, Math.round(canvas.width * 0.025));
+      // Each tail found is prolonged by a red arrow carrying the number of its
+      // bubble, towards the one who says it: the AI follows it more surely.
+      inStrip.forEach((b, i) => {
+        for (const tail of tails.get(b) ?? []) drawArrow(c, tail, String(i + 1), r, canvas.width, canvas.height);
+      });
       inStrip.forEach((b, i) => {
         const cy = Math.min(canvas.height - r, (middle(b) - top) * k);
         let cx = b.x * k - r * 1.4;
@@ -120,13 +138,39 @@ export async function numberedStrips(page: Page, items: Bubble[], around: Around
         c.textBaseline = 'middle';
         c.fillText(String(i + 1), cx, cy + 1);
       });
+      arrows += [...tails.values()].reduce((n, list) => n + list.length, 0);
       out.push({ image: canvas.toDataURL('image/jpeg', 0.85), items: inStrip });
       canvas.width = canvas.height = 0;
     }
+    if (arrows > 0) logInfo('voix', `Page ${page.index + 1} : ${arrows} pointe(s) de bulle repérée(s), fléchée(s) pour l’IA`);
     return out;
   } finally {
     for (const b of open) b.close();
   }
+}
+
+/** A red arrow from the end of a tail, on in its way, with the number of its bubble at the head. */
+function drawArrow(c: CanvasRenderingContext2D, t: Tail, label: string, r: number, W: number, H: number): void {
+  const len = Math.max(r * 3, W * 0.09);
+  const small = Math.round(r * 0.75);
+  const hx = Math.min(W - small, Math.max(small, t.x + t.dx * len));
+  const hy = Math.min(H - small, Math.max(small, t.y + t.dy * len));
+  c.strokeStyle = '#e11d48';
+  c.fillStyle = '#e11d48';
+  c.lineWidth = Math.max(3, Math.round(r * 0.3));
+  c.lineCap = 'round';
+  c.beginPath();
+  c.moveTo(t.x, t.y);
+  c.lineTo(hx, hy);
+  c.stroke();
+  c.beginPath();
+  c.arc(hx, hy, small, 0, Math.PI * 2);
+  c.fill();
+  c.fillStyle = '#ffffff';
+  c.font = `bold ${Math.round(small * 1.3)}px sans-serif`;
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillText(label, hx, hy + 1);
 }
 
 /** The last lines of the page before, with who said them: who is talking as the page begins. */
@@ -144,7 +188,7 @@ export function linesBefore(prev: Page | undefined, layout?: Chapter['layout']):
 
 async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | undefined, around: Around): Promise<Page> {
   const todo = unknown(page);
-  const found = new Map<string, Pick<Bubble, 'speaker' | 'gender' | 'kind' | 'chorus'> & { sameAs?: string }>();
+  const found = new Map<string, Pick<Bubble, 'speaker' | 'gender' | 'kind' | 'chorus'> & { sameAs?: string; sfx?: boolean }>();
   const before = linesBefore(around.prev, chapter.layout);
   for (const strip of await numberedStrips(page, todo, around)) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -164,7 +208,10 @@ async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | 
     const f = found.get(b.id);
     if (!f) return b;
     // "dialogue" marks a bubble as asked even when the AI could not tell.
-    return { ...b, speaker: f.speaker ?? b.speaker, gender: f.gender ?? b.gender, kind: f.kind ?? 'dialogue', chorus: f.chorus ?? b.chorus };
+    const out: Bubble = { ...b, speaker: f.speaker ?? b.speaker, gender: f.gender ?? b.gender, kind: f.kind ?? 'dialogue', chorus: f.chorus ?? b.chorus };
+    // A sound effect read from the artwork: not read out.
+    if (f.sfx && b.asDrawn && !b.edited) out.hidden = true;
+    return out;
   });
   await patchPage(page.id, { bubbles });
   rememberSpeakers(chapter.title, bubbles.filter((b) => found.has(b.id)));

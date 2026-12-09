@@ -135,7 +135,7 @@ export const DEFAULT_ELEVEN: ElevenSettings = {
 };
 
 export const DEFAULT_SETTINGS: Settings = {
-  v: 4,
+  v: 5,
   uiLang: browserUiLang(),
   theme: 'auto',
   sourceLang: 'auto',
@@ -152,7 +152,7 @@ export const DEFAULT_SETTINGS: Settings = {
   background: true,
   scrollSpeed: DEFAULT_SPEED,
   voiceRate: 1,
-  voiceEngine: 'device',
+  voiceEngine: 'mix',
   eleven: DEFAULT_ELEVEN,
 };
 
@@ -174,8 +174,11 @@ function load(): Settings {
     // A model the provider retired: every request was refused.
     if (llm.preset === 'nvidia' && RETIRED_MODELS.has(llm.model)) llm.model = NVIDIA_MODEL;
     if (llm.proofModel && RETIRED_MODELS.has(llm.proofModel)) llm.proofModel = '';
+    // v5: the three sources (a natural voice per character) instead of one:
+    // NVIDIA's voices alone spoke French with an accent.
+    if ((parsed.v ?? 1) < 5) parsed.voiceEngine = 'mix';
     const eleven = { ...DEFAULT_ELEVEN, ...(parsed.eleven ?? {}) };
-    return { ...DEFAULT_SETTINGS, ...parsed, v: 4, llm, eleven };
+    return { ...DEFAULT_SETTINGS, ...parsed, v: 5, llm, eleven };
   } catch {
     return DEFAULT_SETTINGS;
   }

@@ -482,7 +482,10 @@ const SFX_WORDS = new Set(
     'bam pow wham kaboom boom thwip whiz zing ping ting tink chime ring vroom screech skid tremor quake ' +
     'whistle twirl swirl spin whirl twist flick fling flip wave ' +
     'smile grin giggle chuckle snicker smirk sparkle glare pause dun rummage fumble brush scrub bow ' +
-    'fwip fwop thwop shlup gasp startle flinch tremble doom du dum dump badum thud lean squeak eeek eek tada taa daa duun'
+    'fwip fwop thwop shlup gasp startle flinch tremble doom du dum dump badum thud lean squeak eeek eek tada taa daa duun ' +
+    // French scans: their own sounds.
+    'pan paf pif pouf plouf boum vlan clac crac krak tchac tchak tac toc bim plaf vroum bzz bzzt dzing shing shling tching ' +
+    'fsh pfiou pschitt ssk shk clong cling gling splatch zbam'
   ).split(' '),
 );
 
@@ -550,6 +553,24 @@ export function isSeriesTitle(text: string, series: string): boolean {
   const b = letters(series);
   if (b.length < 5 || a.length < 5) return false;
   return a === b || (a.includes(b) && a.length <= b.length * 1.5) || (b.includes(a) && a.length >= b.length * 0.6);
+}
+
+/** The address of a site lettered over the pages, in small letters ("blossom-scans.com"). */
+const SITE = /(?:https?:\/\/)?(?:www\.)?[a-z\d-]{2,}(?:\.[a-z\d-]+)*\s?\.\s?(?:com|net|org|io|co|me|to|xyz|club|site|info|fun|cc|tv|gg|fr)\b\/?/;
+
+/**
+ * A text with the address of the site lettered over it taken out ("TOUT CE
+ * QUE NOblossom-scans.com DÉSIRONS EN RETOUR…"): the lettering under the
+ * watermark is kept. Null when it is the watermark alone, or a line of the
+ * site ("Lisez sur …"): only lettering in capitals, a few words at least,
+ * is kept.
+ */
+export function withoutWatermark(text: string): string | null {
+  if (!SITE.test(text)) return isWatermark(text) ? null : text;
+  const rest = text.replace(new RegExp(SITE.source, 'g'), ' ').replace(/\s+/g, ' ').trim();
+  const words = rest.split(' ').filter((w) => /\p{L}{2,}/u.test(w));
+  const letters = rest.replace(/[^\p{L}]/gu, '');
+  return words.length >= 3 && letters === letters.toLocaleUpperCase() ? rest : null;
 }
 
 /** Text that is a website's watermark ("TOOMICS.com", "manhwa18.net"), never story text. */

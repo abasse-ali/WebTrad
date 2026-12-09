@@ -193,7 +193,8 @@ export type ThemeId = 'auto' | 'light' | 'dark';
 export type LetterCase = 'original' | 'upper' | 'normal';
 export type ReaderMode = 'translated' | 'original' | 'compare';
 /** Voices of reading aloud: the device's own, NVIDIA's (free), or ElevenLabs' expressive ones. */
-export type VoiceEngine = 'device' | 'nvidia' | 'eleven';
+/** 'mix': each character a natural voice of ElevenLabs, NVIDIA or the device (mix.ts). */
+export type VoiceEngine = 'device' | 'nvidia' | 'eleven' | 'mix';
 
 export interface ElevenSettings {
   apiKey: string;

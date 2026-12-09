@@ -46,7 +46,7 @@ describe('a voice per character', () => {
 
   it('raises a man voice for a woman when the device has no woman voice', () => {
     const men = voicesFor([voice('Thomas')], 'fr');
-    expect(voiceForSpeaker(TITLE, 'mina', 'female', men).pitch).toBeGreaterThan(1.2);
+    expect(voiceForSpeaker(TITLE, 'mina', 'female', men).pitch).toBeGreaterThan(1.1);
   });
 
   it('reads narration with the narrator voice', () => {
