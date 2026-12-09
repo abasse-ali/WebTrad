@@ -12,6 +12,7 @@ import { cancelChapter, startChapter, stopChapter, translateBubbles, useJob } fr
 import { clearPosition, loadPosition, savePosition, setLastRead, type ReadingPosition } from '../lib/progress';
 import { guessNextUrl, neighbours, seriesOf } from '../lib/series';
 import { quickImport } from '../lib/quick';
+import { batchRunning, downloadRest, nextUrlOf, useBatch } from '../lib/batch';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import type { Box } from '../lib/text';
 import type { Bubble, Chapter, Page, ReaderMode } from '../lib/types';
@@ -40,6 +41,12 @@ export function Reader({ id }: { id: string }) {
   const usesAi = settings.ocrEngine === 'vision' || settings.provider === 'llm';
   const { chapter, pages } = useChapter(id);
   const job = useJob(id);
+  const batch = useBatch();
+  // Downloaded ahead with the rest of the series: translated now that it is opened.
+  useEffect(() => {
+    if (!chapter?.deferred || job?.running) return;
+    void patchChapter(id, { deferred: false }).then(() => startChapter(id));
+  }, [chapter?.deferred, id, job?.running]);
   const [mode, setModeState] = useState<ReaderMode>('translated');
   const [editing, setEditing] = useState(false);
   const [drawing, setDrawing] = useState(false);
@@ -630,6 +637,11 @@ export function Reader({ id }: { id: string }) {
                 <button role="menuitem" onClick={reanalyseAll}>
                   <Icon name="sparkles" size={16} /> {t('reader.reanalyse')}
                 </button>
+                {chapter && nextUrlOf(chapter) && (
+                  <button role="menuitem" onClick={() => (setMenuOpen(false), void downloadRest(chapter))} disabled={batchRunning()}>
+                    <Icon name="library" size={16} /> {t('batch.button')}
+                  </button>
+                )}
                 <button role="menuitem" onClick={() => (setMenuOpen(false), voiceOn ? setVoiceOn(false) : startVoice())} disabled={!pages?.length}>
                   <Icon name="voice" size={16} /> {voiceOn ? t('reader.voice.close') : t('reader.voice.on')}
                 </button>
@@ -768,6 +780,15 @@ export function Reader({ id }: { id: string }) {
                     <small>{shortUrl(nextImport)}</small>
                   </span>
                 </a>
+              )}
+              {chapter && nextUrlOf(chapter) && (
+                <button className="btn big" disabled={batch?.running === true} onClick={() => void downloadRest(chapter)}>
+                  <Icon name="library" />
+                  <span className="stack">
+                    <span>{t('batch.button')}</span>
+                    <small>{t(chapter.raw ? 'batch.button.raw' : 'batch.button.hint')}</small>
+                  </span>
+                </button>
               )}
               {siblings.previous && (
                 <a className="btn ghost" href={`#/read/${encodeURIComponent(siblings.previous.id)}`}>

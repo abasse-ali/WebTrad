@@ -5,7 +5,7 @@ import { useRoute } from './router';
 import { Icon } from './components/Icon';
 import { Library } from './components/Library';
 import { LogPage } from './components/LogPage';
-import { QuickStatus } from './components/QuickImport';
+import { BatchStatus, QuickStatus } from './components/QuickImport';
 import { NewChapter } from './components/NewChapter';
 import { Reader } from './components/Reader';
 import { SeriesPage } from './components/SeriesPage';
@@ -32,6 +32,7 @@ export function App() {
       <>
         <Reader key={route.id} id={route.id} />
         <QuickStatus />
+        <BatchStatus />
       </>
     );
   }
@@ -69,6 +70,7 @@ export function App() {
         {route.name === 'log' && <LogPage />}
       </main>
       <QuickStatus />
+      <BatchStatus />
       <nav className="tabbar" aria-label="WebTrad">
         {tabs.map((x) => (
           <a key={x.id} href={x.href} className={tab === x.id ? 'active' : ''} aria-current={tab === x.id ? 'page' : undefined}>

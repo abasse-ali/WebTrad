@@ -519,6 +519,8 @@ export async function createChapter(input: {
   raw?: boolean;
   /** Read as it is because the series is already in the target language. */
   sameLanguage?: boolean;
+  /** Translated when it is first opened (downloaded ahead). */
+  deferred?: boolean;
 }): Promise<Chapter> {
   const chapterId = uid();
   const pages: Page[] = [];
@@ -560,6 +562,7 @@ export async function createChapter(input: {
     layout: input.layout,
     ...(input.raw ? { raw: true, stats: { done: pages.length, errors: 0, total: pages.length } } : {}),
     ...(input.sameLanguage ? { sameLanguage: true } : {}),
+    ...(input.deferred ? { deferred: true } : {}),
   };
   const known = await seriesCoverOf(chapter.title).catch(() => undefined);
   if (known?.chosen || (known && !chapter.seriesCover)) {

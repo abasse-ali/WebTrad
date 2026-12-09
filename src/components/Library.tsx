@@ -59,6 +59,7 @@ export function chapterState(
   if (job?.running && job.queued) return { tone: 'queued', key: 'library.queued' as const, vars: {} };
   if (job?.running) return { tone: 'busy', key: 'library.processing' as const, vars: { done: job.done, total: job.total || total } };
   if (c.stats?.errors) return { tone: 'error', key: 'library.status.error' as const, vars: {} };
+  if (c.deferred) return { tone: '', key: 'library.status.deferred' as const, vars: {} };
   if (done === total && total > 0) return pos?.finished ? { tone: 'read', key: 'library.read' as const, vars: {} } : { tone: 'ok', key: 'library.status.done' as const, vars: {} };
   if (done > 0) return { tone: '', key: 'library.status.partial' as const, vars: { done, total } };
   return { tone: '', key: 'library.status.new' as const, vars: {} };

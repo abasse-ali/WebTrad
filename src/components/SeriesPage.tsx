@@ -4,6 +4,7 @@ import { useChapters } from '../hooks';
 import { useJobs } from '../lib/pipeline';
 import { loadPosition } from '../lib/progress';
 import { quickImport } from '../lib/quick';
+import { downloadRest, nextUrlOf, useBatch } from '../lib/batch';
 import { groupBySeries, seriesOf } from '../lib/series';
 import type { Chapter } from '../lib/types';
 import { navigate } from '../router';
@@ -19,6 +20,7 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
   const [newestFirst, setNewestFirst] = useState(false);
   const [coverOpen, setCoverOpen] = useState(false);
   const [actionsFor, setActionsFor] = useState<Chapter | null>(null);
+  const batch = useBatch();
 
   const group = useMemo(() => groupBySeries(chapters ?? []).find((g) => g.key === seriesKey), [chapters, seriesKey]);
   const positions = useMemo(() => new Map((group?.items ?? []).map((c) => [c.id, loadPosition(c.id)])), [group]);
@@ -116,6 +118,11 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
         {last.nextUrl && !group.items.some((c) => c.origin === last.nextUrl) && (
           <button className="btn wide" onClick={() => void quickImport(last.nextUrl!)}>
             <Icon name="download" size={18} /> {t('library.importNext', { number: (numberOf(last) ?? 0) + 1 })}
+          </button>
+        )}
+        {nextUrlOf(last) && (
+          <button className="btn wide" disabled={batch?.running === true} onClick={() => void downloadRest(last)}>
+            <Icon name="library" size={18} /> {t('batch.button')}
           </button>
         )}
       </section>
