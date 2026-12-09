@@ -163,8 +163,21 @@ export interface Page {
   bubbles: Bubble[];
   /** Reading aloud with expressive voices: delivery, sounds and ambience of the page. */
   direction?: PageDirection;
-  /** A chapter read as it is: the texts of the page were read on the device for reading aloud. */
-  textRead?: boolean;
+  /**
+   * A chapter read as it is: the texts of the page were read on the device
+   * for reading aloud, the way numbered TEXT_V (pipeline.ts); `true` in
+   * pages read the first way (each image alone).
+   */
+  textRead?: boolean | number;
+}
+
+/**
+ * The pages before and after a page: sites cut a webtoon into images
+ * anywhere, a bubble or the one who says it can be on the next one.
+ */
+export interface Around {
+  prev?: Page;
+  next?: Page;
 }
 
 export type ProviderId = 'auto' | 'chrome' | 'google' | 'mymemory' | 'llm';
