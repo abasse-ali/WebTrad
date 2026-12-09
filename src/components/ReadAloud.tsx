@@ -230,6 +230,8 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
       await playLine(await decode(line.key, line.bytes), signal, rate);
       return true;
     };
+    /** The page said before, with who says what in it. */
+    let last: Page | undefined;
     while (page < pagesRef.current.length) {
       let p = pagesRef.current[page];
       // A page still being translated: its turn comes once it is done. Not
@@ -247,11 +249,13 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
         if (signal.aborted) return;
         p = pagesRef.current[page];
       }
+      // The pages around it: sites cut a webtoon anywhere, a bubble or the one who says it can be past the cut.
+      const around = { prev: last ?? pagesRef.current[page - 1], next: pagesRef.current[page + 1] };
       if (needsText(p, chapter)) {
         // A chapter read as it is: the texts of the page read on the device first.
         setStatus(t('reader.voice.reading'));
         try {
-          p = await ensureText(p, chapter, lang, signal);
+          p = await ensureText(p, chapter, lang, around, signal);
           if (aim) item = itemOnScreen(p, readable(p.bubbles, chapter.layout));
         } catch (err) {
           if (signal.aborted) return;
@@ -263,14 +267,14 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
         // Who speaks and how, the sounds and the ambience (the AI, once per page).
         setStatus(t('reader.voice.direction'));
         try {
-          p = await ensureDirection(p, chapter, signal);
+          p = await ensureDirection(p, chapter, signal, around);
         } catch {
           if (signal.aborted) return;
         }
       } else if (!staged && needsSpeakers(p)) {
         setStatus(t('reader.voice.cast'));
         try {
-          p = await ensureSpeakers(p, chapter, signal);
+          p = await ensureSpeakers(p, chapter, signal, around);
         } catch {
           if (signal.aborted) return;
         }
@@ -279,13 +283,14 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
       if (signal.aborted) return;
       // The next page is prepared while this one is read.
       const next = pagesRef.current[page + 1];
+      const nextAround = { prev: p, next: pagesRef.current[page + 2] };
       if (next && needsText(next, chapter)) {
-        void ensureText(next, chapter, lang)
-          .then((n) => (staged ? ensureDirection(n, chapter) : ensureSpeakers(n, chapter)))
+        void ensureText(next, chapter, lang, nextAround)
+          .then((n) => (staged ? ensureDirection(n, chapter, undefined, nextAround) : ensureSpeakers(n, chapter, undefined, nextAround)))
           .catch(() => undefined);
       } else if (next && next.status === 'done') {
-        if (staged && needsDirection(next)) void ensureDirection(next, chapter).catch(() => undefined);
-        else if (!staged && needsSpeakers(next)) void ensureSpeakers(next, chapter).catch(() => undefined);
+        if (staged && needsDirection(next)) void ensureDirection(next, chapter, undefined, nextAround).catch(() => undefined);
+        else if (!staged && needsSpeakers(next)) void ensureSpeakers(next, chapter, undefined, nextAround).catch(() => undefined);
       }
       ambienceOf(p);
       const items = readable(p.bubbles, chapter.layout);
@@ -342,6 +347,7 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
       }
       await playCues(p, '');
       if (signal.aborted) return;
+      last = p;
       page++;
       item = 0;
     }

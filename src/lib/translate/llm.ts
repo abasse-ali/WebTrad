@@ -899,6 +899,15 @@ const SPEAKER_RULES = `- "speaker": who says it, so that it can be read aloud wi
 - "gender": "male", "female" or "unknown", the speaker's, from the drawing and the way they speak.
 - "kind": "dialogue", "thought" (thought bubbles, inner voice), "narration", "sign", or "sfx" for a sound effect drawn on the artwork (DU-DOOM, BRUSH, DUN…) if you list one by mistake: it is never translated.`;
 
+/**
+ * Who speaks, told from the numbered image of a page read aloud: the
+ * speaker is often drawn away from the bubble (on the next image, past the
+ * cut), and a scene is a conversation.
+ */
+export const VOICE_RULES = `- Follow the tail of each bubble to the character who says it. A bubble with no tail, or a box beside a character, is that character's; a box telling the story is the narrator's.
+- A sentence running over several bubbles is said by one character. In a conversation the lines usually alternate between the characters of the scene: "Lines just before", when given, says who spoke last.
+- Texts with no red number, at the top and the bottom of the image, are the end of the image before and the start of the one after: they only show the scene, give them nothing.`;
+
 function visionPrompt(order: 'yxyx' | 'xyxy'): string {
   const box = order === 'xyxy' ? '[xmin, ymin, xmax, ymax]' : '[ymin, xmin, ymax, xmax]';
   const key = order === 'xyxy' ? 'bbox_2d' : 'box_2d';
@@ -1030,12 +1039,13 @@ export async function visionTranslate(
 export async function identifySpeakers(
   imageDataUrl: string,
   texts: { id: number; text: string }[],
-  characters: string | undefined,
+  context: { characters?: string; before?: string },
   signal?: AbortSignal,
   llm: LlmSettings = getSettings().llm,
 ): Promise<Map<number, Pick<VisionBubble, 'speaker' | 'gender' | 'kind'>>> {
   const prompt = `You help read a manga, manhwa or webtoon page aloud with one voice per character. In the image, each text has a red number next to it. For every number, say who speaks it:
 ${SPEAKER_RULES}
+${VOICE_RULES}
 Answer with JSON only: {"items":[{"id":<number>,"speaker":"...","gender":"male|female|unknown","kind":"dialogue|thought|narration|sign"}]}, one entry per number.`;
   const answer = await chat(
     llm,
@@ -1047,7 +1057,8 @@ Answer with JSON only: {"items":[{"id":<number>,"speaker":"...","gender":"male|f
           {
             type: 'text',
             text:
-              (characters ? `Characters so far (reuse these labels):\n${characters}\n` : '') +
+              (context.characters ? `Characters so far (reuse these labels):\n${context.characters}\n` : '') +
+              (context.before ? `Lines just before (who said them):\n${context.before}\n` : '') +
               `Texts:\n${texts.map((t) => `${t.id}. ${t.text.replace(/\s+/g, ' ').trim()}`).join('\n')}`,
           },
           { type: 'image_url', image_url: { url: imageDataUrl } },

@@ -4,16 +4,18 @@
  * the AI only says who speaks which number. Done once per page, kept with
  * the page.
  */
-import { charactersFor, rememberSpeakers } from './cast';
+import { charactersFor, isNarrator, rememberSpeakers } from './cast';
 import { getPage, patchPage } from './db';
-import { context2d, createCanvas, decodeImage } from './image';
+import { context2d, createCanvas, decodeImage, type DecodedImage } from './image';
 import { logInfo, logWarn } from './log';
 import { visionEnabled } from './pipeline';
 import { identifySpeakers } from './translate/llm';
-import type { Bubble, Chapter, Page } from './types';
+import type { Around, Bubble, Chapter, Page } from './types';
 
 /** Longest side of a strip sent to the AI. */
 const MAX_SIDE = 1536;
+/** Rows of the images before and after a page shown with it to the AI, in widths. */
+const CONTEXT = 0.6;
 
 /** Bubbles read aloud: translated, shown, the end of a cut bubble left out (read with its start). */
 export function readable(bubbles: Bubble[], layout?: Chapter['layout']): Bubble[] {
@@ -40,40 +42,72 @@ export function needsSpeakers(page: Page): boolean {
 const pending = new Map<string, Promise<Page>>();
 
 /** The page with the speaker of each text, asked to the AI when missing (once at a time per page). */
-export function ensureSpeakers(page: Page, chapter: Chapter, signal?: AbortSignal): Promise<Page> {
+export function ensureSpeakers(page: Page, chapter: Chapter, signal?: AbortSignal, around: Around = {}): Promise<Page> {
   if (!needsSpeakers(page)) return Promise.resolve(page);
   let job = pending.get(page.id);
   if (!job) {
-    job = identifyPage(page, chapter, signal).finally(() => pending.delete(page.id));
+    job = identifyPage(page, chapter, signal, around).finally(() => pending.delete(page.id));
     pending.set(page.id, job);
   }
   return job;
 }
 
-async function identifyPage(page: Page, chapter: Chapter, signal?: AbortSignal): Promise<Page> {
-  const todo = unknown(page);
-  const W = page.width;
-  const H = page.height;
-  const stripH = Math.min(H, Math.round(W * 2.2));
-  const found = new Map<string, Pick<Bubble, 'speaker' | 'gender' | 'kind'>>();
-  const bitmap = await decodeImage(page.blob);
+/**
+ * Strips of the page holding `items`, each text numbered in red beside its
+ * bubble. The end of the image before and the start of the one after are
+ * drawn above and below it, unnumbered: sites cut a webtoon anywhere, and
+ * the one who speaks is often drawn past the cut.
+ */
+export async function numberedStrips(page: Page, items: Bubble[], around: Around = {}): Promise<{ image: string; items: Bubble[] }[]> {
+  const open: DecodedImage[] = [];
   try {
-    // Strips holding the bubbles, each bubble in the strip of its middle.
-    let left = [...todo];
+    const bitmap = await decodeImage(page.blob);
+    open.push(bitmap);
+    const W = bitmap.width;
+    const H = bitmap.height;
+    const neighbour = async (p?: Page): Promise<DecodedImage | undefined> => {
+      if (!p || Math.abs(p.width - W) > 2) return undefined;
+      try {
+        const b = await decodeImage(p.blob);
+        open.push(b);
+        return b;
+      } catch {
+        return undefined;
+      }
+    };
+    const prev = await neighbour(around.prev);
+    const next = await neighbour(around.next);
+    const up = prev ? Math.min(prev.height, Math.round(W * CONTEXT)) : 0;
+    const down = next ? Math.min(next.height, Math.round(W * CONTEXT)) : 0;
+    // What is drawn, one under the other: from which row of which image, where.
+    const parts = [
+      ...(prev ? [{ img: prev, from: prev.height - up, at: 0, h: up }] : []),
+      { img: bitmap, from: 0, at: up, h: H },
+      ...(next ? [{ img: next, from: 0, at: up + H, h: down }] : []),
+    ];
+    const total = up + H + down;
+    const stripH = Math.min(total, Math.round(W * 2.2));
+    const middle = (b: Bubble) => up + b.y + b.h / 2;
+    const out: { image: string; items: Bubble[] }[] = [];
+    let left = [...items];
     while (left.length > 0) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const first = left[0];
-      const top = Math.max(0, Math.min(H - stripH, Math.round(first.y + first.h / 2 - stripH * 0.15)));
-      const inStrip = left.filter((b) => b.y + b.h / 2 >= top && b.y + b.h / 2 < top + stripH);
+      const top = Math.max(0, Math.min(total - stripH, Math.round(middle(first) - stripH * 0.15)));
+      // The first one always: a strip without it would be made again and again.
+      const inStrip = left.filter((b) => b === first || (middle(b) >= top && middle(b) < top + stripH));
       left = left.filter((b) => !inStrip.includes(b));
       const k = Math.min(1, MAX_SIDE / Math.max(W, stripH));
       const canvas = createCanvas(Math.round(W * k), Math.round(stripH * k));
       const c = context2d(canvas);
-      c.drawImage(bitmap.source, 0, top, W, stripH, 0, 0, canvas.width, canvas.height);
+      for (const part of parts) {
+        const y0 = Math.max(top, part.at);
+        const y1 = Math.min(top + stripH, part.at + part.h);
+        if (y1 > y0) c.drawImage(part.img.source, 0, part.from + y0 - part.at, part.img.width, y1 - y0, 0, (y0 - top) * k, canvas.width, (y1 - y0) * k);
+      }
       // A red number beside each text (left of it, or right when there is no room).
       const r = Math.max(10, Math.round(canvas.width * 0.025));
       inStrip.forEach((b, i) => {
-        const cy = (b.y + b.h / 2 - top) * k;
+        const cy = Math.min(canvas.height - r, (middle(b) - top) * k);
         let cx = b.x * k - r * 1.4;
         if (cx < r) cx = (b.x + b.w) * k + r * 1.4;
         c.fillStyle = '#e11d48';
@@ -86,20 +120,42 @@ async function identifyPage(page: Page, chapter: Chapter, signal?: AbortSignal):
         c.textBaseline = 'middle';
         c.fillText(String(i + 1), cx, cy + 1);
       });
-      const image = canvas.toDataURL('image/jpeg', 0.85);
+      out.push({ image: canvas.toDataURL('image/jpeg', 0.85), items: inStrip });
       canvas.width = canvas.height = 0;
-      const texts = inStrip.map((b, i) => ({ id: i + 1, text: b.original || b.translation }));
-      try {
-        const answer = await identifySpeakers(image, texts, charactersFor(chapter.title), signal);
-        inStrip.forEach((b, i) => found.set(b.id, answer.get(i + 1) ?? {}));
-      } catch (err) {
-        if ((err as Error).name === 'AbortError') throw err;
-        logWarn('voix', `Personnages de la page ${page.index + 1} non reconnus : ${(err as Error).message.slice(0, 120)}`);
-        return page;
-      }
     }
+    return out;
   } finally {
-    bitmap.close();
+    for (const b of open) b.close();
+  }
+}
+
+/** The last lines of the page before, with who said them: who is talking as the page begins. */
+export function linesBefore(prev: Page | undefined, layout?: Chapter['layout']): string | undefined {
+  const items = prev ? readable(prev.bubbles, layout).slice(-6) : [];
+  if (items.length === 0) return undefined;
+  return items
+    .map((b) => {
+      const who = b.speaker && !isNarrator(b.speaker) ? b.speaker : b.kind === 'narration' ? 'narrator' : '?';
+      return `- ${who}: ${b.translation.replace(/\s+/g, ' ').trim().slice(0, 140)}`;
+    })
+    .join('\n');
+}
+
+async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | undefined, around: Around): Promise<Page> {
+  const todo = unknown(page);
+  const found = new Map<string, Pick<Bubble, 'speaker' | 'gender' | 'kind'>>();
+  const before = linesBefore(around.prev, chapter.layout);
+  for (const strip of await numberedStrips(page, todo, around)) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    const texts = strip.items.map((b, i) => ({ id: i + 1, text: b.original || b.translation }));
+    try {
+      const answer = await identifySpeakers(strip.image, texts, { characters: charactersFor(chapter.title), before }, signal);
+      strip.items.forEach((b, i) => found.set(b.id, answer.get(i + 1) ?? {}));
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+      logWarn('voix', `Personnages de la page ${page.index + 1} non reconnus : ${(err as Error).message.slice(0, 120)}`);
+      return page;
+    }
   }
   // Saved on the latest copy of the page (the reader may have edited it meanwhile).
   const fresh = (await getPage(page.id)) ?? page;

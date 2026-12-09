@@ -23,7 +23,7 @@ import { seriesOf } from './series';
 import { charactersFor, rememberSpeakers } from './cast';
 import { alignToBubbles } from './align';
 import { AUTO, normaliseSourceCode, sameLanguage, sourceLanguage } from './languages';
-import type { Bubble, Chapter, Page } from './types';
+import type { Around, Bubble, Chapter, Page } from './types';
 
 // --- job state store ----------------------------------------------------------
 
@@ -2277,42 +2277,146 @@ export async function textLanguage(chapter: Chapter, pages: Page[], signal?: Abo
   return chapter.targetLang;
 }
 
-/** A page of a chapter read as it is whose texts were not read yet. */
+/**
+ * Raised when the texts of chapters read as is are read another way: their
+ * pages are read again. 2: each image with the end of the one above and the
+ * start of the one below, so that a bubble the site cut between two images
+ * is said whole (it was said in two halves, the reading stopping between).
+ */
+export const TEXT_V = 2;
+
+/** A page of a chapter read as it is whose texts were not read yet (or read the older way). */
 export function needsText(page: Page, chapter: Chapter): boolean {
-  return Boolean(chapter.raw) && page.status === 'done' && page.bubbles.length === 0 && !page.textRead;
+  return (
+    Boolean(chapter.raw) &&
+    page.status === 'done' &&
+    Number(page.textRead ?? 0) < TEXT_V &&
+    page.bubbles.every((b) => b.asDrawn)
+  );
+}
+
+/** A text that ends a sentence: what comes under it is another one. */
+const SENTENCE_END = /[.!?…»"”)\]~♡♥]\s*$/;
+
+/** Whether `b` goes on with the text `a`: the next lines of the same block, read apart. */
+function continuedBy(a: DetectedText, b: DetectedText): boolean {
+  if (a.vertical || b.vertical || SENTENCE_END.test(a.text.trim())) return false;
+  const line = Math.max(a.fontSize, b.fontSize, 8);
+  const gap = b.box.y - (a.box.y + a.box.h);
+  if (gap < -line * 0.5 || gap > line * 1.2) return false;
+  const overlap = Math.min(a.box.x + a.box.w, b.box.x + b.box.w) - Math.max(a.box.x, b.box.x);
+  return overlap >= Math.min(a.box.w, b.box.w) * 0.5;
+}
+
+function boxAround(a: Box, b: Box): Box {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+}
+
+/**
+ * Pieces of one text the OCR read apart (the lines of a block split in two,
+ * one line under the other, the first not ending its sentence): joined, so
+ * that the voice says it in one go and with one voice.
+ */
+export function joinPieces(found: DetectedText[]): DetectedText[] {
+  const out: DetectedText[] = [];
+  for (const d of [...found].sort((a, b) => a.box.y - b.box.y)) {
+    const i = out.findIndex((o) => continuedBy(o, d));
+    if (i < 0) {
+      out.push(d);
+      continue;
+    }
+    const a = out[i];
+    out[i] = {
+      ...a,
+      box: boxAround(a.box, d.box),
+      area: a.area && d.area ? boxAround(a.area, d.area) : (a.area ?? d.area),
+      text: `${a.text}\n${d.text}`,
+      confidence: Math.min(a.confidence, d.confidence),
+    };
+  }
+  return out;
 }
 
 /** The texts of a page as the voice says them: whole words, in sentence case (capitals are spelt out). */
 export function spokenFrom(found: DetectedText[], lang: string): Bubble[] {
-  return found
-    .filter((d) => /[\p{L}\p{N}]/u.test(d.text) && !isWatermark(d.text))
-    .map((d) => ({
-      id: uid(),
-      x: d.box.x,
-      y: d.box.y,
-      w: d.box.w,
-      h: d.box.h,
-      area: d.area,
-      original: d.text,
-      translation: prepareForTranslation(d.text, lang),
-      confidence: Math.round(d.confidence),
-      asDrawn: true,
-    }));
+  return joinPieces(found.filter((d) => /[\p{L}\p{N}]/u.test(d.text) && !isWatermark(d.text))).map((d) => ({
+    id: uid(),
+    x: d.box.x,
+    y: d.box.y,
+    w: d.box.w,
+    h: d.box.h,
+    area: d.area,
+    original: d.text,
+    translation: prepareForTranslation(d.text, lang),
+    confidence: Math.round(d.confidence),
+    asDrawn: true,
+  }));
+}
+
+/** Empty rows at the start of `busy` (at its end when `fromEnd`). */
+export function emptyRows(busy: ArrayLike<number>, fromEnd = false): number {
+  let n = 0;
+  while (n < busy.length && busy[fromEnd ? busy.length - 1 - n : n] <= 1) n++;
+  return n;
+}
+
+/** Rows of the neighbouring images looked at for a bubble cut by the join, in widths. */
+const JOIN_LOOK = 1.2;
+
+/**
+ * How many rows of a neighbouring image are read with a page: those before
+ * the first gutter from the join (empty rows as many as between two panels),
+ * so that a bubble cut by the join is read whole. `busy` (rowBusy) goes from
+ * the join outwards; `lead` is the page's own empty rows at the join. None
+ * when the join lies in a gutter; at most JOIN_LOOK widths.
+ */
+export function rowsToGutter(busy: ArrayLike<number>, W: number, lead: number): number {
+  const band = Math.max(12, Math.round(W * 0.03));
+  if (lead >= band) return 0;
+  const max = Math.min(busy.length, Math.round(W * JOIN_LOOK));
+  let run = lead;
+  for (let i = 0; i < max; i++) {
+    if (busy[i] > 1) run = 0;
+    else if (++run >= band) return Math.max(0, i + 1 - run);
+  }
+  return max;
+}
+
+/**
+ * The texts read on a page joined with the last `up` rows of the image above
+ * it (and the first rows of the one below): those that begin on the page, in
+ * its own coordinates, cut at its end. A text begun above is said with the
+ * page above, one begun below with the page below: each once, whole.
+ */
+export function ownTexts(bubbles: Bubble[], up: number, H: number): Bubble[] {
+  const clip = <T extends { y: number; h: number }>(b: T): T => {
+    const y = Math.max(0, b.y);
+    return { ...b, y, h: Math.max(1, Math.min(b.y + b.h, H) - y) };
+  };
+  return bubbles
+    .filter((b) => b.y >= up && b.y < up + H)
+    .map((b) => {
+      const here = shiftBubble(b, -up);
+      return { ...clip(here), area: here.area && clip(here.area) };
+    });
 }
 
 const reading = new Map<string, Promise<Page>>();
 
 /**
  * The page with its texts, read by the local OCR when missing (once at a
- * time per page). `lang` is the language they are in (textLanguage).
+ * time per page). `lang` is the language they are in (textLanguage);
+ * `around`, the pages before and after it, for a bubble cut between them.
  */
-export function ensureText(page: Page, chapter: Chapter, lang: string, signal?: AbortSignal): Promise<Page> {
+export function ensureText(page: Page, chapter: Chapter, lang: string, around: Around = {}, signal?: AbortSignal): Promise<Page> {
   if (!needsText(page, chapter)) return Promise.resolve(page);
   let job = reading.get(page.id);
   if (!job) {
     // Read ahead while the page before was said: the copy in hand may not show it yet.
     job = getPage(page.id)
-      .then((fresh) => (fresh && !needsText(fresh, chapter) ? fresh : readText(page, lang)))
+      .then((fresh) => (fresh && !needsText(fresh, chapter) ? fresh : readText(page, lang, around)))
       .finally(() => reading.delete(page.id));
     reading.set(page.id, job);
   }
@@ -2325,22 +2429,66 @@ export function ensureText(page: Page, chapter: Chapter, lang: string, signal?: 
   });
 }
 
-async function readText(page: Page, lang: string): Promise<Page> {
+async function readText(page: Page, lang: string, around: Around): Promise<Page> {
   const start = performance.now();
-  const bitmap = await decodePage(page);
+  const open: DecodedImage[] = [];
   let bubbles: Bubble[];
+  let up = 0;
+  let down = 0;
   try {
-    bubbles = spokenFrom(await ocrPage(bitmap, lang, { minConfidence: getSettings().minConfidence }), lang);
+    const bitmap = await decodePage(page);
+    open.push(bitmap);
+    const W = bitmap.width;
+    const H = bitmap.height;
+    /** The image before or after, when it goes on from this one (as wide). */
+    const neighbour = async (p?: Page): Promise<DecodedImage | undefined> => {
+      if (!p || p.status !== 'done' || Math.abs(p.width - W) > 2) return undefined;
+      try {
+        const b = await decodePage(p);
+        open.push(b);
+        return b;
+      } catch {
+        return undefined;
+      }
+    };
+    const look = Math.round(W * JOIN_LOOK);
+    const edge = Math.min(H, Math.max(12, Math.round(W * 0.03)));
+    const prev = await neighbour(around.prev);
+    const next = await neighbour(around.next);
+    if (prev) {
+      const rows = Math.min(prev.height, look);
+      const busy = rowBusy(bitmapPixels(prev, 1, { x: 0, y: prev.height - rows, w: prev.width, h: rows })).reverse();
+      up = rowsToGutter(busy, W, emptyRows(rowBusy(bitmapPixels(bitmap, 1, { x: 0, y: 0, w: W, h: edge }))));
+    }
+    if (next) {
+      const rows = Math.min(next.height, look);
+      const busy = rowBusy(bitmapPixels(next, 1, { x: 0, y: 0, w: next.width, h: rows }));
+      down = rowsToGutter(busy, W, emptyRows(rowBusy(bitmapPixels(bitmap, 1, { x: 0, y: H - edge, w: W, h: edge })), true));
+    }
+    let image = bitmap;
+    if (up > 0 || down > 0) {
+      // The page with what a bubble cut at its top or bottom holds on the images around it.
+      const canvas = createCanvas(W, up + H + down);
+      const c = context2d(canvas);
+      if (prev && up > 0) c.drawImage(prev.source, 0, prev.height - up, prev.width, up, 0, 0, W, up);
+      c.drawImage(bitmap.source, 0, 0, W, H, 0, up, W, H);
+      if (next && down > 0) c.drawImage(next.source, 0, 0, next.width, down, 0, up + H, W, down);
+      image = { source: canvas, width: W, height: up + H + down, close: () => (canvas.width = canvas.height = 0) };
+      open.push(image);
+    }
+    bubbles = ownTexts(spokenFrom(await ocrPage(image, lang, { minConfidence: getSettings().minConfidence }), lang), up, H);
   } finally {
-    bitmap.close();
+    for (const b of open) b.close();
   }
   logInfo('voix', `Page ${page.index + 1} lue pour la voix (OCR local, sans traduction) : ${bubbles.length} texte(s)`, {
     taille: `${page.width}×${page.height}`,
+    ...(up > 0 || down > 0 ? { raccords: `${up} px au-dessus, ${down} px en dessous` } : {}),
     langue: lang,
     ms: since(start),
   });
-  // A direction made while the page had no text has nothing in it: made again.
-  return (await patchPage(page.id, { bubbles, textRead: true, direction: undefined })) ?? { ...page, bubbles, textRead: true, direction: undefined };
+  // A direction made while the page had no text (or other texts) is made again.
+  const patch = { bubbles, textRead: TEXT_V, direction: undefined };
+  return (await patchPage(page.id, patch)) ?? { ...page, ...patch };
 }
 
 export function startChapter(chapterId: string, opts: StartOptions = {}): Promise<void> {
