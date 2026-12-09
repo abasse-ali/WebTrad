@@ -49,6 +49,8 @@ export function cleanLine(text: string, rules: LangRules): string {
   if (isLatin(rules)) t = t.replace(/^[|l1](?=\s*(?:\.{2,}|…|[!?]+)\s*$)/u, 'I');
   if (isLatin(rules)) t = fixCapsConfusions(t);
   if (isLatin(rules)) t = stripJunkTokens(t);
+  // The hyphen of a word cut at the line end, read as "=": a hyphen again (see joinLines).
+  if (isLatin(rules)) t = t.replace(/(?<=\p{L})=$/u, '-');
   // Stray symbols Tesseract likes to add around bubble borders.
   t = t.replace(/^[|\\/_\-=~`'"“”‘’,.:;]+(?=\p{L})/u, '').replace(/(?<=[\p{L}!?.…])[|\\/_=~`]+$/u, '');
   return t.trim();
@@ -285,6 +287,45 @@ export function groupLines(lines: OcrLine[], rules: LangRules): TextBlock[] {
   return blocks.sort((a, b) => a.y - b.y || a.x - b.x);
 }
 
+// --- words cut at the end of a line ------------------------------------------------
+//
+// Lettering cuts words at the end of a line with a hyphen: "CON-" / "FESSED",
+// "WEL-" / "COME", "KA-" / "ZU-" / "YA…". Read as two pieces, the translation
+// and the voice got "con- fessed". The OCR reads that hyphen as -, ‐, ‑, ‒, –,
+// − or even =. Real compound words (PART-TIME, X-RAY) keep their hyphen.
+
+/** Hyphens as the OCR reads them (not the em dash —, which marks a cut-off sentence). */
+const CUT = '[-‐‑‒–−=]';
+const LINE_END_CUT = new RegExp(`(\\p{L}+)\\s?${CUT}$`, 'u');
+
+/** Compound words of comics that keep their hyphen when the line breaks there. */
+const COMPOUNDS = new Set([
+  'part-time', 'full-time', 'half-time', 'over-time', 'x-ray', 't-shirt', 'e-mail', 'well-known', 'old-fashioned',
+  'long-term', 'short-term', 'high-school', 'mid-air', 'good-looking', 'face-to', 'to-face', 'one-on', 'on-one',
+  'mother-in', 'father-in', 'son-in', 'daughter-in', 'brother-in', 'sister-in', 'in-law', 'half-sister', 'half-brother',
+  'co-worker', 'co-workers', 'so-called', 'non-stop', 'all-nighter', 'know-it', 'it-all', 'happy-go', 'go-lucky',
+  'up-to', 'to-date', 'grown-up', 'grown-ups', 'make-up', 'check-up', 'warm-up', 'wake-up', 'pick-up', 'break-up',
+]);
+const TENS = new Set(['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety']);
+const UNITS = new Set(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine']);
+
+/** Whether a hyphen between these two words belongs to a compound word ("PART-TIME"), not to a cut. */
+export function keepsHyphen(head: string, tail: string): boolean {
+  const h = head.toLowerCase();
+  const t = tail.toLowerCase();
+  if (COMPOUNDS.has(`${h}-${t}`)) return true;
+  if (TENS.has(h) && UNITS.has(t)) return true;
+  // "self-", "ex-" (ex-girlfriend), "x-", "t-": always a compound.
+  return ['self', 'ex', 'x', 't', 'e'].includes(h) && t.length >= 3;
+}
+
+/** Two pieces of text where the first ends on a cut word: joined into one word. */
+function joinCut(before: string, after: string): string {
+  const head = before.match(LINE_END_CUT)?.[1] ?? '';
+  const tail = after.match(/^\p{L}+/u)?.[0] ?? '';
+  return before.replace(new RegExp(`\\s?${CUT}$`, 'u'), keepsHyphen(head, tail) ? '-' : '') + after;
+}
+
 export function joinLines(lines: string[], rules: LangRules): string {
   let out = '';
   for (const raw of lines) {
@@ -292,10 +333,30 @@ export function joinLines(lines: string[], rules: LangRules): string {
     if (!line) continue;
     if (!out) out = line;
     else if (rules.noSpaces) out += line;
-    else if (/[A-Za-z]-$/.test(out)) out = out.slice(0, -1) + line;
+    else if (LINE_END_CUT.test(out) && /^\p{L}/u.test(line)) out = joinCut(out, line);
     else out += ' ' + line;
   }
   return rules.noSpaces ? out.replace(CJK_GAP, '$1') : out;
+}
+
+/**
+ * Words cut at a line end that came back as two pieces with a hyphen and a
+ * space ("CON- FESSED", "KA- ZU- YA…"): joined again. A hyphen with no space
+ * after it (stuttering "I-I", "WH-WHAT", or "PART-TIME") is left as it is.
+ */
+export function mendCutWords(text: string): string {
+  const re = new RegExp(`(\\p{L}+)\\s?${CUT}\\s+(?=\\p{L})`, 'gu');
+  let out = text;
+  // Again while it changes: "KA- ZU- YA" is two cuts in a row.
+  for (let i = 0; i < 4; i++) {
+    const next = out.replace(re, (whole: string, head: string, offset: number, all: string) => {
+      const tail = all.slice(offset + whole.length).match(/^\p{L}+/u)?.[0] ?? '';
+      return keepsHyphen(head, tail) ? `${head}-` : head;
+    });
+    if (next === out) break;
+    out = next;
+  }
+  return out;
 }
 
 /**

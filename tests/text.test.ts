@@ -8,6 +8,7 @@ import {
   isMeaningful,
   isNoiseBlock,
   joinLines,
+  mendCutWords,
   normaliseCase,
   stripJunkTokens,
   type OcrLine,
@@ -152,5 +153,38 @@ describe('OCR noise filtering (real manhwa samples)', () => {
     expect(isNoiseBlock('FUU... FUCK THE WORLD...', 92, en)).toBe(false);
     expect(isNoiseBlock('빨리 가자!', 95, ko)).toBe(false);
     expect(isNoiseBlock('ㅋ', 50, ko)).toBe(true);
+  });
+});
+
+describe('words cut at the end of a line', () => {
+  it('joins a word the lettering cut, whatever dash the OCR read', () => {
+    expect(joinLines(['MIO CON-', 'FESSED', 'TO ME.'], en)).toBe('MIO CONFESSED TO ME.');
+    expect(joinLines(['WEL–', 'COME', 'HOME.'], en)).toBe('WELCOME HOME.');
+    expect(joinLines(['KA-', 'ZU-', 'YA...'], en)).toBe('KAZUYA...');
+    expect(joinLines(['DÉ-', 'SOLÉE'], en)).toBe('DÉSOLÉE');
+    expect(joinLines(['CON -', 'FESSED'], en)).toBe('CONFESSED');
+  });
+
+  it('keeps the hyphen of compound words', () => {
+    expect(joinLines(['AT HER PART-', 'TIME JOB.'], en)).toBe('AT HER PART-TIME JOB.');
+    expect(joinLines(['AN X-', 'RAY'], en)).toBe('AN X-RAY');
+    expect(joinLines(['TWENTY-', 'ONE'], en)).toBe('TWENTY-ONE');
+    expect(joinLines(['MY EX-', 'BOYFRIEND'], en)).toBe('MY EX-BOYFRIEND');
+  });
+
+  it('does not join a sentence cut off with an em dash', () => {
+    expect(joinLines(['I WAS—', 'WAIT!'], en)).toBe('I WAS— WAIT!');
+  });
+
+  it('mends pieces given back with a space after the hyphen, not stuttering', () => {
+    expect(mendCutWords('MIO CON- FESSED TO ME.')).toBe('MIO CONFESSED TO ME.');
+    expect(mendCutWords('KA- ZU- YA... WEL- COME HOME.')).toBe('KAZUYA... WELCOME HOME.');
+    expect(mendCutWords('AT HER PART- TIME JOB.')).toBe('AT HER PART-TIME JOB.');
+    expect(mendCutWords('I-I DON’T KNOW. WH-WHAT?')).toBe('I-I DON’T KNOW. WH-WHAT?');
+    expect(mendCutWords('PART-TIME JOB')).toBe('PART-TIME JOB');
+  });
+
+  it('turns a hyphen read as "=" at a line end back into a hyphen', () => {
+    expect(cleanLine('CON=', en)).toBe('CON-');
   });
 });
