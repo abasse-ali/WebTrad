@@ -14,7 +14,7 @@ import { visionEnabled } from './pipeline';
 import { getSettings } from './settings';
 import { AMBIENCES, SOUNDS, ambienceId, soundId } from './sfx';
 import { linesBefore, numberedStrips, readable } from './speakers';
-import { SAME_AS_RULE, VOICE_RULES, chat, parseJsonAnswer, speakerOf } from './translate/llm';
+import { SAME_AS_RULE, VOICE_RULES, chat, chorusOf, parseJsonAnswer, speakerOf } from './translate/llm';
 import type { Around, Bubble, Chapter, Page, PageDirection, SoundCue } from './types';
 
 /** Raised when the direction asked changes: pages are directed again. */
@@ -95,6 +95,7 @@ interface LineAnswer {
   voice?: unknown;
   tags?: unknown;
   same_as?: unknown;
+  together?: unknown;
 }
 
 const PROMPT = (vision: boolean) => `You are the director of an anime dub (voice acting and sound design). You get ${
@@ -108,7 +109,7 @@ ${vision ? `${VOICE_RULES}\n` : ''}${SAME_AS_RULE}
 - "tags": how the line is acted, 0 to 3 of: ${TAGS.map((t) => `[${t}]`).join(' ')}. Read the faces and the situation: a calm line gets none.
 - "sounds": the sounds of the actions ${vision ? 'drawn' : 'happening'} on the page (hits, steps, doors, phones, explosions…), at most ${MAX_SOUNDS}, never for speech itself; "before": the number of the text the sound comes just before (0: after the last text). Only ids of this list: ${Object.keys(SOUNDS).join(', ')}.
 - "ambience": the background of the scene, one id of this list, or "none" when it is silent or unclear: ${Object.keys(AMBIENCES).join(', ')}.
-Answer with JSON only: {"ambience":"...","lines":[{"id":1,"speaker":"...","same_as":"","kind":"dialogue|thought|narration|sign","gender":"male|female|unknown","age":"...","voice":"...","tags":"[...]"}],"sounds":[{"before":1,"sound":"..."}]}`;
+Answer with JSON only: {"ambience":"...","lines":[{"id":1,"speaker":"...","together":[],"same_as":"","kind":"dialogue|thought|narration|sign","gender":"male|female|unknown","age":"...","voice":"...","tags":"[...]"}],"sounds":[{"before":1,"sound":"..."}]}`;
 
 function textsFor(items: Bubble[]): string {
   return items
@@ -213,7 +214,10 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
     if (!f) return b;
     const who = speakerOf(f);
     // What the AI said before (when translating) is kept: it saw the whole page.
-    return { ...b, speaker: b.speaker ?? who.speaker, gender: b.gender ?? who.gender, kind: b.kind ?? who.kind ?? 'dialogue' };
+    const speaker = b.speaker ?? who.speaker;
+    // A bubble with several tails: the others saying it with them.
+    const chorus = b.chorus ?? chorusOf({ speaker, together: f.together });
+    return { ...b, speaker, gender: b.gender ?? who.gender, kind: b.kind ?? who.kind ?? 'dialogue', ...(chorus ? { chorus } : {}) };
   });
   await patchPage(page.id, { bubbles, direction });
   rememberSpeakers(chapter.title, bubbles.filter((b) => found.has(b.id)));

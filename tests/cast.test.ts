@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NARRATOR, TONES, castOf, charactersFor, freeTone, rememberSpeakers, roleOf, sameCharacter, updateMember } from '../src/lib/cast';
-import { bestVoice, isMainCharacter, magpieVoiceOf } from '../src/lib/dub';
+import { bestVoice, estimateCost, isMainCharacter, magpieVoiceOf } from '../src/lib/dub';
+import { linesBefore } from '../src/lib/speakers';
+import { chorusOf } from '../src/lib/translate/llm';
 import { SPEAKER_GENDER } from '../src/lib/magpie';
 import { speakerOfBubble, voiceForSpeaker, voicesFor } from '../src/lib/voices';
-import type { Bubble } from '../src/lib/types';
+import type { Bubble, Page } from '../src/lib/types';
 
 const store = new Map<string, string>();
 vi.stubGlobal('localStorage', {
@@ -116,6 +118,25 @@ describe('a voice of their own', () => {
     const grid = voiceForSpeaker('Other series', 'grid', 'male', one);
     expect(grid.voice?.name).toBe('Thomas');
     expect(Math.abs(grid.pitch - narrator.pitch)).toBeGreaterThanOrEqual(0.08);
+  });
+});
+
+describe('a bubble with several tails', () => {
+  it('is said by everyone its tails point at', () => {
+    expect(chorusOf({ speaker: 'Grid', together: ['Grid', 'Irene', ' irene ', 'narrator', 3, 'Lauel'] })).toEqual(['Irene', 'Lauel']);
+    expect(chorusOf({ speaker: 'Grid', together: ['Grid'] })).toBeUndefined();
+    expect(chorusOf({ speaker: 'Grid', together: [] })).toBeUndefined();
+    expect(chorusOf({ speaker: 'Grid' })).toBeUndefined();
+    expect(chorusOf({ speaker: 'A', together: ['B', 'C', 'D', 'E', 'F'] })).toHaveLength(4);
+  });
+
+  it('counts each of them, tells the AI who said it, and costs a line per voice', () => {
+    const cry = b({ speaker: 'Grid', gender: 'male', chorus: ['Irene'], translation: 'Oui !' });
+    rememberSpeakers(TITLE, [cry]);
+    expect(castOf(TITLE).map((m) => m.key).sort()).toEqual(['grid', 'irene']);
+    const page = { id: 'p', chapterId: 'c', index: 0, name: '1', width: 800, height: 1000, blob: new Blob(), status: 'done', bubbles: [cry] } as Page;
+    expect(linesBefore(page)).toBe('- Grid & Irene: Oui !');
+    expect(estimateCost([page])).toBe('Oui !'.length * 2);
   });
 });
 

@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { MessageKey } from '../i18n';
 import { useT } from '../i18n';
-import { castOf, isNarrator, resetVoices, updateMember } from '../lib/cast';
+import { castOf, isNarrator, resetVoices, roleOf, updateMember } from '../lib/cast';
 import { logInfo } from '../lib/log';
 import { ensureText, isRunning, needsText, textLanguage } from '../lib/pipeline';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { ensureSpeakers, needsSpeakers, readable } from '../lib/speakers';
 import { ensureDirection, needsDirection } from '../lib/direction';
-import { accountCredits, dubActive, estimateCost, isMainCharacter, lineAudio, magpieLine, magpieReady, soundAudio, soundsActive } from '../lib/dub';
+import { accountCredits, dubActive, estimateCost, isMainCharacter, lineAudio, magpieLine, magpieReady, soundAudio, soundsActive, type LineAudio } from '../lib/dub';
 import { ElevenError } from '../lib/eleven';
 import { MagpieError } from '../lib/magpie';
 import { MagpieCast } from './MagpieCast';
 import { AMBIENCES, SOUNDS } from '../lib/sfx';
-import { applyVolumes, currentAmbience, decode, playEffect, playLine, setAmbience, stopStage, unlockStage } from '../lib/stage';
+import { applyVolumes, currentAmbience, decode, playEffect, playTogether, setAmbience, stopStage, unlockStage } from '../lib/stage';
 import { logWarn } from '../lib/log';
 import { ElevenCast } from './ElevenCast';
 import type { Bubble, Chapter, Page } from '../lib/types';
@@ -214,21 +214,45 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
         setAmbience(id, await decode(`ambience:${id}`, bytes), AMBIENCES[id]?.gain ?? 1);
       });
     };
+    /** The others saying a bubble with several tails, each as a line of their own. */
+    const chorusOf = (b: Bubble): Bubble[] => (b.chorus ?? []).map((speaker) => ({ ...b, speaker, gender: undefined, chorus: undefined }));
     /** Sounds and the next lines made ahead, while this one is said. */
     const prepare = (p: Page, items: Bubble[], from: number) => {
       if (fx.sfx) for (const cue of p.direction?.sounds ?? []) void soundAudio('sfx', cue.sound);
       for (const b of items.slice(from, from + 2)) {
-        const prov = providerFor(b);
-        if (prov !== 'device') void audioFor(prov, p, b).catch(() => undefined);
+        for (const part of [b, ...chorusOf(b)]) {
+          const prov = providerFor(part);
+          if (prov !== 'device') void audioFor(prov, p, part).catch(() => undefined);
+        }
       }
     };
-    /** Says a line with a voice made on a server; false when that voice could not say it. */
+    /** How fast a line is played: NVIDIA's at the reading speed; a voice another character has too, a little higher or lower (its tone). */
+    const rateOf = (prov: 'eleven' | 'magpie', line: LineAudio) => (prov === 'magpie' ? Math.min(1.25, Math.max(0.85, getSettings().voiceRate)) : 1) * (line.tone ?? 1);
+    /** The lines of the others saying the bubble with its speaker (those that could be made). */
+    const chorusLines = async (p: Page, b: Bubble) => {
+      const parts = await Promise.all(
+        chorusOf(b).map(async (part) => {
+          const prov = providerFor(part);
+          // The device's voices cannot speak at once: the speaker alone says it.
+          if (prov === 'device') return undefined;
+          try {
+            const line = await audioFor(prov, p, part, signal);
+            return line ? { buffer: await decode(line.key, line.bytes), rate: rateOf(prov, line) } : undefined;
+          } catch {
+            return undefined;
+          }
+        }),
+      );
+      return parts.filter((x): x is { buffer: AudioBuffer; rate: number } => x !== undefined);
+    };
+    /**
+     * Says a line with a voice made on a server, with the others of a bubble
+     * with several tails at the same time; false when that voice could not say it.
+     */
     const sayWith = async (prov: 'eleven' | 'magpie', p: Page, b: Bubble): Promise<boolean> => {
-      const line = await audioFor(prov, p, b, signal);
+      const [line, others] = await Promise.all([audioFor(prov, p, b, signal), chorusLines(p, b)]);
       if (!line) return false;
-      // A voice another character has too is played a little higher or lower (its tone).
-      const rate = (prov === 'magpie' ? Math.min(1.25, Math.max(0.85, getSettings().voiceRate)) : 1) * (line.tone ?? 1);
-      await playLine(await decode(line.key, line.bytes), signal, rate);
+      await playTogether([{ buffer: await decode(line.key, line.bytes), rate: rateOf(prov, line) }, ...others], signal);
       return true;
     };
     /** The page said before, with who says what in it. */
@@ -441,9 +465,11 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
   const rateIndex = RATES.reduce((best, r, i) => (Math.abs(r - rate) < Math.abs(RATES[best] - rate) ? i : best), 3);
   const changeRate = (by: number) => updateSettings({ voiceRate: RATES[Math.min(RATES.length - 1, Math.max(0, rateIndex + by))] });
 
-  const who = now
+  /** The name a character is shown under (a description named later shows the name). */
+  const nameOf = (label: string) => castOf(chapter.title).find((m) => m.key === roleOf(chapter.title, { speaker: label }).key)?.label ?? label;
+  const one = now
     ? now.key && !now.key.startsWith('?')
-      ? (castOf(chapter.title).find((m) => m.key === now.key)?.label ?? now.bubble.speaker!)
+      ? nameOf(now.bubble.speaker!)
       : now.key === '?female'
         ? t('reader.voice.woman')
         : now.key === '?male'
@@ -452,6 +478,8 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
             ? t('reader.voice.someone')
             : t('reader.voice.narrator')
     : null;
+  // A bubble with several tails: everyone saying it.
+  const who = now && one ? [one, ...(now.bubble.chorus ?? []).map(nameOf)].join(' & ') : one;
   const hue = now ? hueOf(now.key) : 0;
 
   if (!speechAvailable()) {

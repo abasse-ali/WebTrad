@@ -905,10 +905,29 @@ const SPEAKER_RULES = `- "speaker": who says it, so that it can be read aloud wi
  * cut), and a scene is a conversation.
  */
 export const VOICE_RULES = `- The shape tells who says a text. Rectangular boxes (narration, a caption giving a character's name and title, a game or system window) are the narrator's: "narrator", kind "narration". Round or oval bubbles are said by a character; cloud-like or dotted ones are a character's thoughts (kind "thought").
-- Follow the tail of each bubble to the character who says it. A bubble with no tail, beside a character, is that character's.
+- A bubble's tail points at the one who says it: follow it to them, even into the next panel. A bubble with no tail, beside a character, is that character's.
+- A bubble with several tails is said together by every character a tail points at (a cry in unison, a group answering): give one of them as "speaker" and all of them in "together" (["Grid", "Irene"]); else "together": [].
 - A caption naming a character ("PASCAL, 11th high priest…") tells who is drawn there: call them by that name from then on.
 - A sentence running over several bubbles is said by one character. In a conversation the lines usually alternate between the characters of the scene: "Lines just before", when given, says who spoke last. Give every bubble its speaker: "unknown" only when nothing at all tells.
 - Texts with no red number, at the top and the bottom of the image, are the end of the image before and the start of the one after: they only show the scene, give them nothing.`;
+
+/**
+ * The other characters saying a bubble with several tails ("together" of an
+ * answer): their labels, the speaker and the narrator left out, at most 4.
+ */
+export function chorusOf(item: { speaker?: unknown; together?: unknown }): string[] | undefined {
+  if (!Array.isArray(item.together)) return undefined;
+  const main = typeof item.speaker === 'string' ? item.speaker.trim().toLowerCase() : '';
+  const out: string[] = [];
+  for (const raw of item.together) {
+    if (typeof raw !== 'string') continue;
+    const label = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
+    const low = label.toLowerCase();
+    if (!label || low === main || /^(narrator|narration|narrateur|sign|text|caption|system|unknown|none)$/.test(low)) continue;
+    if (!out.some((o) => o.toLowerCase() === low)) out.push(label);
+  }
+  return out.length > 0 ? out.slice(0, 4) : undefined;
+}
 
 /** One character known under two labels (a description, then their name): one voice. */
 export const SAME_AS_RULE = `- "same_as": when the speaker is a character of the list known there by another label (a description given before the story named them: "priest in green" now called "Pascal"), that label exactly; else "".`;
@@ -1047,12 +1066,12 @@ export async function identifySpeakers(
   context: { characters?: string; before?: string },
   signal?: AbortSignal,
   llm: LlmSettings = getSettings().llm,
-): Promise<Map<number, Pick<VisionBubble, 'speaker' | 'gender' | 'kind'> & { sameAs?: string }>> {
+): Promise<Map<number, Pick<VisionBubble, 'speaker' | 'gender' | 'kind'> & { sameAs?: string; chorus?: string[] }>> {
   const prompt = `You help read a manga, manhwa or webtoon page aloud with one voice per character. In the image, each text has a red number next to it. For every number, say who speaks it:
 ${SPEAKER_RULES}
 ${VOICE_RULES}
 ${SAME_AS_RULE}
-Answer with JSON only: {"items":[{"id":<number>,"speaker":"...","same_as":"","gender":"male|female|unknown","kind":"dialogue|thought|narration|sign"}]}, one entry per number.`;
+Answer with JSON only: {"items":[{"id":<number>,"speaker":"...","together":[],"same_as":"","gender":"male|female|unknown","kind":"dialogue|thought|narration|sign"}]}, one entry per number.`;
   const answer = await chat(
     llm,
     [
@@ -1075,13 +1094,14 @@ Answer with JSON only: {"items":[{"id":<number>,"speaker":"...","same_as":"","ge
   );
   const parsed = parseJsonAnswer<{ items?: unknown[] } | unknown[]>(answer);
   const list = Array.isArray(parsed) ? parsed : (parsed.items ?? []);
-  const out = new Map<number, Pick<VisionBubble, 'speaker' | 'gender' | 'kind'> & { sameAs?: string }>();
+  const out = new Map<number, Pick<VisionBubble, 'speaker' | 'gender' | 'kind'> & { sameAs?: string; chorus?: string[] }>();
   for (const raw of list) {
-    const item = raw as { id?: unknown; speaker?: unknown; gender?: unknown; kind?: unknown; same_as?: unknown };
+    const item = raw as { id?: unknown; speaker?: unknown; gender?: unknown; kind?: unknown; same_as?: unknown; together?: unknown };
     const id = Number(item.id);
     if (!Number.isFinite(id)) continue;
     const sameAs = typeof item.same_as === 'string' ? item.same_as.trim().slice(0, 60) : '';
-    out.set(id, { ...speakerOf(item), ...(sameAs ? { sameAs } : {}) });
+    const chorus = chorusOf(item);
+    out.set(id, { ...speakerOf(item), ...(sameAs ? { sameAs } : {}), ...(chorus ? { chorus } : {}) });
   }
   return out;
 }

@@ -105,11 +105,22 @@ function duck(on: boolean): void {
 
 /** Says a line (faster or slower with `rate`); resolves when it is said, or at once when `signal` stops it. */
 export function playLine(buffer: AudioBuffer, signal: AbortSignal, rate = 1): Promise<void> {
+  return playTogether([{ buffer, rate }], signal);
+}
+
+/**
+ * Says a line with several voices at once (a bubble with several tails),
+ * each a little softer so that together they are not louder than one;
+ * resolves when the longest is said, or at once when `signal` stops them.
+ */
+export function playTogether(lines: { buffer: AudioBuffer; rate?: number }[], signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    if (!ctx || signal.aborted) return resolve();
+    if (!ctx || signal.aborted || lines.length === 0) return resolve();
     void ctx.resume().catch(() => undefined);
     duck(true);
-    const src = play(buffer, voiceBus, 1, rate);
+    const gain = 1 / Math.sqrt(lines.length);
+    const sources = lines.map((l) => play(l.buffer, voiceBus, gain, l.rate ?? 1));
+    let left = sources.length;
     let done = false;
     const finish = () => {
       if (done) return;
@@ -120,16 +131,19 @@ export function playLine(buffer: AudioBuffer, signal: AbortSignal, rate = 1): Pr
       resolve();
     };
     const stop = () => {
-      try {
-        src.stop();
-      } catch {
-        /* already ended */
+      for (const src of sources) {
+        try {
+          src.stop();
+        } catch {
+          /* already ended */
+        }
       }
       finish();
     };
-    src.addEventListener('ended', finish);
+    for (const src of sources) src.addEventListener('ended', () => --left === 0 && finish());
     // In case "ended" never comes (context suspended by the system).
-    const timer = setTimeout(finish, (buffer.duration / rate) * 1000 + 1500);
+    const longest = Math.max(...lines.map((l) => l.buffer.duration / (l.rate ?? 1)));
+    const timer = setTimeout(finish, longest * 1000 + 1500);
     signal.addEventListener('abort', stop, { once: true });
   });
 }

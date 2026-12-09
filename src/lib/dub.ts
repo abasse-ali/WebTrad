@@ -107,7 +107,8 @@ function spend(n: number): void {
 export function estimateCost(pages: Page[], from = 0, counts: (b: Bubble) => boolean = () => true): number {
   let chars = 0;
   for (const p of pages.slice(from)) {
-    for (const b of p.bubbles) if (!b.hidden && b.seam !== 'prev' && counts(b)) chars += spokenText(b.translation).length;
+    // A bubble said by several voices at once is made once per voice.
+    for (const b of p.bubbles) if (!b.hidden && b.seam !== 'prev' && counts(b)) chars += spokenText(b.translation).length * (1 + (b.chorus?.length ?? 0));
   }
   return chars;
 }

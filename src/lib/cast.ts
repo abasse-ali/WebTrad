@@ -142,17 +142,21 @@ export function roleOf(title: string | undefined, b: Pick<Bubble, 'speaker' | 'g
 
 /** Counts the speakers of new bubbles in the series' cast. */
 export function rememberSpeakers(title: string, bubbles: Bubble[]): void {
-  const said = bubbles.filter((b) => b.speaker && !isNarrator(b.speaker));
+  // Everyone saying a bubble: its speaker and those saying it with them (several tails).
+  const said = bubbles.flatMap((b) => [
+    ...(b.speaker && !isNarrator(b.speaker) ? [{ label: b.speaker, gender: b.gender }] : []),
+    ...(b.chorus ?? []).filter((c) => !isNarrator(c)).map((label) => ({ label, gender: undefined })),
+  ]);
   if (said.length === 0) return;
   const store = load();
   const cast = (store[seriesKeyOf(title)] ??= {});
-  for (const b of said) {
-    const own = speakerKey(b.speaker!);
+  for (const s of said) {
+    const own = speakerKey(s.label);
     if (!own) continue;
     const key = resolve(cast, own);
-    const m = (cast[key] ??= { label: b.speaker!, seen: 0 });
+    const m = (cast[key] ??= { label: s.label, seen: 0 });
     m.seen++;
-    if (!m.gender && b.gender) m.gender = b.gender;
+    if (!m.gender && s.gender) m.gender = s.gender;
   }
   save(store);
 }
