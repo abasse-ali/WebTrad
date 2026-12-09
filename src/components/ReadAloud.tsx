@@ -13,7 +13,7 @@ import { MagpieError } from '../lib/magpie';
 import { mixDevicePick, mixProvider, naturalVoices } from '../lib/mix';
 import { MagpieCast } from './MagpieCast';
 import { MixCast } from './MixCast';
-import { AMBIENCES, SOUNDS } from '../lib/sfx';
+import { AMBIENCES, SOUNDS, clipKey, nextAmbience, pageAmbience } from '../lib/sfx';
 import { applyVolumes, currentAmbience, decode, playEffect, playTogether, setAmbience, stopStage, unlockStage } from '../lib/stage';
 import { logWarn } from '../lib/log';
 import { ElevenCast } from './ElevenCast';
@@ -205,22 +205,31 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
         const bytes = await Promise.race([soundAudio('sfx', cue.sound), new Promise<undefined>((r) => setTimeout(() => r(undefined), 1500))]);
         if (!bytes || signal.aborted) continue;
         try {
-          const length = playEffect(await decode(`sfx:${cue.sound}`, bytes), SOUNDS[cue.sound]?.gain ?? 1);
+          const length = playEffect(await decode(clipKey('sfx', cue.sound), bytes), SOUNDS[cue.sound]?.gain ?? 1);
           await new Promise((r) => setTimeout(r, Math.min(length * 600, 900)));
         } catch {
           /* undecodable sound: skipped */
         }
       }
     };
-    /** The ambience of the page (kept when the page says nothing of it). */
+    /** The ambience asked for last (it may still be being made), and the calm pages since the last fight. */
+    let scene: string | null = currentAmbience();
+    let calm = 0;
+    /** The ambience of the page: kept when the page says nothing of it; the combat music goes on through a pause in a fight. */
     const ambienceOf = (p: Page) => {
       if (!fx.ambience) return;
-      const id = p.direction?.ambience;
-      if (id === undefined || id === currentAmbience()) return;
-      if (id === 'none') return setAmbience(null);
+      const next = nextAmbience(scene, pageAmbience(p.direction), calm);
+      calm = next.calm;
+      const id = next.id;
+      if (id === undefined || id === (scene ?? 'none')) return;
+      if (id === 'none') {
+        scene = null;
+        return setAmbience(null);
+      }
+      scene = id;
       void soundAudio('ambience', id).then(async (bytes) => {
-        if (!bytes || signal.aborted) return;
-        setAmbience(id, await decode(`ambience:${id}`, bytes), AMBIENCES[id]?.gain ?? 1);
+        if (!bytes || signal.aborted || scene !== id) return;
+        setAmbience(id, await decode(clipKey('ambience', id), bytes), AMBIENCES[id]?.gain ?? 1);
       });
     };
     /** The others saying a bubble with several tails, each as a line of their own. */
