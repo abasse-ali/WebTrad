@@ -136,7 +136,7 @@ function backgroundWork(on: boolean): void {
   void nativeKeepAlive(wanted);
   if (wanted) {
     void playPageSilence();
-    logInfo('app', 'Traduction en arrière-plan activée (son silencieux)');
+    logInfo('app', 'Travail en arrière-plan activé (son silencieux)', { pour: [...holders].map((h) => (h === 'batch' ? 'téléchargement' : 'traduction')).join(', ') });
   } else {
     silence?.pause();
     // Back to the usual audio once the work is done (reading aloud is then
@@ -188,11 +188,26 @@ export function isProcessing(): boolean {
   return processing;
 }
 
+/** What needs the app running: the chapters being translated, the download of a series. */
+const holders = new Set<string>();
+
 /** Call whenever "is any chapter being processed?" changes. */
 export function setProcessing(active: boolean): void {
-  if (active === processing) return;
-  processing = active;
-  if (active) {
+  keepWorking('job', active);
+}
+
+/**
+ * `owner` needs the app to keep working (on a locked phone, out of sight),
+ * or no longer does. It stops once nothing needs it: a chapter translated
+ * while the rest of the series downloads does not end the download's.
+ */
+export function keepWorking(owner: string, active: boolean): void {
+  if (active) holders.add(owner);
+  else holders.delete(owner);
+  const next = holders.size > 0;
+  if (next === processing) return;
+  processing = next;
+  if (next) {
     if (!listening && typeof document !== 'undefined') {
       listening = true;
       document.addEventListener('visibilitychange', () => void acquireWakeLock());

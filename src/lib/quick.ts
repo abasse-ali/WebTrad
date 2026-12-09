@@ -95,7 +95,8 @@ export function browserLabels(t: (key: MessageKey) => string): Record<string, st
 /**
  * The images of the chapter page at `url`, with its title and the link to the
  * next chapter. A website that turns the relays away is opened in the iPhone
- * app's own browser. Null when the reader closed that browser.
+ * app's own browser (out of sight with `background`). Null when the reader
+ * closed that browser.
  */
 export async function fetchChapter(
   url: string,
@@ -103,8 +104,9 @@ export async function fetchChapter(
   progress: (done: number, total: number) => void,
   signal: AbortSignal,
   onPage?: () => void,
+  background = false,
 ): Promise<(UrlImportResult & { page?: string }) | null> {
-  const viaBrowser = () => importFromBrowser(url, browserLabels(t), progress, true);
+  const viaBrowser = () => importFromBrowser(url, browserLabels(t), progress, true, background);
   if (isNativeApp() && isKnownBlocked(url)) return viaBrowser();
   try {
     return await urlsToImages([url], getSettings().corsProxy, progress, signal, onPage);
