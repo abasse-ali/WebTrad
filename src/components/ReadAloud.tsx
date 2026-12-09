@@ -7,10 +7,12 @@ import { ensureText, isRunning, needsText, textLanguage } from '../lib/pipeline'
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { ensureSpeakers, needsSpeakers, readable } from '../lib/speakers';
 import { ensureDirection, needsDirection } from '../lib/direction';
-import { accountCredits, dubActive, estimateCost, isMainCharacter, lineAudio, magpieLine, magpieReady, soundAudio, soundsActive, type LineAudio } from '../lib/dub';
+import { accountCredits, dubActive, estimateCost, isMainCharacter, lineAudio, magpieLine, magpieReady, soundAudio, soundsActive } from '../lib/dub';
 import { ElevenError } from '../lib/eleven';
 import { MagpieError } from '../lib/magpie';
+import { mixDevicePick, mixProvider, naturalVoices } from '../lib/mix';
 import { MagpieCast } from './MagpieCast';
+import { MixCast } from './MixCast';
 import { AMBIENCES, SOUNDS } from '../lib/sfx';
 import { applyVolumes, currentAmbience, decode, playEffect, playTogether, setAmbience, stopStage, unlockStage } from '../lib/stage';
 import { logWarn } from '../lib/log';
@@ -160,9 +162,12 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
     // A voice that failed for good (credits spent, key refused) is left for the next one.
     let elevenOff = false;
     let magpieOff = false;
+    const mix = engine === 'mix';
     /** Who says a line: ElevenLabs, NVIDIA's voices, or the device's. */
     const providerFor = (b: Bubble): 'eleven' | 'magpie' | 'device' => {
       const nv = magpie && !magpieOff;
+      // The three sources: each character's own (mix.ts).
+      if (mix) return mixProvider(chapter.title, b, { eleven: dub && !elevenOff, magpie: nv, lang: chapter.targetLang, device: voices.current });
       if (engine === 'eleven' && dub && !elevenOff) {
         // Credits saved: ElevenLabs for the main characters, NVIDIA for the others and the narration.
         if (getSettings().eleven.mixNvidia && nv && !isMainCharacter(chapter.title, b)) return 'magpie';
@@ -174,7 +179,7 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
     // Started from what is on screen: once the texts of that page are read, from the first one shown.
     let aim = pos.current === null;
     let { page, item } = pos.current ?? fromScreen();
-    if (dub && engine === 'eleven') {
+    if (dub && (engine === 'eleven' || mix)) {
       // What the rest of the chapter costs, against the credits left.
       void accountCredits().then((c) => {
         if (!c || signal.aborted) return;
@@ -184,7 +189,11 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
     }
     const sayWithDevice = async (b: Bubble) => {
       const text = spokenText(b.translation);
-      const pick = voiceForSpeaker(chapter.title, speakerOfBubble(b, chapter.title), b.gender, voices.current, b.speaker);
+      // With the three sources, the device's natural voices only (not the robotic ones).
+      const natural = mix ? naturalVoices(voices.current) : [];
+      const pick =
+        (mix ? mixDevicePick(chapter.title, b, voices.current) : undefined) ??
+        voiceForSpeaker(chapter.title, speakerOfBubble(b, chapter.title), b.gender, natural.length > 0 ? natural : voices.current, b.speaker);
       await speak(text, chapter.targetLang, prosody(text, b.kind, pick), getSettings().voiceRate, signal);
     };
     /** The sounds of the page that come before the text `before` ("" = after its last text). */
@@ -226,8 +235,8 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
         }
       }
     };
-    /** How fast a line is played: NVIDIA's at the reading speed; a voice another character has too, a little higher or lower (its tone). */
-    const rateOf = (prov: 'eleven' | 'magpie', line: LineAudio) => (prov === 'magpie' ? Math.min(1.25, Math.max(0.85, getSettings().voiceRate)) : 1) * (line.tone ?? 1);
+    /** How fast a line is played: NVIDIA's at the reading speed (ElevenLabs makes it at that speed). */
+    const rateOf = (prov: 'eleven' | 'magpie') => (prov === 'magpie' ? Math.min(1.25, Math.max(0.85, getSettings().voiceRate)) : 1);
     /** The lines of the others saying the bubble with its speaker (those that could be made). */
     const chorusLines = async (p: Page, b: Bubble) => {
       const parts = await Promise.all(
@@ -237,7 +246,7 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
           if (prov === 'device') return undefined;
           try {
             const line = await audioFor(prov, p, part, signal);
-            return line ? { buffer: await decode(line.key, line.bytes), rate: rateOf(prov, line) } : undefined;
+            return line ? { buffer: await decode(line.key, line.bytes), rate: rateOf(prov) } : undefined;
           } catch {
             return undefined;
           }
@@ -252,7 +261,7 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
     const sayWith = async (prov: 'eleven' | 'magpie', p: Page, b: Bubble): Promise<boolean> => {
       const [line, others] = await Promise.all([audioFor(prov, p, b, signal), chorusLines(p, b)]);
       if (!line) return false;
-      await playTogether([{ buffer: await decode(line.key, line.bytes), rate: rateOf(prov, line) }, ...others], signal);
+      await playTogether([{ buffer: await decode(line.key, line.bytes), rate: rateOf(prov) }, ...others], signal);
       return true;
     };
     /** The page said before, with who says what in it. */
@@ -539,7 +548,9 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
         </div>
       </div>
       {castOpen &&
-        (getSettings().voiceEngine === 'eleven' && dubActive() ? (
+        (getSettings().voiceEngine === 'mix' ? (
+          <MixCast chapter={chapter} onClose={() => setCastOpen(false)} onPause={() => setState('pause')} />
+        ) : getSettings().voiceEngine === 'eleven' && dubActive() ? (
           <ElevenCast chapter={chapter} onClose={() => setCastOpen(false)} onPause={() => setState('pause')} />
         ) : getSettings().voiceEngine !== 'device' && magpieReady(chapter.targetLang) ? (
           <MagpieCast chapter={chapter} onClose={() => setCastOpen(false)} onPause={() => setState('pause')} />

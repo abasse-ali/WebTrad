@@ -52,12 +52,14 @@ export function VoiceSettings() {
       <label className="field">
         <span>{t('settings.voice.engine')}</span>
         <select value={s.voiceEngine} onChange={(ev) => updateSettings({ voiceEngine: ev.target.value as VoiceEngine })}>
+          <option value="mix">{t('settings.voice.engine.mix')}</option>
           <option value="device">{t('settings.voice.engine.device')}</option>
           <option value="nvidia">{t('settings.voice.engine.nvidia')}</option>
           <option value="eleven">{t('settings.voice.engine.eleven')}</option>
         </select>
       </label>
       {s.voiceEngine === 'device' && <p className="muted small">{t('settings.voice.device.hint')}</p>}
+      {s.voiceEngine === 'mix' && <p className="muted small">{t('settings.voice.mix.hint')}</p>}
 
       {s.voiceEngine !== 'device' && (
         <>
@@ -83,7 +85,7 @@ export function VoiceSettings() {
             </label>
           )}
           <label className="field">
-            <span>{t(s.voiceEngine === 'eleven' ? 'settings.eleven.key' : 'settings.eleven.keySounds')}</span>
+            <span>{t(s.voiceEngine === 'eleven' || s.voiceEngine === 'mix' ? 'settings.eleven.key' : 'settings.eleven.keySounds')}</span>
             <input
               type="password"
               value={e.apiKey}
@@ -112,7 +114,7 @@ export function VoiceSettings() {
           </div>
           {error && <p className="error small">{error}</p>}
 
-          {s.voiceEngine === 'eleven' && (
+          {(s.voiceEngine === 'eleven' || s.voiceEngine === 'mix') && (
             <>
               <label className="field">
                 <span>{t('settings.eleven.model')}</span>

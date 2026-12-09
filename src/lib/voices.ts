@@ -71,11 +71,17 @@ export function voicesFor(all: SpeechSynthesisVoice[], lang: string): VoiceInfo[
     .sort((a, b) => b.quality - a.quality);
 }
 
-/** Pitches given in turn to the characters sharing a voice. */
-const PITCHES = [1, 1.14, 0.88, 1.24, 0.8, 1.07, 0.94];
+/** Pitches given in turn to the characters sharing a voice: slight, a voice pushed far sounds wrong. */
+const PITCHES = [1, 1.07, 0.94, 1.13, 0.89, 1.04, 0.97];
 
-/** The narrator's way of speaking on the device: calm, a little low. */
-const NARRATOR_PITCH = 0.9;
+/** A pitch for a voice shared with others (their pitches): one none of them has. */
+export function freePitch(taken: number[], avoid?: number): number {
+  const free = PITCHES.filter((p) => !taken.includes(p) && (avoid === undefined || Math.abs(p - avoid) >= 0.05));
+  return free[0] ?? PITCHES[taken.length % PITCHES.length];
+}
+
+/** The narrator's way of speaking on the device: calm, barely lower. */
+const NARRATOR_PITCH = 0.96;
 const NARRATOR_RATE = 0.95;
 
 /**
@@ -120,15 +126,14 @@ export function voiceForSpeaker(title: string, key: string, gender: Gender | und
   if (usable.length === 0) {
     // No voice of that gender on the device: another one, raised or lowered.
     const other = voices[0];
-    pick = { ...base, voice: other.voice, pitch: sex === 'female' ? 1.3 : 0.75 };
+    pick = { ...base, voice: other.voice, pitch: sex === 'female' ? 1.2 : 0.82 };
   } else {
     // The least used voice (by the other characters), the narrator's last, the best first.
     const uses = (v: VoiceInfo) => others.filter((m) => m.voice === v.voice.name).length + (v === narrator ? 0.5 : 0);
     const voice = [...usable].sort((a, b) => uses(a) - uses(b) || b.quality - a.quality)[0];
     // A pitch of its own on a shared voice: none the others have, none near the narrator's.
     const taken = others.filter((m) => m.voice === voice.voice.name).map((m) => m.pitch ?? 1);
-    const free = PITCHES.filter((p) => !taken.includes(p) && (voice !== narrator || Math.abs(p - NARRATOR_PITCH) >= 0.08));
-    pick = { ...base, voice: voice.voice, pitch: free[0] ?? PITCHES[taken.length % PITCHES.length] };
+    pick = { ...base, voice: voice.voice, pitch: freePitch(taken, voice === narrator ? NARRATOR_PITCH : undefined) };
   }
   // Remembered for the next bubbles and chapters (not for the "?female" speakers without a name).
   if (!key.startsWith('?')) updateMember(title, key, { voice: pick.voice?.name, pitch: pick.pitch, ...(sex ? { gender: sex } : {}) }, label);

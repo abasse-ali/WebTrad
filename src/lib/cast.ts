@@ -5,8 +5,7 @@
  * the next, and so that the AI is told the labels it used before.
  *
  * The narrator has a voice of their own that no character is given, and each
- * character a voice of their own while there are: shared, it is said a little
- * higher or lower (the tone). A character first described ("priest in
+ * character a voice of their own while there are. A character first described ("priest in
  * green") and later named ("Pascal") is one character: the description
  * points at the name, and both are said with one voice.
  */
@@ -34,14 +33,12 @@ export interface CastMember {
   voiceDesc?: string;
   /** "child", "teen", "young adult", "adult", "old". */
   age?: string;
-  /**
-   * ElevenLabs voice given to the character (chosen by the reader or given
-   * automatically); `tone`, the speed it is played at (higher, lower) when
-   * another character has it too.
-   */
-  eleven?: { id: string; name: string; chosen?: boolean; tone?: number };
-  /** NVIDIA Magpie speaker given to the character ("Aria", "Pascal"…), with its tone. */
-  magpie?: { speaker: string; chosen?: boolean; tone?: number };
+  /** ElevenLabs voice given to the character (chosen by the reader or given automatically). */
+  eleven?: { id: string; name: string; chosen?: boolean };
+  /** NVIDIA Magpie speaker given to the character ("Louise", "Pascal"…). */
+  magpie?: { speaker: string; chosen?: boolean };
+  /** With the three sources (engine "mix"): the one the character's voice comes from (mix.ts). */
+  via?: 'eleven' | 'magpie' | 'device';
   /** The same character as the one of this key (named later): said with their voice. */
   sameAs?: string;
 }
@@ -176,6 +173,8 @@ export function sameCharacter(title: string, older: string, name: string): void 
   if (!a || !b || a === b || a === NARRATOR || b === NARRATOR) return;
   const old = cast[a];
   const now = cast[b] ?? { label: name, seen: 0 };
+  // The source of the voice (engine "mix") goes with the voice it gave.
+  const via = now.via ? {} : old.via ? { via: old.via, magpie: old.magpie, voice: old.voice, pitch: old.pitch } : {};
   cast[b] = {
     ...now,
     seen: now.seen + old.seen,
@@ -186,6 +185,7 @@ export function sameCharacter(title: string, older: string, name: string): void 
     age: now.age ?? old.age,
     eleven: now.eleven ?? old.eleven,
     magpie: now.magpie ?? old.magpie,
+    ...via,
   };
   cast[a] = { label: old.label, seen: old.seen, gender: old.gender, sameAs: b };
   save(store);
@@ -236,18 +236,10 @@ export function resetVoices(title: string): void {
   for (const m of Object.values(cast)) {
     delete m.voice;
     delete m.pitch;
+    delete m.via;
     // ElevenLabs voices chosen by the reader are kept; the automatic ones are given again.
     if (!m.eleven?.chosen) delete m.eleven;
     if (!m.magpie?.chosen) delete m.magpie;
   }
   save(store);
-}
-
-/** Speeds a shared voice is played at, one per character sharing it (the first one as it is). */
-export const TONES = [1, 0.93, 1.07, 0.88, 1.12, 0.96, 1.04];
-
-/** The tone of a voice given to a character: one the others with that voice do not have. */
-export function freeTone(taken: (number | undefined)[]): number {
-  const used = taken.map((t) => t ?? 1);
-  return TONES.find((t) => !used.includes(t)) ?? TONES[used.length % TONES.length];
 }

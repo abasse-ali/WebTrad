@@ -906,6 +906,7 @@ const SPEAKER_RULES = `- "speaker": who says it, so that it can be read aloud wi
  */
 export const VOICE_RULES = `- The shape tells who says a text. Rectangular boxes (narration, a caption giving a character's name and title, a game or system window) are the narrator's: "narrator", kind "narration". Round or oval bubbles are said by a character; cloud-like or dotted ones are a character's thoughts (kind "thought").
 - A bubble's tail points at the one who says it: follow it to them, even into the next panel. A bubble with no tail, beside a character, is that character's.
+- A red line ending in a small red disc with a number prolongs the tail of the bubble of that number: the character it points at says that bubble (it was found by measuring the tail; trust it over a guess). Several such lines with one number: a bubble with several tails.
 - A bubble with several tails is said together by every character a tail points at (a cry in unison, a group answering): give one of them as "speaker" and all of them in "together" (["Grid", "Irene"]); else "together": [].
 - A caption naming a character ("PASCAL, 11th high priest…") tells who is drawn there: call them by that name from then on.
 - A sentence running over several bubbles is said by one character. In a conversation the lines usually alternate between the characters of the scene: "Lines just before", when given, says who spoke last. Give every bubble its speaker: "unknown" only when nothing at all tells.
