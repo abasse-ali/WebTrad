@@ -6,10 +6,15 @@
  * the ones never read), or shown as it is when the series is already in the
  * target language. Chapters already in the library are skipped, so a stopped
  * download goes on where it stopped when started again.
+ *
+ * It runs in the background: on the iPhone the pages behind an anti-bot
+ * wall are opened in the in-app browser out of sight (the reader goes on
+ * reading meanwhile), and the app keeps running when the reader leaves it.
  */
 import { useSyncExternalStore } from 'react';
 import { translate, type MessageKey } from '../i18n';
 import { listChapters } from './db';
+import { keepWorking } from './keepalive';
 import { createChapter, guessTitle, ImportError, isImageUrl } from './importers';
 import { AUTO } from './languages';
 import { logError, logInfo } from './log';
@@ -90,7 +95,9 @@ export async function downloadRest(from: Chapter): Promise<void> {
   let endReached = false;
   const show = (message: string, running = true, error = false) => set({ series, done, skipped, message, running, error });
   show(t('batch.start'));
-  logInfo('import', `Téléchargement de la suite de « ${series} »${raw ? ' (tel quel)' : ' (traduit à l’ouverture)'}`);
+  logInfo('import', `Téléchargement de la suite de « ${series} »${raw ? ' (tel quel)' : ' (traduit à l’ouverture)'}, en arrière-plan`);
+  // Goes on when the reader leaves the app or locks the phone.
+  keepWorking('batch', true);
   try {
     const library = await listChapters();
     const known = new Map(library.filter((c) => c.origin).map((c) => [c.origin!, c]));
@@ -112,7 +119,7 @@ export async function downloadRest(from: Chapter): Promise<void> {
       show(t('batch.fetching', { n }));
       let found;
       try {
-        found = await fetchChapter(url, t, (got, total) => show(t('batch.images', { n, done: got, total })), own.signal);
+        found = await fetchChapter(url, t, (got, total) => show(t('batch.images', { n, done: got, total })), own.signal, undefined, true);
       } catch (err) {
         if (own.signal.aborted) break;
         // The chapter after the last one does not exist: the end of the series.
@@ -163,5 +170,6 @@ export async function downloadRest(from: Chapter): Promise<void> {
     show(t('batch.error', { done, message }), false, true);
   } finally {
     if (controller === own) controller = null;
+    keepWorking('batch', false);
   }
 }

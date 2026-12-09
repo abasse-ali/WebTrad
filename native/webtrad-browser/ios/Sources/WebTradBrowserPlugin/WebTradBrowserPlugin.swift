@@ -19,6 +19,10 @@ import MediaPlayer
  *     auto: the page is opened behind a progress card and its images are taken
  *     as soon as they show up (paste a link and read). The browser itself only
  *     appears when the website asks for a check the reader has to tap.
+ *     background (with auto): the page is loaded out of sight, behind the app,
+ *     which stays usable ("download the rest" of a series while reading). The
+ *     browser only shows if the website keeps asking for a check; a page that
+ *     shows no chapter (the one after the last) gives { empty: true }.
  *   download({ urls, referer }) -> { files: [{ url, path }], failed }
  *   event "progress" { done, total } while downloading
  *   volumeButtons({ on }) -> {}: while the reader is open, the volume
@@ -287,9 +291,13 @@ public class WebTradBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
     /// User agent of the in-app browser, sent with the image downloads.
     private var userAgent: String?
 
+    /// Browsers working out of sight: nothing else holds them until they finish.
+    private var hiddenBrowsers: [BrowserViewController] = []
+
     @objc func open(_ call: CAPPluginCall) {
         let start = call.getString("url").flatMap { URL(string: $0) }
-        let auto = call.getBool("auto") ?? false
+        let auto = (call.getBool("auto") ?? false) && start != nil
+        let background = auto && (call.getBool("background") ?? false)
         var labels: [String: String] = [:]
         for (key, value) in call.getObject("labels") ?? [:] {
             if let text = value as? String { labels[key] = text }
@@ -299,13 +307,32 @@ public class WebTradBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("No view controller")
                 return
             }
-            let browser = BrowserViewController(start: start, labels: labels, auto: auto && start != nil) { [weak self] result, agent in
+            var kept: BrowserViewController?
+            let window = presenter.view.window
+            let browser = BrowserViewController(start: start, labels: labels, auto: auto, background: background && window != nil) { [weak self] result, agent in
                 if let agent = agent { self?.userAgent = agent }
+                self?.hiddenBrowsers.removeAll { $0 === kept }
+                kept = nil
                 if let result = result {
                     call.resolve(result)
                 } else {
                     call.resolve(["cancelled": true])
                 }
+            }
+            browser.host = presenter
+            if browser.background, let window = window {
+                // Behind everything in the window: WebKit runs the page as a
+                // visible one (a web view out of any window is slowed down to
+                // a crawl), the reader sees and touches only the app.
+                kept = browser
+                self.hiddenBrowsers.append(browser)
+                browser.loadViewIfNeeded()
+                browser.view.frame = window.bounds
+                browser.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                browser.view.isUserInteractionEnabled = false
+                browser.view.accessibilityElementsHidden = true
+                window.insertSubview(browser.view, at: 0)
+                return
             }
             let navigation = UINavigationController(rootViewController: browser)
             navigation.modalPresentationStyle = .fullScreen
@@ -344,8 +371,12 @@ public class WebTradBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
     private static let downloads = URLSession(configuration: .ephemeral)
 
     private func fetchAll(urls: [URL], referer: String?, cookies: [HTTPCookie]) async -> [String: Any] {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("webtrad-import", isDirectory: true)
-        try? FileManager.default.removeItem(at: folder)
+        // A folder per download: the rest of a series downloaded in the
+        // background and a chapter opened meanwhile no longer delete each
+        // other's files. The page reads them right away; older ones go.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("webtrad-import", isDirectory: true)
+        Self.removeOldDownloads(in: root)
+        let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let total = urls.count
         var paths = [String?](repeating: nil, count: total)
@@ -377,6 +408,20 @@ public class WebTradBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
             if let path = path { files.append(["url": urls[index].absoluteString, "path": path]) }
         }
         return ["files": files, "failed": total - files.count]
+    }
+
+    /// Downloads read long ago (and the loose files of earlier versions).
+    private static func removeOldDownloads(in root: URL) {
+        let manager = FileManager.default
+        let keys: [URLResourceKey] = [.creationDateKey, .isDirectoryKey]
+        guard let items = try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: keys) else { return }
+        let limit = Date().addingTimeInterval(-600)
+        for item in items {
+            let values = try? item.resourceValues(forKeys: Set(keys))
+            if values?.isDirectory != true || (values?.creationDate ?? .distantPast) < limit {
+                try? manager.removeItem(at: item)
+            }
+        }
     }
 
     private static func fetchOne(url: URL, index: Int, folder: URL, referer: String?, cookies: [HTTPCookie], agent: String?) async -> String? {
@@ -422,6 +467,14 @@ final class BrowserViewController: UIViewController, WKNavigationDelegate, WKUID
     private let labels: [String: String]
     /// Waiting for the images on its own (see `probe`).
     private var auto: Bool
+    /// Working out of sight, behind the app (see `open`), until the reader is needed.
+    private(set) var background: Bool
+    /// The app's screen, which shows the browser when the reader is needed.
+    weak var host: UIViewController?
+    /// HTTP status of the page itself (404: no such chapter).
+    private var pageStatus = 0
+    /// The last look at the page found the website's check ("Just a moment…").
+    private var checking = false
     private var probing = false
     private var probeTimer: Timer?
     private var giveUpTimer: Timer?
@@ -438,10 +491,11 @@ final class BrowserViewController: UIViewController, WKNavigationDelegate, WKUID
     private var forwardItem: UIBarButtonItem!
     private var grabItem: UIBarButtonItem!
 
-    init(start: URL?, labels: [String: String], auto: Bool, completion: @escaping ([String: Any]?, String?) -> Void) {
+    init(start: URL?, labels: [String: String], auto: Bool, background: Bool = false, completion: @escaping ([String: Any]?, String?) -> Void) {
         self.start = start
         self.labels = labels
         self.auto = auto
+        self.background = background
         self.completion = completion
         super.init(nibName: nil, bundle: nil)
     }
@@ -552,9 +606,44 @@ final class BrowserViewController: UIViewController, WKNavigationDelegate, WKUID
         // Regular checks: lazy pages and anti-bot redirects finish loading late.
         probeTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.probe() }
         // Still nothing: the website probably wants a tap (check box, consent…).
-        giveUpTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
-            self?.stopAuto(message: self?.label("manual", "Finish opening the chapter, then tap “Get pages”."))
+        giveUpTimer = Timer.scheduledTimer(withTimeInterval: background ? 40 : 30, repeats: false) { [weak self] _ in
+            self?.giveUp()
         }
+    }
+
+    private func giveUp() {
+        guard auto else { return }
+        // Out of sight, on a page that loaded but holds no chapter (the one
+        // after the last, a page that moved): none here, the reader is not
+        // disturbed. Only the website's check needs them.
+        if background && !checking {
+            finish(["empty": true])
+            return
+        }
+        surface(message: label("manual", "Finish opening the chapter, then tap “Get pages”."))
+    }
+
+    /// The browser working out of sight shown to the reader (the website wants a tap).
+    private func surface(message: String?) {
+        guard background else {
+            stopAuto(message: message)
+            return
+        }
+        background = false
+        view.removeFromSuperview()
+        view.isUserInteractionEnabled = true
+        view.accessibilityElementsHidden = false
+        var top = host
+        while let shown = top?.presentedViewController { top = shown }
+        guard let presenter = top else {
+            finish(nil)
+            return
+        }
+        let navigation = UINavigationController(rootViewController: self)
+        navigation.modalPresentationStyle = .fullScreen
+        navigation.isToolbarHidden = false
+        presenter.present(navigation, animated: true)
+        stopAuto(message: message)
     }
 
     @objc private func showPage() {
@@ -578,11 +667,17 @@ final class BrowserViewController: UIViewController, WKNavigationDelegate, WKUID
             guard let self = self else { return }
             self.probing = false
             guard self.auto, let found = found else { return }
-            if found["blocked"] as? Bool == true {
+            self.checking = found["blocked"] as? Bool == true
+            if self.checking {
                 self.overlayLabel.text = self.label("checking", "The website is checking the browser…")
                 return
             }
-            if found["ready"] as? Bool == true { self.finish(found) }
+            if found["ready"] as? Bool == true {
+                self.finish(found)
+            } else if self.background && (self.pageStatus == 404 || self.pageStatus == 410) {
+                // No such chapter: the end of the series.
+                self.finish(["empty": true])
+            }
         }
     }
 
@@ -612,6 +707,12 @@ final class BrowserViewController: UIViewController, WKNavigationDelegate, WKUID
         webView.evaluateJavaScript("navigator.userAgent") { [weak self] value, _ in
             guard let self = self else { return }
             let agent = value as? String
+            if self.background {
+                self.webView.stopLoading()
+                self.view.removeFromSuperview()
+                self.completion(result, agent)
+                return
+            }
             self.dismiss(animated: true) {
                 self.completion(result, agent)
             }
@@ -725,6 +826,13 @@ final class BrowserViewController: UIViewController, WKNavigationDelegate, WKUID
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         updateButtons()
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if navigationResponse.isForMainFrame, let http = navigationResponse.response as? HTTPURLResponse {
+            pageStatus = http.statusCode
+        }
+        decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

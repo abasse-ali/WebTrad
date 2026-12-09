@@ -5,7 +5,7 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { imageSize } from './image';
 import { logInfo } from './log';
-import { cleanTitle, pickChapterImages, usableCover, type ImportedImage, type UrlImportResult } from './importers';
+import { cleanTitle, ImportError, pickChapterImages, usableCover, type ImportedImage, type UrlImportResult } from './importers';
 
 interface BrowserPage {
   cancelled?: boolean;
@@ -15,10 +15,12 @@ interface BrowserPage {
   next?: string;
   /** Series artwork named by the page (og:image). */
   cover?: string;
+  /** Opened out of sight: the page loaded but shows no chapter (the one after the last). */
+  empty?: boolean;
 }
 
 interface WebTradBrowserPlugin {
-  open(options: { url?: string; labels: Record<string, string>; auto?: boolean }): Promise<BrowserPage>;
+  open(options: { url?: string; labels: Record<string, string>; auto?: boolean; background?: boolean }): Promise<BrowserPage>;
   download(options: { urls: string[]; referer?: string }): Promise<{ files: { url: string; path: string }[]; failed: number }>;
   readClipboard(): Promise<{ text: string }>;
   keepAlive(options: { on: boolean }): Promise<void>;
@@ -42,14 +44,22 @@ export interface BrowserImport extends UrlImportResult {
 /**
  * Opens the in-app browser; when the reader taps "Get pages", the images of
  * the page are downloaded with the browser's session. Null when closed.
+ * `background`: the page is loaded out of sight while the app stays usable
+ * (an older app shows it, as before); a page with no chapter on it is then
+ * PAGE_UNREACHABLE, as a missing page is.
  */
 export async function importFromBrowser(
   url: string | undefined,
   labels: Record<string, string>,
   onProgress?: (done: number, total: number) => void,
   auto = false,
+  background = false,
 ): Promise<BrowserImport | null> {
-  const found = await WebTradBrowser.open({ url, labels, auto });
+  const found = await WebTradBrowser.open({ url, labels, auto, background });
+  if (found.empty) {
+    logInfo('import', 'Navigateur intégré (en arrière-plan) : aucun chapitre sur la page', { url });
+    throw new ImportError('PAGE_UNREACHABLE', url ?? '', 'no chapter on the page');
+  }
   if (found.cancelled || !found.images?.length) {
     logInfo('import', 'Navigateur intégré fermé sans récupérer de pages', { url });
     return null;
