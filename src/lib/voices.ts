@@ -4,7 +4,7 @@
  * share a voice; narration has a calm voice of its own. The voice given to a
  * character is kept in the series' cast (cast.ts).
  */
-import { castOf, isNarrator, speakerKey, updateMember } from './cast';
+import { NARRATOR, castOf, roleOf, updateMember } from './cast';
 import type { Bubble } from './types';
 
 export type Gender = 'male' | 'female';
@@ -74,10 +74,24 @@ export function voicesFor(all: SpeechSynthesisVoice[], lang: string): VoiceInfo[
 /** Pitches given in turn to the characters sharing a voice. */
 const PITCHES = [1, 1.14, 0.88, 1.24, 0.8, 1.07, 0.94];
 
-/** Who speaks a bubble, as a cast key ("" for the narrator). */
-export function speakerOfBubble(b: Bubble): string {
-  if (b.kind === 'narration' || b.kind === 'sign' || isNarrator(b.speaker)) return b.gender && !b.kind ? `?${b.gender}` : '';
-  return speakerKey(b.speaker!);
+/** The narrator's way of speaking on the device: calm, a little low. */
+const NARRATOR_PITCH = 0.9;
+const NARRATOR_RATE = 0.95;
+
+/**
+ * Who speaks a bubble, as a cast key: "" for the narrator, "?male",
+ * "?female" or "?" for someone the AI could not tell (said with a voice of
+ * their gender, never the narrator's), else the character's key in the
+ * series of `title`.
+ */
+export function speakerOfBubble(b: Bubble, title?: string): string {
+  const role = roleOf(title, b);
+  return role.narrator ? '' : role.key;
+}
+
+/** The narrator's voice on the device: a man's voice, the best one. */
+function narratorVoice(voices: VoiceInfo[]): VoiceInfo {
+  return voices.find((v) => v.gender === 'male') ?? voices[0];
 }
 
 /**
@@ -89,18 +103,17 @@ export function speakerOfBubble(b: Bubble): string {
 export function voiceForSpeaker(title: string, key: string, gender: Gender | undefined, voices: VoiceInfo[], label?: string): Pick {
   const base = { rate: 1, volume: 1 };
   if (voices.length === 0) return { ...base, pitch: 1 };
-  const cast = castOf(title);
-  const member = key && !key.startsWith('?') ? cast.find((m) => m.key === key) : undefined;
+  // The narrator: the best man's voice, calm and a little low, never shifted.
+  const narrator = narratorVoice(voices);
+  if (!key || key === NARRATOR) return { voice: narrator.voice, pitch: NARRATOR_PITCH, rate: NARRATOR_RATE, volume: 1 };
+  const cast = castOf(title).filter((m) => m.key !== NARRATOR);
+  const member = !key.startsWith('?') ? cast.find((m) => m.key === key) : undefined;
   const sex = member?.gender ?? gender;
   if (member?.voice) {
     const kept = voices.find((v) => v.voice.name === member.voice);
     if (kept) return { ...base, voice: kept.voice, pitch: member.pitch ?? 1 };
   }
-  // The narrator: the best voice, calm, never shifted.
-  if (!key) {
-    const narrator = voices.find((v) => v.gender === 'male') ?? voices[0];
-    return { voice: narrator.voice, pitch: 0.96, rate: 0.96, volume: 1 };
-  }
+  const others = cast.filter((m) => m.key !== key);
   const pool = sex ? voices.filter((v) => v.gender === sex) : voices.filter((v) => !v.gender);
   const usable = pool.length > 0 ? pool : sex ? [] : voices;
   let pick: Pick;
@@ -109,11 +122,13 @@ export function voiceForSpeaker(title: string, key: string, gender: Gender | und
     const other = voices[0];
     pick = { ...base, voice: other.voice, pitch: sex === 'female' ? 1.3 : 0.75 };
   } else {
-    // The least used voice (by the characters already given one), the best first.
-    const uses = (v: VoiceInfo) => cast.filter((m) => m.voice === v.voice.name).length;
+    // The least used voice (by the other characters), the narrator's last, the best first.
+    const uses = (v: VoiceInfo) => others.filter((m) => m.voice === v.voice.name).length + (v === narrator ? 0.5 : 0);
     const voice = [...usable].sort((a, b) => uses(a) - uses(b) || b.quality - a.quality)[0];
-    const pitch = PITCHES[uses(voice) % PITCHES.length];
-    pick = { ...base, voice: voice.voice, pitch };
+    // A pitch of its own on a shared voice: none the others have, none near the narrator's.
+    const taken = others.filter((m) => m.voice === voice.voice.name).map((m) => m.pitch ?? 1);
+    const free = PITCHES.filter((p) => !taken.includes(p) && (voice !== narrator || Math.abs(p - NARRATOR_PITCH) >= 0.08));
+    pick = { ...base, voice: voice.voice, pitch: free[0] ?? PITCHES[taken.length % PITCHES.length] };
   }
   // Remembered for the next bubbles and chapters (not for the "?female" speakers without a name).
   if (!key.startsWith('?')) updateMember(title, key, { voice: pick.voice?.name, pitch: pick.pitch, ...(sex ? { gender: sex } : {}) }, label);

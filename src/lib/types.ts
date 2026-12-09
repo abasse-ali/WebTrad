@@ -122,6 +122,11 @@ export interface Bubble {
   speaker?: string;
   gender?: 'male' | 'female';
   kind?: 'dialogue' | 'thought' | 'narration' | 'sign';
+  /**
+   * The other characters saying it at the same time: a bubble with several
+   * tails, one pointing at each. Said with all their voices at once.
+   */
+  chorus?: string[];
 }
 
 /** A sound heard while reading aloud, played just before the text `before` ("" = after the page's last text). */
