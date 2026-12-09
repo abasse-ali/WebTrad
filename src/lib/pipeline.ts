@@ -2114,7 +2114,7 @@ export async function proofreadChapter(
     for (const b of p.bubbles) {
       // A line the reader wrote stays theirs.
       // The end of a cut bubble follows its start (fixed with it below).
-      if (b.hidden || b.edited || b.seam === 'prev' || !b.original.trim() || !/\p{L}/u.test(b.translation)) continue;
+      if (b.hidden || b.asDrawn || b.edited || b.seam === 'prev' || !b.original.trim() || !/\p{L}/u.test(b.translation)) continue;
       lines.push({
         page: p.id,
         bubble: b.id,
@@ -2233,11 +2233,114 @@ export async function proofreadChapter(
  */
 async function readAsIs(chapter: Chapter): Promise<void> {
   for (const p of await getPages(chapter.id)) {
-    if (p.status !== 'done' || p.bubbles.length > 0 || p.error) await patchPage(p.id, { status: 'done', bubbles: [], error: undefined, stalled: 0 });
+    if (p.status !== 'done' || p.bubbles.length > 0 || p.error || p.textRead) {
+      await patchPage(p.id, { status: 'done', bubbles: [], error: undefined, stalled: 0, textRead: undefined, direction: undefined });
+    }
   }
   await patchChapter(chapter.id, { raw: true, sameLanguage: true });
   await refreshStats(chapter.id);
   logInfo('job', `« ${chapter.title} » est déjà en ${chapter.targetLang} : affiché tel quel, sans traduction`, { langue: chapter.sourceLang });
+}
+
+// --- Reading aloud a chapter read as it is -------------------------------------
+//
+// Shown as it came, such a chapter has no text: reading aloud had nothing to
+// say and only went through the pictures, a page every second and a half.
+// The texts of a page are read on the device when the voice comes to it:
+// said, never lettered over the drawing (it already shows them), nothing
+// translated nor sent anywhere.
+
+/** The language the texts of a chapter read as it is are in (found once from its pages when not known). */
+export async function textLanguage(chapter: Chapter, pages: Page[], signal?: AbortSignal): Promise<string> {
+  if (chapter.sameLanguage) return chapter.targetLang;
+  if (chapter.sourceLang !== AUTO) return chapter.sourceLang;
+  try {
+    for (const page of pages.slice(0, DETECTION_PAGES)) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const bitmap = await decodePage(page);
+      let code: string | null;
+      try {
+        code = await detectPageLanguage(bitmap);
+      } finally {
+        bitmap.close();
+      }
+      if (code) {
+        await patchChapter(chapter.id, { sourceLang: code, autoSource: true });
+        logInfo('voix', `Langue du chapitre lu tel quel : ${code}`, { titre: chapter.title });
+        return code;
+      }
+    }
+  } finally {
+    await finishLanguageDetection();
+  }
+  // Nothing to tell from: most likely the reader's own language.
+  return chapter.targetLang;
+}
+
+/** A page of a chapter read as it is whose texts were not read yet. */
+export function needsText(page: Page, chapter: Chapter): boolean {
+  return Boolean(chapter.raw) && page.status === 'done' && page.bubbles.length === 0 && !page.textRead;
+}
+
+/** The texts of a page as the voice says them: whole words, in sentence case (capitals are spelt out). */
+export function spokenFrom(found: DetectedText[], lang: string): Bubble[] {
+  return found
+    .filter((d) => /[\p{L}\p{N}]/u.test(d.text) && !isWatermark(d.text))
+    .map((d) => ({
+      id: uid(),
+      x: d.box.x,
+      y: d.box.y,
+      w: d.box.w,
+      h: d.box.h,
+      area: d.area,
+      original: d.text,
+      translation: prepareForTranslation(d.text, lang),
+      confidence: Math.round(d.confidence),
+      asDrawn: true,
+    }));
+}
+
+const reading = new Map<string, Promise<Page>>();
+
+/**
+ * The page with its texts, read by the local OCR when missing (once at a
+ * time per page). `lang` is the language they are in (textLanguage).
+ */
+export function ensureText(page: Page, chapter: Chapter, lang: string, signal?: AbortSignal): Promise<Page> {
+  if (!needsText(page, chapter)) return Promise.resolve(page);
+  let job = reading.get(page.id);
+  if (!job) {
+    // Read ahead while the page before was said: the copy in hand may not show it yet.
+    job = getPage(page.id)
+      .then((fresh) => (fresh && !needsText(fresh, chapter) ? fresh : readText(page, lang)))
+      .finally(() => reading.delete(page.id));
+    reading.set(page.id, job);
+  }
+  if (!signal) return job;
+  return new Promise<Page>((resolve, reject) => {
+    const stop = () => reject(new DOMException('Aborted', 'AbortError'));
+    if (signal.aborted) return stop();
+    signal.addEventListener('abort', stop, { once: true });
+    job.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+async function readText(page: Page, lang: string): Promise<Page> {
+  const start = performance.now();
+  const bitmap = await decodePage(page);
+  let bubbles: Bubble[];
+  try {
+    bubbles = spokenFrom(await ocrPage(bitmap, lang, { minConfidence: getSettings().minConfidence }), lang);
+  } finally {
+    bitmap.close();
+  }
+  logInfo('voix', `Page ${page.index + 1} lue pour la voix (OCR local, sans traduction) : ${bubbles.length} texte(s)`, {
+    taille: `${page.width}×${page.height}`,
+    langue: lang,
+    ms: since(start),
+  });
+  // A direction made while the page had no text has nothing in it: made again.
+  return (await patchPage(page.id, { bubbles, textRead: true, direction: undefined })) ?? { ...page, bubbles, textRead: true, direction: undefined };
 }
 
 export function startChapter(chapterId: string, opts: StartOptions = {}): Promise<void> {

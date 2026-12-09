@@ -447,7 +447,7 @@ const cache = new Map<string, BubbleLayout | null>();
 /** Computes where and how big the translation of a bubble is drawn. */
 export function layoutBubble(b: Bubble, page: { width: number; height: number }, opts: LayoutOptions): BubbleLayout | null {
   const text = b.translation.trim();
-  if (!text || b.hidden) return null;
+  if (!text || b.hidden || b.asDrawn) return null;
   // Only OCR measures the line box itself; AI boxes include the line spacing.
   const capsSource = b.confidence !== undefined && isAllCaps(b.original);
   const key = JSON.stringify([b.x, b.y, b.w, b.h, b.area, text, b.fill, b.color, b.fontScale, b.fontSize, b.outline, b.outlineColor, b.slant, opts, page.width, capsSource, b.rotation, b.align, b.patchBox, b.patch?.length, b.shape?.y, b.shape?.x.length, b.roomy, b.caps]);
