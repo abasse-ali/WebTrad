@@ -1840,8 +1840,11 @@ async function stripProfiles(pages: Page[], signal: AbortSignal): Promise<{ busy
   return out;
 }
 
-/** One stretch of the strip read by the AI; the texts of each page, in its own coordinates. */
-async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal): Promise<Map<string, Bubble[]>> {
+/**
+ * One stretch of the strip read by the AI, or by the local OCR and then
+ * translated as a whole; the texts of each page, in its own coordinates.
+ */
+async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal): Promise<{ per: Map<string, Bubble[]>; engine?: string }> {
   const settings = getSettings();
   const { width: W, height: H, segments } = chunk;
   const canvas = createCanvas(W, H);
@@ -1863,17 +1866,37 @@ async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal)
   // chapter were such, each a request out of the 4 or 5 a minute NVIDIA
   // takes, for "0 texte(s)".
   let all: Bubble[];
+  const vision = visionEnabled();
   if (!hasLettering(joined)) {
     joined.close();
     const pagesText = first.index === last.index ? `Page ${first.index + 1}` : `Pages ${first.index + 1} à ${last.index + 1}`;
-    logInfo('ocr', `${pagesText} : passage sans texte, pas envoyé à l’IA`, { taille: `${W}×${H}`, ms: since(start) });
-    return new Map(segments.map((sg) => [sg.page.id, []]));
+    logInfo('ocr', `${pagesText} : passage sans texte, ${vision ? 'pas envoyé à l’IA' : 'pas lu'}`, { taille: `${W}×${H}`, ms: since(start) });
+    return { per: new Map(segments.map((sg) => [sg.page.id, []])) };
   }
-  const context = await storySoFar(chapter, first.index);
-  try {
-    all = await visionPage(joined, chapter, signal, context, { group: true });
-  } finally {
-    joined.close();
+  let engine: string | undefined = vision ? 'llm' : undefined;
+  if (vision) {
+    const context = await storySoFar(chapter, first.index);
+    try {
+      all = await visionPage(joined, chapter, signal, context, { group: true });
+    } finally {
+      joined.close();
+    }
+  } else {
+    // Local OCR on the whole stretch: a bubble the site cut between two
+    // images is read whole, its text in one piece, not as two halves.
+    try {
+      const detected = await ocrPage(joined, chapter.sourceLang, { minConfidence: settings.minConfidence, signal });
+      all = detected.map((d) => toBubble(d, ''));
+    } finally {
+      joined.close();
+    }
+    if (all.length > 0) {
+      // The texts of the stretch translated together: more context than one image.
+      setJob(chapter.id, { phase: 'translate' });
+      const result = await translateBubbles(all, chapter, signal);
+      all = result.bubbles;
+      engine = result.engine;
+    }
   }
   const per = new Map<string, Bubble[]>(segments.map((sg) => [sg.page.id, []]));
   for (const b of all) {
@@ -1892,14 +1915,14 @@ async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal)
     });
   }
   const pagesText = first.index === last.index ? `Page ${first.index + 1}` : `Pages ${first.index + 1} à ${last.index + 1}`;
-  logInfo('ocr', `${pagesText} : passage lu par l’IA, coupé entre les cases : ${all.length} texte(s)`, {
+  logInfo('ocr', `${pagesText} : passage lu ${vision ? 'par l’IA' : 'par l’OCR local'}, coupé entre les cases : ${all.length} texte(s)`, {
     taille: `${W}×${H}`,
     de: `${first.index + 1}:${segments[0].srcY}`,
     à: `${last.index + 1}:${segments[segments.length - 1].srcY + segments[segments.length - 1].h}`,
-    modèle: settings.llm.model,
+    ...(vision ? { modèle: settings.llm.model } : { langue: chapter.sourceLang, traduction: engine }),
     ms: since(start),
   });
-  return per;
+  return { per, engine };
 }
 
 /**
@@ -2275,6 +2298,11 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
     // (3 to 30 s an answer), so the chapter takes about half the time; the
     // pace of requests stays under the provider's limit (see paceRequest).
     const parallel = visionEnabled() && !opts.translateOnly ? PAGE_PARALLEL : 1;
+    // The chapter read as one strip cut between panels, by the AI and by the
+    // local OCR alike: a bubble the site cut between two images is read whole.
+    const strip = !opts.translateOnly && !opts.proofreadOnly && todo.length > 0;
+    // Passages of the AI can be taller (fewer requests); the local OCR keeps the usual height.
+    const passage = visionEnabled() ? passageScale() : 1;
     let nextPage = 0;
     // Short pages read by the AI two or three at a time (one request).
     // AI reading: the pages put back end to end and cut again between panels
@@ -2283,7 +2311,7 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
     let units: Unit[] = todo.map((page) => ({ page }));
     const pending = new Map<string, { bubbles: Bubble[]; need: number; got: number }>();
     const solo = new Set<string>();
-    if (parallel > 1 && todo.length > 0) {
+    if (strip) {
       setJob(chapterId, { message: 'Préparation des pages…' });
       try {
         const runs: Page[][] = [];
@@ -2296,12 +2324,12 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
         const planned: Unit[] = [];
         for (const run of runs) {
           // One page of an ordinary height: read as it is (with its neighbours joined if a bubble crosses).
-          if (run.length === 1 && run[0].height <= run[0].width * GROUP_MAX_RATIO * passageScale()) {
+          if (run.length === 1 && run[0].height <= run[0].width * GROUP_MAX_RATIO * passage) {
             planned.push({ page: run[0] });
             continue;
           }
           const profiles = await stripProfiles(run, controller.signal);
-          for (const chunk of planChunks(run.map((page, i) => ({ page, ...profiles[i] })), run[0].width, passageScale())) planned.push({ chunk });
+          for (const chunk of planChunks(run.map((page, i) => ({ page, ...profiles[i] })), run[0].width, passage)) planned.push({ chunk });
         }
         units = planned;
         for (const u of units) {
@@ -2341,7 +2369,7 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
       setJob(chapterId, { pageIndex: pages[0].index, phase: 'ocr' });
       for (const p of pages) if (p.status !== 'ocr') await patchPage(p.id, { status: 'ocr', error: undefined });
       try {
-        const per = await processChunk(unit.chunk, chapter, controller.signal);
+        const { per, engine } = await processChunk(unit.chunk, chapter, controller.signal);
         for (const p of pages) {
           const a = pending.get(p.id)!;
           a.bubbles.push(...(per.get(p.id) ?? []));
@@ -2351,7 +2379,7 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
           rememberSpeakers(chapter.title, a.bubbles);
           done++;
         }
-        setJob(chapterId, { done, engine: 'llm', message: undefined });
+        setJob(chapterId, { done, engine: engine ?? 'llm', message: undefined });
       } catch (err) {
         if ((err as Error).name === 'AbortError') {
           for (const p of pages) await patchPage(p.id, { status: 'pending' });
