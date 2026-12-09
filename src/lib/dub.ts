@@ -8,7 +8,7 @@
  * no new sound is made under the reserve, and the device voices take over
  * when the credits are spent.
  */
-import { castOf, isNarrator, speakerKey, updateMember, type CastMember } from './cast';
+import { NARRATOR, castOf, freeTone, isNarrator, roleOf, updateMember, type CastMember } from './cast';
 import { getClip, hashKey, putClip, type ClipKind } from './clips';
 import { bestModel, credits, listTtsModels, myVoices, soundEffect, speech, takesTags, type Credits, type ElevenVoice } from './eleven';
 import { logInfo, logWarn } from './log';
@@ -18,8 +18,7 @@ import { AMBIENCES, SOUNDS } from './sfx';
 import type { Bubble, Chapter, Page } from './types';
 import { spokenText } from './voices';
 
-/** The cast key of the narrator's voice. */
-export const NARRATOR = 'narrateur';
+export { NARRATOR };
 
 export function elevenKey(): string {
   return getSettings().eleven.apiKey.trim();
@@ -45,14 +44,22 @@ export function soundsActive(): { sfx: boolean; ambience: boolean } {
 /** How many characters count as "main" (ElevenLabs voices when credits are saved). */
 const MAIN_CHARACTERS = 4;
 
-/** One of the characters seen most in the series. */
+/**
+ * One of the characters said by ElevenLabs when credits are saved: one of
+ * the characters seen most in the series. A character keeps the voice they
+ * were first given: one heard with ElevenLabs stays with it, one heard with
+ * NVIDIA stays with NVIDIA (counts change from one chapter to the next, and
+ * a character changing voice is another character to the ear).
+ */
 export function isMainCharacter(title: string, b: Pick<Bubble, 'speaker' | 'kind'>): boolean {
   if (!b.speaker || isNarrator(b.speaker) || b.kind === 'narration' || b.kind === 'sign') return false;
-  const key = speakerKey(b.speaker);
-  return castOf(title)
-    .filter((m) => m.key !== NARRATOR && !isNarrator(m.label))
-    .slice(0, MAIN_CHARACTERS)
-    .some((m) => m.key === key);
+  // Under the name they are known by (a description named later counts as the name).
+  const key = roleOf(title, b).key;
+  const cast = castOf(title).filter((m) => m.key !== NARRATOR && !isNarrator(m.label));
+  const member = cast.find((m) => m.key === key);
+  if (member?.eleven) return true;
+  if (member?.magpie) return false;
+  return cast.slice(0, MAIN_CHARACTERS).some((m) => m.key === key);
 }
 
 // --- one request at a time or two (the free plan allows 2 at once) ---------------
@@ -166,16 +173,37 @@ export function voiceScore(v: ElevenVoice, want: { gender?: string; age?: string
 }
 
 /**
- * The ElevenLabs voice of a speaker: the one chosen or given before, else the
- * voice of the account that fits best and is used by the fewest characters
- * of the series (kept from then on).
+ * Of the voices a speaker could get, the best: one of their gender (or of no
+ * known gender) before one of the other; one no other character has before
+ * a shared one; then the one that fits best; then the least shared.
  */
-export async function voiceOf(title: string, b: Pick<Bubble, 'speaker' | 'gender' | 'kind'>): Promise<{ id: string; name: string } | undefined> {
-  const named = Boolean(b.speaker) && !isNarrator(b.speaker);
-  const narrator = b.kind === 'narration' || b.kind === 'sign' || (Boolean(b.speaker) && !named) || (!b.speaker && !b.gender);
-  const key = narrator ? NARRATOR : named ? speakerKey(b.speaker!) : `?${b.gender}`;
-  const cast = castOf(title);
-  const member: (CastMember & { key: string }) | undefined = cast.find((m) => m.key === key);
+export function bestVoice<V>(
+  voices: V[],
+  fit: (v: V) => { compatible: boolean; score: number },
+  uses: (v: V) => number,
+): V | undefined {
+  return [...voices].sort((a, z) => {
+    const fa = fit(a);
+    const fz = fit(z);
+    return (
+      Number(fz.compatible) - Number(fa.compatible) ||
+      Number(uses(a) > 0) - Number(uses(z) > 0) ||
+      fz.score - fa.score ||
+      uses(a) - uses(z)
+    );
+  })[0];
+}
+
+/**
+ * The ElevenLabs voice of a speaker: the one chosen or given before, else a
+ * voice of the account kept for them from then on. The narrator's voice is
+ * theirs alone; each character gets a voice no one else has while there are,
+ * the one that fits them best (gender, age, the voice the AI described);
+ * then a shared one, played a little higher or lower (`tone`).
+ */
+export async function voiceOf(title: string, b: Pick<Bubble, 'speaker' | 'gender' | 'kind'>): Promise<{ id: string; name: string; tone?: number } | undefined> {
+  const role = roleOf(title, b);
+  const member: (CastMember & { key: string }) | undefined = role.unknown ? undefined : castOf(title).find((m) => m.key === role.key);
   if (member?.eleven) return member.eleven;
   let voices: ElevenVoice[];
   try {
@@ -185,17 +213,30 @@ export async function voiceOf(title: string, b: Pick<Bubble, 'speaker' | 'gender
     return undefined;
   }
   if (voices.length === 0) return undefined;
+  // The narrator's voice is given first, so that no character takes it.
+  const narratorVoice = role.narrator ? undefined : await voiceOf(title, { kind: 'narration' });
+  const cast = castOf(title);
+  const others = cast.filter((m) => m.key !== role.key && m.key !== NARRATOR);
   const want = {
-    gender: member?.gender ?? b.gender,
+    gender: member?.gender ?? role.gender,
     age: member?.age,
     desc: member?.voiceDesc,
-    narrator,
+    narrator: role.narrator,
   };
-  const uses = (v: ElevenVoice) => cast.filter((m) => m.eleven?.id === v.id).length;
-  const best = [...voices].sort((a, z) => voiceScore(z, want) - uses(z) * 3 - (voiceScore(a, want) - uses(a) * 3))[0];
-  const pick = { id: best.id, name: best.name };
-  // Speakers without a name ("a woman") share a voice of their gender, not kept.
-  if (narrator || named) updateMember(title, key, { eleven: pick }, narrator ? 'Narrateur' : b.speaker);
+  const pool = voices.filter((v) => v.id !== narratorVoice?.id);
+  const uses = (v: ElevenVoice) => others.filter((m) => m.eleven?.id === v.id).length;
+  const best = bestVoice(
+    pool.length > 0 ? pool : voices,
+    (v) => {
+      const gender = (v.gender ?? '').toLowerCase();
+      return { compatible: !want.gender || !gender || gender === want.gender, score: voiceScore(v, want) };
+    },
+    uses,
+  )!;
+  const tone = uses(best) > 0 ? freeTone(others.filter((m) => m.eleven?.id === best.id).map((m) => m.eleven?.tone)) : undefined;
+  const pick = { id: best.id, name: best.name, ...(tone !== undefined && tone !== 1 ? { tone } : {}) };
+  // Someone the AI could not tell gets a voice of their gender, not kept.
+  if (!role.unknown) updateMember(title, role.key, { eleven: pick }, role.narrator ? 'Narrateur' : b.speaker);
   return pick;
 }
 
@@ -228,6 +269,8 @@ async function kept(key: string, kind: ClipKind, make: () => Promise<Uint8Array>
 export interface LineAudio {
   key: string;
   bytes: ArrayBuffer;
+  /** Played this much faster (higher) or slower (lower): a voice another character has too. */
+  tone?: number;
 }
 
 /** A line said by its character's voice (made once, then kept). */
@@ -244,7 +287,7 @@ export async function lineAudio(chapter: Chapter, page: Page, b: Bubble, signal?
     () => speech(elevenKey(), voice.id, text, { model, language: chapter.targetLang, speed, stability: 0.5 }, signal),
     text.length,
   );
-  return { key, bytes };
+  return { key, bytes, tone: voice.tone };
 }
 
 /** A sample said by a voice, to hear it in the list of characters. */
@@ -260,30 +303,40 @@ export async function sampleAudio(voiceId: string, text: string, language: strin
 const NARRATOR_SPEAKERS = ['Pascal', 'Louise', 'Aria'];
 
 /**
- * The Magpie speaker of a character: the one chosen or given before, else a
- * speaker of their gender used by the fewest characters of the series.
+ * The Magpie speaker of a character: the one chosen or given before, else
+ * one kept for them from then on. The narrator's speaker is theirs alone;
+ * each character gets a speaker of their gender no one else has while there
+ * are, then a shared one played a little higher or lower (`tone`).
  */
-export async function magpieSpeakerOf(title: string, b: Pick<Bubble, 'speaker' | 'gender' | 'kind'>, lang: string): Promise<string | undefined> {
+export async function magpieVoiceOf(title: string, b: Pick<Bubble, 'speaker' | 'gender' | 'kind'>, lang: string): Promise<{ speaker: string; tone?: number } | undefined> {
   const speakers = Object.keys(await speakersFor(lang));
   if (speakers.length === 0) return undefined;
-  const named = Boolean(b.speaker) && !isNarrator(b.speaker);
-  const narrator = b.kind === 'narration' || b.kind === 'sign' || (Boolean(b.speaker) && !named) || (!b.speaker && !b.gender);
-  const key = narrator ? NARRATOR : named ? speakerKey(b.speaker!) : '';
+  const role = roleOf(title, b);
+  const member = role.unknown ? undefined : castOf(title).find((m) => m.key === role.key);
+  if (member?.magpie && speakers.includes(member.magpie.speaker)) return member.magpie;
   const cast = castOf(title);
-  const member = key ? cast.find((m) => m.key === key) : undefined;
-  if (member?.magpie && speakers.includes(member.magpie.speaker)) return member.magpie.speaker;
-  let pick: string;
-  if (narrator) pick = NARRATOR_SPEAKERS.find((s) => speakers.includes(s)) ?? speakers[0];
-  else {
-    const gender = member?.gender ?? b.gender;
-    const pool = speakers.filter((s) => !gender || SPEAKER_GENDER[s] === gender);
-    const uses = (s: string) => cast.filter((m) => m.magpie?.speaker === s).length;
-    // Narration has its own voice: characters get the others first.
-    const narratorVoice = cast.find((m) => m.key === NARRATOR)?.magpie?.speaker;
-    pick = [...(pool.length > 0 ? pool : speakers)].sort((a, z) => uses(a) + (a === narratorVoice ? 5 : 0) - (uses(z) + (z === narratorVoice ? 5 : 0)))[0];
+  const others = cast.filter((m) => m.key !== role.key && m.key !== NARRATOR);
+  const uses = (s: string) => others.filter((m) => m.magpie?.speaker === s).length;
+  let pick: { speaker: string; tone?: number };
+  if (role.narrator) {
+    // A calm speaker no character has, if there is one.
+    const calm = [...NARRATOR_SPEAKERS.filter((s) => speakers.includes(s)), ...speakers];
+    pick = { speaker: calm.find((s) => uses(s) === 0) ?? calm[0] };
+  } else {
+    const narrator = (await magpieVoiceOf(title, { kind: 'narration' }, lang))?.speaker;
+    const pool = speakers.filter((s) => s !== narrator);
+    const gender = member?.gender ?? role.gender;
+    const speaker = bestVoice(pool.length > 0 ? pool : speakers, (s) => ({ compatible: !gender || SPEAKER_GENDER[s] === gender, score: 0 }), uses)!;
+    const tone = uses(speaker) > 0 ? freeTone(others.filter((m) => m.magpie?.speaker === speaker).map((m) => m.magpie?.tone)) : undefined;
+    pick = { speaker, ...(tone !== undefined && tone !== 1 ? { tone } : {}) };
   }
-  if (key) updateMember(title, key, { magpie: { speaker: pick } }, narrator ? 'Narrateur' : b.speaker);
+  if (!role.unknown) updateMember(title, role.key, { magpie: pick }, role.narrator ? 'Narrateur' : b.speaker);
   return pick;
+}
+
+/** The Magpie speaker of a character (see magpieVoiceOf). */
+export async function magpieSpeakerOf(title: string, b: Pick<Bubble, 'speaker' | 'gender' | 'kind'>, lang: string): Promise<string | undefined> {
+  return (await magpieVoiceOf(title, b, lang))?.speaker;
 }
 
 /** A line said by NVIDIA's voice of its character, acted with the variant matching its tone (made once, then kept). */
@@ -291,13 +344,13 @@ export async function magpieLine(chapter: Chapter, page: Page, b: Bubble, signal
   const locale = magpieLocale(chapter.targetLang);
   if (!locale) throw new Error(`Pas de voix NVIDIA pour « ${chapter.targetLang} »`);
   const speakers = await speakersFor(chapter.targetLang);
-  const speaker = await magpieSpeakerOf(chapter.title, b, chapter.targetLang);
-  if (!speaker) throw new Error('Aucune voix NVIDIA');
-  const voice = voiceName(locale, speaker, speakers[speaker] ?? [], page.direction?.lines[b.id]?.tags);
+  const given = await magpieVoiceOf(chapter.title, b, chapter.targetLang);
+  if (!given) throw new Error('Aucune voix NVIDIA');
+  const voice = voiceName(locale, given.speaker, speakers[given.speaker] ?? [], page.direction?.lines[b.id]?.tags);
   const text = spokenText(b.translation);
   const key = `line:${hashKey(`magpie|${voice}|${text}`)}`;
   const bytes = await kept(key, 'line', () => synthesize(text, locale, voice, nvidiaKey(), signal), 0);
-  return { key, bytes };
+  return { key, bytes, tone: given.tone };
 }
 
 /** A sample said by a Magpie speaker. */

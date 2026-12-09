@@ -7,14 +7,14 @@
  * speakers, speakers.ts); with a text-only AI, the lines alone; without AI,
  * the punctuation gives the tone.
  */
-import { castOf, charactersFor, isNarrator, rememberSpeakers, speakerKey, updateMember } from './cast';
+import { castOf, charactersFor, isNarrator, rememberSpeakers, roleOf, sameCharacter, updateMember } from './cast';
 import { getPage, patchPage } from './db';
 import { logInfo, logWarn } from './log';
 import { visionEnabled } from './pipeline';
 import { getSettings } from './settings';
 import { AMBIENCES, SOUNDS, ambienceId, soundId } from './sfx';
 import { linesBefore, numberedStrips, readable } from './speakers';
-import { VOICE_RULES, chat, parseJsonAnswer, speakerOf } from './translate/llm';
+import { SAME_AS_RULE, VOICE_RULES, chat, parseJsonAnswer, speakerOf } from './translate/llm';
 import type { Around, Bubble, Chapter, Page, PageDirection, SoundCue } from './types';
 
 /** Raised when the direction asked changes: pages are directed again. */
@@ -94,19 +94,21 @@ interface LineAnswer {
   age?: unknown;
   voice?: unknown;
   tags?: unknown;
+  same_as?: unknown;
 }
 
 const PROMPT = (vision: boolean) => `You are the director of an anime dub (voice acting and sound design). You get ${
   vision ? 'an image of a manga, manhwa or webtoon page where each text has a red number next to its bubble' : 'the texts of a manga, manhwa or webtoon page, in reading order'
 }, and the lines to be spoken (already translated). For each numbered text, say who says it and how it is said; then list what is heard.
 - "speaker": the character's name when the story gives it, else a short description of how they look that you would give again on every page ("masked man", "pink-haired nurse"). Reuse the labels of the list of characters for the same people. "narrator" for narration boxes, "sign" for written text in the scenery.
-${vision ? `${VOICE_RULES}\n` : ''}- "kind": "dialogue", "thought" (inner voice, thought bubbles), "narration" or "sign".
+${vision ? `${VOICE_RULES}\n` : ''}${SAME_AS_RULE}
+- "kind":"dialogue", "thought" (inner voice, thought bubbles), "narration" or "sign".
 - "gender": "male", "female" or "unknown". "age": "child", "teen", "young adult", "adult" or "old".
 - "voice": for a character not in the list, a short English description of the voice an anime dub would give them (age, timbre, personality: "young man, calm, deep voice, slightly arrogant"); else "".
 - "tags": how the line is acted, 0 to 3 of: ${TAGS.map((t) => `[${t}]`).join(' ')}. Read the faces and the situation: a calm line gets none.
 - "sounds": the sounds of the actions ${vision ? 'drawn' : 'happening'} on the page (hits, steps, doors, phones, explosions…), at most ${MAX_SOUNDS}, never for speech itself; "before": the number of the text the sound comes just before (0: after the last text). Only ids of this list: ${Object.keys(SOUNDS).join(', ')}.
 - "ambience": the background of the scene, one id of this list, or "none" when it is silent or unclear: ${Object.keys(AMBIENCES).join(', ')}.
-Answer with JSON only: {"ambience":"...","lines":[{"id":1,"speaker":"...","kind":"dialogue|thought|narration|sign","gender":"male|female|unknown","age":"...","voice":"...","tags":"[...]"}],"sounds":[{"before":1,"sound":"..."}]}`;
+Answer with JSON only: {"ambience":"...","lines":[{"id":1,"speaker":"...","same_as":"","kind":"dialogue|thought|narration|sign","gender":"male|female|unknown","age":"...","voice":"...","tags":"[...]"}],"sounds":[{"before":1,"sound":"..."}]}`;
 
 function textsFor(items: Bubble[]): string {
   return items
@@ -215,12 +217,16 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
   });
   await patchPage(page.id, { bubbles, direction });
   rememberSpeakers(chapter.title, bubbles.filter((b) => found.has(b.id)));
+  // A character named at last: the description they had before points at the name (one voice).
+  for (const f of found.values()) {
+    if (typeof f.same_as === 'string' && f.same_as.trim() && typeof f.speaker === 'string') sameCharacter(chapter.title, f.same_as.trim(), f.speaker);
+  }
   // How new characters sound, for the voices given to them.
   const cast = castOf(chapter.title);
   for (const f of found.values()) {
     const label = typeof f.speaker === 'string' ? f.speaker : '';
     if (!label || isNarrator(label)) continue;
-    const key = speakerKey(label);
+    const key = roleOf(chapter.title, { speaker: label }).key;
     const member = cast.find((m) => m.key === key);
     const voice = typeof f.voice === 'string' ? f.voice.trim().slice(0, 200) : '';
     const age = typeof f.age === 'string' ? f.age.trim().slice(0, 20) : '';

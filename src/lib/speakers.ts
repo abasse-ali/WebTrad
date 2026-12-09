@@ -4,7 +4,7 @@
  * the AI only says who speaks which number. Done once per page, kept with
  * the page.
  */
-import { charactersFor, isNarrator, rememberSpeakers } from './cast';
+import { charactersFor, isNarrator, rememberSpeakers, sameCharacter } from './cast';
 import { getPage, patchPage } from './db';
 import { context2d, createCanvas, decodeImage, type DecodedImage } from './image';
 import { logInfo, logWarn } from './log';
@@ -143,7 +143,7 @@ export function linesBefore(prev: Page | undefined, layout?: Chapter['layout']):
 
 async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | undefined, around: Around): Promise<Page> {
   const todo = unknown(page);
-  const found = new Map<string, Pick<Bubble, 'speaker' | 'gender' | 'kind'>>();
+  const found = new Map<string, Pick<Bubble, 'speaker' | 'gender' | 'kind'> & { sameAs?: string }>();
   const before = linesBefore(around.prev, chapter.layout);
   for (const strip of await numberedStrips(page, todo, around)) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -167,6 +167,8 @@ async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | 
   });
   await patchPage(page.id, { bubbles });
   rememberSpeakers(chapter.title, bubbles.filter((b) => found.has(b.id)));
+  // A character named at last: the description they had before points at the name (one voice).
+  for (const f of found.values()) if (f.sameAs && f.speaker) sameCharacter(chapter.title, f.sameAs, f.speaker);
   const names = [...new Set([...found.values()].map((f) => f.speaker).filter(Boolean))];
   logInfo('voix', `Personnages de la page ${page.index + 1} : ${names.join(', ') || 'aucun reconnu'}`);
   return { ...fresh, bubbles };

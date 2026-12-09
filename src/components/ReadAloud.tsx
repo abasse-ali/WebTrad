@@ -184,7 +184,7 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
     }
     const sayWithDevice = async (b: Bubble) => {
       const text = spokenText(b.translation);
-      const pick = voiceForSpeaker(chapter.title, speakerOfBubble(b), b.gender, voices.current, b.speaker);
+      const pick = voiceForSpeaker(chapter.title, speakerOfBubble(b, chapter.title), b.gender, voices.current, b.speaker);
       await speak(text, chapter.targetLang, prosody(text, b.kind, pick), getSettings().voiceRate, signal);
     };
     /** The sounds of the page that come before the text `before` ("" = after its last text). */
@@ -226,7 +226,8 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
     const sayWith = async (prov: 'eleven' | 'magpie', p: Page, b: Bubble): Promise<boolean> => {
       const line = await audioFor(prov, p, b, signal);
       if (!line) return false;
-      const rate = prov === 'magpie' ? Math.min(1.25, Math.max(0.85, getSettings().voiceRate)) : 1;
+      // A voice another character has too is played a little higher or lower (its tone).
+      const rate = (prov === 'magpie' ? Math.min(1.25, Math.max(0.85, getSettings().voiceRate)) : 1) * (line.tone ?? 1);
       await playLine(await decode(line.key, line.bytes), signal, rate);
       return true;
     };
@@ -306,7 +307,7 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
       for (; item < items.length; item++) {
         pos.current = { page, item };
         const b = items[item];
-        const key = speakerOfBubble(b);
+        const key = speakerOfBubble(b, chapter.title);
         await playCues(p, b.id);
         if (signal.aborted) return;
         setNow({ page: p, bubble: b, key });
@@ -442,12 +443,14 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
 
   const who = now
     ? now.key && !now.key.startsWith('?')
-      ? now.bubble.speaker!
+      ? (castOf(chapter.title).find((m) => m.key === now.key)?.label ?? now.bubble.speaker!)
       : now.key === '?female'
         ? t('reader.voice.woman')
         : now.key === '?male'
           ? t('reader.voice.man')
-          : t('reader.voice.narrator')
+          : now.key === '?'
+            ? t('reader.voice.someone')
+            : t('reader.voice.narrator')
     : null;
   const hue = now ? hueOf(now.key) : 0;
 
