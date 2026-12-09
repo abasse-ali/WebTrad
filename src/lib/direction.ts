@@ -12,7 +12,7 @@ import { getPage, patchPage } from './db';
 import { logInfo, logWarn } from './log';
 import { visionEnabled } from './pipeline';
 import { getSettings } from './settings';
-import { AMBIENCES, SOUNDS, ambienceId, soundId } from './sfx';
+import { AMBIENCES, FIGHT, SOUNDS, ambienceId, soundId } from './sfx';
 import { linesBefore, numberedStrips, readable } from './speakers';
 import { SAME_AS_RULE, VOICE_RULES, chat, chorusOf, parseJsonAnswer, speakerOf } from './translate/llm';
 import type { Around, Bubble, Chapter, Page, PageDirection, SoundCue } from './types';
@@ -116,7 +116,7 @@ ${vision ? `${VOICE_RULES}\n` : ''}${SAME_AS_RULE}
 - "voice": for a character not in the list, a short English description of the voice an anime dub would give them (age, timbre, personality: "young man, calm, deep voice, slightly arrogant"); else "".
 - "tags": how the line is acted, 0 to 3 of: ${TAGS.map((t) => `[${t}]`).join(' ')}. Read the faces and the situation: a calm line gets none.
 - "sounds": the sounds of the actions ${vision ? 'drawn' : 'happening'} on the page (hits, steps, doors, phones, explosions…), at most ${MAX_SOUNDS}, never for speech itself; "before": the number of the text the sound comes just before (0: after the last text). Only ids of this list: ${Object.keys(SOUNDS).join(', ')}.
-${read ? `${FIX_RULE}\n` : ''}- "ambience": the background of the scene, one id of this list, or "none" when it is silent or unclear: ${Object.keys(AMBIENCES).join(', ')}.
+${read ? `${FIX_RULE}\n` : ''}- "ambience": the background of the scene, one id of this list, or "none" when it is silent or unclear: ${Object.keys(AMBIENCES).join(', ')}. "${FIGHT}" is combat music: give it whenever characters fight on the page or are about to (blows, weapons, spells, a duel, a monster attacking), wherever they are.
 Answer with JSON only: {"ambience":"...","lines":[{"id":1,"speaker":"...","together":[],"same_as":"","kind":"dialogue|thought|narration|sign|sfx","gender":"male|female|unknown","age":"...","voice":"...","tags":"[...]"${read ? ',"fix":""' : ''}}],"sounds":[{"before":1,"sound":"..."}]}`;
 
 function textsFor(items: Bubble[]): string {
@@ -240,7 +240,8 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
           const got = readAnswer(await ask(chapter, strip.items, strip.image, signal, last), strip.items, nextFirst);
           got.lines.forEach((v, k) => found.set(k, v));
           direction.sounds.push(...got.sounds);
-          direction.ambience ??= got.ambience;
+          // A fight anywhere on the page: combat music for the page.
+          direction.ambience = got.ambience === FIGHT ? FIGHT : (direction.ambience ?? got.ambience);
         }
       } else {
         const got = readAnswer(await ask(chapter, items, undefined, signal, before), items, '');

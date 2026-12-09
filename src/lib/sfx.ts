@@ -11,6 +11,8 @@ export interface SoundDef {
   duration: number;
   /** Relative loudness (1 = normal). */
   gain?: number;
+  /** Version of the prompt: a sound kept from an older prompt is made again. */
+  v?: number;
 }
 
 /** Sounds of actions, played once. */
@@ -92,7 +94,13 @@ export const AMBIENCES: Record<string, SoundDef> = {
   hospital: { prompt: 'Hospital corridor, monitors beeping softly, ambience', duration: 15 },
   car_inside: { prompt: 'Inside a moving car, engine hum, ambience', duration: 15 },
   train: { prompt: 'Inside a train, rhythmic rail sounds, ambience', duration: 15 },
-  battle: { prompt: 'Distant battlefield, clashes and shouts far away, ambience', duration: 15 },
+  // Fights: music, not noise (made once, then kept like the others).
+  battle: {
+    prompt: 'Epic anime fight background music, fast pounding taiko drums, driving staccato strings and brass, intense and heroic, instrumental, no vocals, seamless loop',
+    duration: 30,
+    gain: 0.85,
+    v: 2,
+  },
   dungeon: { prompt: 'Dark dungeon, dripping water, eerie echo, ambience', duration: 15 },
   campfire: { prompt: 'Campfire crackling at night, ambience', duration: 15 },
   snow: { prompt: 'Snowstorm wind, ambience', duration: 15 },
@@ -176,6 +184,12 @@ const ALIASES: Record<string, string> = {
   car_interior: 'car_inside',
   subway: 'train',
   war: 'battle',
+  fight: 'battle',
+  fighting: 'battle',
+  combat: 'battle',
+  duel: 'battle',
+  brawl: 'battle',
+  skirmish: 'battle',
   cave: 'dungeon',
   fire_camp: 'campfire',
   castle: 'palace',
@@ -198,6 +212,43 @@ function resolve(name: unknown, list: Record<string, SoundDef>): string | undefi
   if (!n) return undefined;
   const tries = [n, n.replace(/s$/, ''), `${n}s`, ALIASES[n], ALIASES[n.replace(/s$/, '')], ...n.split('_').map((w) => ALIASES[w] ?? w)];
   return tries.find((t): t is string => typeof t === 'string' && t in list);
+}
+
+/** The ambience of fights: combat music. */
+export const FIGHT = 'battle';
+
+/** Sounds that only a fight makes: two of them on a page make it a fight. */
+const FIGHT_SOUNDS = new Set(['punch', 'kick', 'sword_clash', 'sword_slash', 'gunshot', 'explosion', 'energy_blast']);
+
+/** Pages without a fight after which the combat music stops when the page has no other ambience. */
+export const FIGHT_LINGER = 1;
+
+/** Where a sound of the catalog is kept (a new version of its prompt is kept apart). */
+export function clipKey(kind: 'sfx' | 'ambience', id: string): string {
+  const v = (kind === 'sfx' ? SOUNDS : AMBIENCES)[id]?.v;
+  return v ? `${kind}:${id}:v${v}` : `${kind}:${id}`;
+}
+
+/** The ambience of a page: combat music when the AI says so or when blows are heard, else the AI's. */
+export function pageAmbience(d: { ambience?: string; sounds?: { sound: string }[] } | undefined): string | undefined {
+  if (!d) return undefined;
+  if (d.ambience === FIGHT) return FIGHT;
+  if ((d.sounds ?? []).filter((c) => FIGHT_SOUNDS.has(c.sound)).length >= 2) return FIGHT;
+  return d.ambience;
+}
+
+/**
+ * The ambience to play for a page, given the one playing and the pages read
+ * since the last fight: a fight does not stop on a page that says nothing of
+ * its background (a pause in the blows), only on one with another ambience,
+ * or after FIGHT_LINGER such pages. undefined: what plays goes on.
+ */
+export function nextAmbience(playing: string | null, wanted: string | undefined, calm: number): { id: string | undefined; calm: number } {
+  if (wanted === FIGHT) return { id: FIGHT, calm: 0 };
+  if (playing === FIGHT && (wanted === undefined || wanted === 'none')) {
+    return calm < FIGHT_LINGER ? { id: undefined, calm: calm + 1 } : { id: 'none', calm: 0 };
+  }
+  return { id: wanted, calm: 0 };
 }
 
 /** The catalog id of a sound named by the AI, or undefined when it is not one of ours. */

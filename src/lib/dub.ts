@@ -15,7 +15,7 @@ import { logInfo, logWarn } from './log';
 import { SPEAKER_GENDER, magpieLocale, nvidiaKey, speakersFor, synthesize, voiceName } from './magpie';
 import { mixChoice } from './mix';
 import { getSettings } from './settings';
-import { AMBIENCES, SOUNDS } from './sfx';
+import { AMBIENCES, SOUNDS, clipKey } from './sfx';
 import type { Bubble, Chapter, Page } from './types';
 import { spokenText } from './voices';
 
@@ -366,25 +366,28 @@ export async function magpieSample(speaker: string, text: string, lang: string):
 }
 
 /** Credits a new sound may cost (sound effects are billed by the second). */
-const SOUND_COST = 200;
+function soundCost(duration: number): number {
+  return Math.max(200, Math.ceil(duration * 20));
+}
 
 /** Whether a sound not made yet may be made now, given the credits left and the reserve. */
-async function mayMakeSound(): Promise<boolean> {
+async function mayMakeSound(cost: number): Promise<boolean> {
   const c = await accountCredits();
   if (!c) return true;
-  return c.left - SOUND_COST >= getSettings().eleven.reserve;
+  return c.left - cost >= getSettings().eleven.reserve;
 }
 
 /** A sound of the catalog: kept one, else made (when the credits allow), else nothing. */
 export async function soundAudio(kind: 'sfx' | 'ambience', id: string): Promise<ArrayBuffer | undefined> {
   const def = (kind === 'sfx' ? SOUNDS : AMBIENCES)[id];
   if (!def) return undefined;
-  const key = `${kind}:${id}`;
+  const key = clipKey(kind, id);
   const clip = await getClip(key);
   if (clip) return clip.bytes;
-  if (!making.has(key) && !(await mayMakeSound())) return undefined;
+  const cost = soundCost(def.duration);
+  if (!making.has(key) && !(await mayMakeSound(cost))) return undefined;
   try {
-    const bytes = await kept(key, kind, () => soundEffect(elevenKey(), def.prompt, { duration: def.duration, loop: kind === 'ambience' }), SOUND_COST);
+    const bytes = await kept(key, kind, () => soundEffect(elevenKey(), def.prompt, { duration: def.duration, loop: kind === 'ambience' }), cost);
     logInfo('voix', `Son créé : ${id}`);
     return bytes;
   } catch (err) {
