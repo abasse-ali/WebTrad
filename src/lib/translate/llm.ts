@@ -1,7 +1,7 @@
 import { countRequest } from '../usage';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { englishName } from '../languages';
-import { tidyTranslation } from '../text';
+import { mendCutWords, tidyTranslation } from '../text';
 import { logError, logInfo, logWarn, since } from '../log';
 import { LLM_PRESETS, getSettings } from '../settings';
 import type { LlmSettings } from '../types';
@@ -678,7 +678,7 @@ export function salvageItems(body: string): unknown[] {
 }
 
 const SYSTEM_TRANSLATE = `You are an expert translator of manga, manhwa, manhua, webtoons and comics.
-You receive the text of the speech bubbles of one page, in reading order. The text comes from OCR and may contain recognition errors: infer the intended words.
+You receive the text of the speech bubbles of one page, in reading order. The text comes from OCR and may contain recognition errors: infer the intended words. Lettering cuts words at the end of a line with a hyphen: two pieces such as "CON- FESSED" or "WEL- COME" are one word (confessed, welcome); a real compound word (part-time) or stuttering (I-I…) is not a cut.
 Translate every bubble naturally, the way a professional scanlation team would: short, spoken, faithful to tone and character voice. A sentence often runs over several bubbles: read them together so the translation flows in order. Translate the meaning, not word for word; rude stays rude, polite stays polite; keep the same form of address between the same characters. Keep names consistent, adapt interjections, do not add notes or explanations.
 Answer with JSON only: {"translations":[{"id":<id>,"text":"<translation>"}]} with exactly one entry per input id.`;
 
@@ -911,6 +911,7 @@ How to translate, like a professional scanlation team:
 - Translate the meaning, not word for word. Use the words a native speaker would really say in that situation, short enough to fit the bubble.
 - Keep each character's voice and register: rude stays rude (swear words stay swear words), polite stays polite, childish stays childish. Keep the same form of address (tu/vous, tutoiement…) between the same characters.
 - Keep names, nicknames and usernames as they are; keep the gaming, internet and fandom words that readers of the target language use as they are (teamfight, carry, rank names…), translate the others.
+- Lettering cuts words at the end of a line with a hyphen (CON- / FESSED, WEL- / COME, KA- / ZU- / YA…): read them as one word, and write them whole in "text" (CONFESSED, WELCOME, KAZUYA…). Keep the hyphen of real compound words (PART-TIME, X-RAY) and of stuttering (I-I…, WH-WHAT).
 - Interjections in bubbles (Ugh, Huh?, Haha, Hmm, Tch) become their usual equivalents in the target language; stuttering (I-I…, WH-WHAT, SH-SHE) is kept in the translation (in French: « M-mais… », « E-elle… »), and so are trailing dots (…).
 - English idioms and exclamations are never translated word for word (in French: "Boy, am I in trouble" is « Bon sang, je suis dans le pétrin », "Holy shit!" is « Putain de merde ! », "Remember…" said to oneself is « Je me souviens… »). No word of the original language left in the translation (in French: boyfriend → petit ami, bastard → salaud), names apart.
 - Use the typography of the target language (French: « » for quotes, a space before ? ! : ;).
@@ -1007,11 +1008,12 @@ export async function visionTranslate(
     }
     if (y1 <= y0 || x1 <= x0) continue;
     // The same text at the same place, sent again and again by a model in a loop.
-    const text = typeof item.text === 'string' ? item.text : '';
+    // A word the lettering cut at a line end, given back in two pieces ("CON- FESSED"): whole again.
+    const text = typeof item.text === 'string' ? mendCutWords(item.text) : '';
     if (out.some((o) => o.text === text && Math.abs(o.box[0] - y0) < 15 && Math.abs(o.box[1] - x0) < 15)) continue;
     out.push({
       box: [y0, x0, y1, x1],
-      text: typeof item.text === 'string' ? item.text : '',
+      text,
       translation: typeof item.translation === 'string' ? tidyTranslation(item.translation, text) : '',
       ...speakerOf(item),
       ...(/^(sfx|sound|effect|onomat)/i.test(String(item.kind ?? item.type ?? '')) ? { sfx: true } : {}),

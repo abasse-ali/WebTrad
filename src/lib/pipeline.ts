@@ -13,7 +13,7 @@ import {
 } from './ocr';
 import { logError, logInfo, logWarn, since } from './log';
 import { LLM_PRESETS, getSettings } from './settings';
-import { normaliseCase, tidyTranslation, type Box } from './text';
+import { mendCutWords, normaliseCase, tidyTranslation, type Box } from './text';
 import { translateTexts } from './translate';
 import { CONTENT_REFUSED, forgetProofModel, isDailyQuota, lastRateLimitAt, llmEngine, proofModelFor, proofreadTexts, visionTranslate } from './translate/llm';
 import { resumeAfterQuota, switchToBackup } from './backup';
@@ -108,7 +108,7 @@ function toBubble(d: DetectedText, translation: string): Bubble {
 }
 
 function prepareForTranslation(text: string, source: string): string {
-  return sourceLanguage(source).noSpaces ? text : normaliseCase(text);
+  return sourceLanguage(source).noSpaces ? text : normaliseCase(mendCutWords(text));
 }
 
 /** Translates the given bubbles, keeping the ones the user edited by hand. */
