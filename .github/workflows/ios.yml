@@ -10,6 +10,14 @@ on:
     branches: [claude/opentoon-web-app-free-55k898]
     paths-ignore: ['**.md']
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Mac de compilation (Intel par défaut : les Mac ARM de GitHub sont souvent saturés)"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-latest
+        default: macos-26-intel
 
 permissions:
   contents: write
@@ -20,7 +28,9 @@ concurrency:
 
 jobs:
   ipa:
-    runs-on: macos-latest
+    # Intel by default: GitHub's ARM Macs were often all taken, and the build
+    # failed after waiting 15 minutes for one ("job was not acquired").
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
