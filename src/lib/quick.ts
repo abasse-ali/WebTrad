@@ -9,6 +9,8 @@ import { createChapter, guessTitle, ImportError, isImageUrl, urlsToImages, type 
 import { importFromBrowser, isNativeApp } from './native';
 import { logError, logInfo } from './log';
 import { startChapter } from './pipeline';
+import { listChapters } from './db';
+import { seriesOf } from './series';
 import { getSettings } from './settings';
 import type { Chapter } from './types';
 import { warmUpTranslator } from './translate';
@@ -103,6 +105,17 @@ export interface QuickOptions {
   raw?: boolean;
 }
 
+/** Another chapter of this series was found to be in `targetLang` already. */
+async function alreadyInLanguage(title: string, targetLang: string): Promise<boolean> {
+  const key = seriesOf(title).key;
+  if (!key) return false;
+  try {
+    return (await listChapters()).some((c) => c.sameLanguage && c.targetLang === targetLang && seriesOf(c.title).key === key);
+  } catch {
+    return false;
+  }
+}
+
 export async function quickImport(url: string, options: QuickOptions = {}): Promise<void> {
   const settings = getSettings();
   const targetLang = options.targetLang ?? settings.targetLang;
@@ -137,8 +150,12 @@ export async function quickImport(url: string, options: QuickOptions = {}): Prom
     }
     if (found.images.length === 0) throw new Error(t('new.noImages'));
     set({ url, message: t('common.loading') });
+    const title = options.title?.trim() || found.title || guessTitle(url);
+    // A series already found to be in the target language: read as it is, nothing sent to translate.
+    const raw = options.raw ?? (await alreadyInLanguage(title, targetLang));
+    if (raw && !options.raw) logInfo('import', `Série déjà en ${targetLang} : chapitre lu tel quel`, { titre: title });
     const chapter = await createChapter({
-      title: options.title?.trim() || found.title || guessTitle(url),
+      title,
       images: found.images,
       sourceLang: settings.sourceLang,
       targetLang,
@@ -146,9 +163,10 @@ export async function quickImport(url: string, options: QuickOptions = {}): Prom
       origin: found.page ?? (isImageUrl(url) ? undefined : url),
       nextUrl: found.nextUrl,
       coverBlob: found.coverBlob,
-      raw: options.raw,
+      raw,
+      sameLanguage: raw && !options.raw ? true : undefined,
     });
-    if (!options.raw) void startChapter(chapter.id);
+    if (!raw) void startChapter(chapter.id);
     set(null);
     navigate(`/read/${encodeURIComponent(chapter.id)}`);
   } catch (err) {

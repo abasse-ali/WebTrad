@@ -127,6 +127,19 @@ export function normaliseSourceCode(tag: string | undefined): string | null {
   return SOURCE_LANGUAGES.some((l) => l.code === base) ? base : null;
 }
 
+/**
+ * The text is already in the language it would be translated into ("fr" →
+ * "fr", "en-US" → "en"): nothing to translate. Chinese scripts count apart
+ * (simplified → traditional is a conversion worth doing).
+ */
+export function sameLanguage(source: string | undefined, target: string | undefined): boolean {
+  if (!source || !target || source === AUTO) return false;
+  const s = source.toLowerCase();
+  const t = target.toLowerCase();
+  if (s.startsWith('zh') || t.startsWith('zh')) return s === t;
+  return s.split(/[-_]/)[0] === t.split(/[-_]/)[0];
+}
+
 export function sourceLanguage(code: string): SourceLanguage {
   return SOURCE_LANGUAGES.find((l) => l.code === code) ?? SOURCE_LANGUAGES[0];
 }
