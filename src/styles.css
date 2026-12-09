@@ -3078,3 +3078,14 @@ svg .art-bubble {
     justify-content: center;
   }
 }
+
+/* "Download the rest": above the quick import banner, both can show at once. */
+.batch-status {
+  bottom: calc(84px + env(safe-area-inset-bottom));
+  font-size: 0.9rem;
+}
+@media (max-width: 760px) {
+  .app .batch-status {
+    bottom: calc(var(--tabbar-h) + 84px + env(safe-area-inset-bottom));
+  }
+}

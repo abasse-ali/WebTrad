@@ -93,6 +93,42 @@ export function browserLabels(t: (key: MessageKey) => string): Record<string, st
 }
 
 /**
+ * The images of the chapter page at `url`, with its title and the link to the
+ * next chapter. A website that turns the relays away is opened in the iPhone
+ * app's own browser. Null when the reader closed that browser.
+ */
+export async function fetchChapter(
+  url: string,
+  t: (key: MessageKey) => string,
+  progress: (done: number, total: number) => void,
+  signal: AbortSignal,
+  onPage?: () => void,
+): Promise<(UrlImportResult & { page?: string }) | null> {
+  const viaBrowser = () => importFromBrowser(url, browserLabels(t), progress, true);
+  if (isNativeApp() && isKnownBlocked(url)) return viaBrowser();
+  try {
+    return await urlsToImages([url], getSettings().corsProxy, progress, signal, onPage);
+  } catch (err) {
+    if (!(err instanceof ImportError && err.code === 'PAGE_BLOCKED')) throw err;
+    rememberBlocked(url);
+    if (!isNativeApp()) throw err;
+    // The iPhone app opens the page in its own browser, which the website lets in.
+    return viaBrowser();
+  }
+}
+
+/** Another chapter of this series was found to be in `targetLang` already. */
+export async function seriesInLanguage(title: string, targetLang: string): Promise<boolean> {
+  const key = seriesOf(title).key;
+  if (!key) return false;
+  try {
+    return (await listChapters()).some((c) => c.sameLanguage && c.targetLang === targetLang && seriesOf(c.title).key === key);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Imports the chapter at `url` and opens it in the reader. Must be called
  * from a tap: the browser's translator may need it to download its model.
  */
@@ -103,17 +139,6 @@ export interface QuickOptions {
   layout?: Chapter['layout'];
   /** Read as it is, without translating. */
   raw?: boolean;
-}
-
-/** Another chapter of this series was found to be in `targetLang` already. */
-async function alreadyInLanguage(title: string, targetLang: string): Promise<boolean> {
-  const key = seriesOf(title).key;
-  if (!key) return false;
-  try {
-    return (await listChapters()).some((c) => c.sameLanguage && c.targetLang === targetLang && seriesOf(c.title).key === key);
-  } catch {
-    return false;
-  }
 }
 
 export async function quickImport(url: string, options: QuickOptions = {}): Promise<void> {
@@ -128,21 +153,7 @@ export async function quickImport(url: string, options: QuickOptions = {}): Prom
   set({ url, message: t('new.readingPage') });
   logInfo('import', `Lecture rapide demandée${options.raw ? ' (sans traduire)' : ''} : ${url}`);
   try {
-    let found: (UrlImportResult & { page?: string }) | null;
-    const viaBrowser = () => importFromBrowser(url, browserLabels(t), progress, true);
-    if (isNativeApp() && isKnownBlocked(url)) {
-      found = await viaBrowser();
-    } else {
-      try {
-        found = await urlsToImages([url], settings.corsProxy, progress, own.signal, () => set({ url, message: t('new.readingPage') }));
-      } catch (err) {
-        if (!(err instanceof ImportError && err.code === 'PAGE_BLOCKED')) throw err;
-        rememberBlocked(url);
-        if (!isNativeApp()) throw err;
-        // The iPhone app opens the page in its own browser, which the website lets in.
-        found = await viaBrowser();
-      }
-    }
+    const found = await fetchChapter(url, t, progress, own.signal, () => set({ url, message: t('new.readingPage') }));
     if (own.signal.aborted) return;
     if (!found) {
       set(null); // closed by the reader
@@ -152,7 +163,7 @@ export async function quickImport(url: string, options: QuickOptions = {}): Prom
     set({ url, message: t('common.loading') });
     const title = options.title?.trim() || found.title || guessTitle(url);
     // A series already found to be in the target language: read as it is, nothing sent to translate.
-    const raw = options.raw ?? (await alreadyInLanguage(title, targetLang));
+    const raw = options.raw ?? (await seriesInLanguage(title, targetLang));
     if (raw && !options.raw) logInfo('import', `Série déjà en ${targetLang} : chapitre lu tel quel`, { titre: title });
     const chapter = await createChapter({
       title,

@@ -30,6 +30,8 @@ export interface Chapter {
   raw?: boolean;
   /** Read as it is because it is already in the target language (found when it was processed). */
   sameLanguage?: boolean;
+  /** Downloaded ahead ("download the rest"): translated when it is first opened. */
+  deferred?: boolean;
 }
 
 export type ComicLayout = 'webtoon' | 'manga' | 'comic';
