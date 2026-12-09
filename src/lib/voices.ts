@@ -162,10 +162,17 @@ export function prosody(text: string, kind: Bubble['kind'], pick: Pick): Pick {
 /**
  * Text as a voice should say it: lettering is in capitals, which voices
  * spell out as acronyms ("TAIS-TOI" → "T, A, I, S"); it becomes sentence
- * case. Quotes and stray marks go.
+ * case. Quotes and stray marks go: the brackets of a skill's name
+ * ("<LANCE FRÉNÉTIQUE>", said "inférieur à" otherwise), a footnote's star,
+ * a tilde, a site's address lettered over the bubble.
  */
 export function spokenText(text: string): string {
-  let t = text.replace(/\s+/g, ' ').replace(/[«»“”"]/g, '').trim();
+  let t = text
+    .replace(/\b[\p{L}\d-]{2,}\s?\.\s?(com|net|org|io|co|me|to|xyz|club|site|info|fun|cc|tv|gg|fr)\b\/?/giu, ' ')
+    .replace(/[*~]/g, '')
+    .replace(/[«»“”"<>‹›〈〉⟨⟩《》【】]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const letters = t.replace(/[^\p{L}]/gu, '');
   if (letters.length > 1 && letters === letters.toLocaleUpperCase()) {
     t = t.toLocaleLowerCase().replace(/(^|[.!?…]\s+)(\p{L})/gu, (_, a: string, b: string) => a + b.toLocaleUpperCase());

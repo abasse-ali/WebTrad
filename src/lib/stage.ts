@@ -6,6 +6,7 @@
  * otherwise), then everything can start on its own.
  */
 import { getSettings } from './settings';
+import { stretch } from './tempo';
 
 let ctx: AudioContext | null = null;
 let master: GainNode;
@@ -81,10 +82,29 @@ export function decode(key: string, bytes: ArrayBuffer): Promise<AudioBuffer> {
   return job;
 }
 
-function play(buffer: AudioBuffer, bus: GainNode, gain = 1, rate = 1): AudioBufferSourceNode {
+/** Lines already said at another speed, per speed. */
+const atSpeed = new WeakMap<AudioBuffer, Map<number, AudioBuffer>>();
+
+/** A line said `rate` times as fast, its voice as high as it was (tempo.ts). */
+function atTempo(buffer: AudioBuffer, rate: number): AudioBuffer {
+  if (!ctx || Math.abs(rate - 1) < 0.02) return buffer;
+  let byRate = atSpeed.get(buffer);
+  if (!byRate) atSpeed.set(buffer, (byRate = new Map()));
+  const key = Math.round(rate * 100);
+  let out = byRate.get(key);
+  if (!out) {
+    const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => stretch(buffer.getChannelData(c), rate, buffer.sampleRate));
+    const made = ctx.createBuffer(channels.length, Math.max(1, channels[0].length), buffer.sampleRate);
+    channels.forEach((data, c) => made.getChannelData(c).set(data));
+    byRate.set(key, made);
+    out = made;
+  }
+  return out;
+}
+
+function play(buffer: AudioBuffer, bus: GainNode, gain = 1): AudioBufferSourceNode {
   const src = ctx!.createBufferSource();
   src.buffer = buffer;
-  src.playbackRate.value = rate;
   const g = ctx!.createGain();
   g.gain.value = gain;
   src.connect(g);
@@ -103,7 +123,7 @@ function duck(on: boolean): void {
   ambienceBus.gain.setTargetAtTime(level, now, on ? 0.08 : 0.35);
 }
 
-/** Says a line (faster or slower with `rate`); resolves when it is said, or at once when `signal` stops it. */
+/** Says a line (faster or slower with `rate`, its pitch kept); resolves when it is said, or at once when `signal` stops it. */
 export function playLine(buffer: AudioBuffer, signal: AbortSignal, rate = 1): Promise<void> {
   return playTogether([{ buffer, rate }], signal);
 }
@@ -119,7 +139,8 @@ export function playTogether(lines: { buffer: AudioBuffer; rate?: number }[], si
     void ctx.resume().catch(() => undefined);
     duck(true);
     const gain = 1 / Math.sqrt(lines.length);
-    const sources = lines.map((l) => play(l.buffer, voiceBus, gain, l.rate ?? 1));
+    const buffers = lines.map((l) => atTempo(l.buffer, l.rate ?? 1));
+    const sources = buffers.map((b) => play(b, voiceBus, gain));
     let left = sources.length;
     let done = false;
     const finish = () => {
@@ -142,7 +163,7 @@ export function playTogether(lines: { buffer: AudioBuffer; rate?: number }[], si
     };
     for (const src of sources) src.addEventListener('ended', () => --left === 0 && finish());
     // In case "ended" never comes (context suspended by the system).
-    const longest = Math.max(...lines.map((l) => l.buffer.duration / (l.rate ?? 1)));
+    const longest = Math.max(...buffers.map((b) => b.duration));
     const timer = setTimeout(finish, longest * 1000 + 1500);
     signal.addEventListener('abort', stop, { once: true });
   });

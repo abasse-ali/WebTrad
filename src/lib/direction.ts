@@ -111,13 +111,13 @@ const PROMPT = (vision: boolean, read: boolean) => `You are the director of an a
 }, and the lines to be spoken (already translated). For each numbered text, say who says it and how it is said; then list what is heard.
 - "speaker": the character's name when the story gives it, else a short description of how they look that you would give again on every page ("masked man", "pink-haired nurse"). Reuse the labels of the list of characters for the same people. "narrator" for narration boxes, "sign" for written text in the scenery.
 ${vision ? `${VOICE_RULES}\n` : ''}${SAME_AS_RULE}
-- "kind":"dialogue", "thought" (inner voice, thought bubbles), "narration" or "sign".
+- "kind":"dialogue", "thought" (inner voice, thought bubbles), "narration", "sign", or "sfx" for a sound effect lettered on the artwork (PAN, BZZZ, GRRR, WHOOSH): it is not said aloud, give its sound in "sounds" instead.
 - "gender": "male", "female" or "unknown". "age": "child", "teen", "young adult", "adult" or "old".
 - "voice": for a character not in the list, a short English description of the voice an anime dub would give them (age, timbre, personality: "young man, calm, deep voice, slightly arrogant"); else "".
 - "tags": how the line is acted, 0 to 3 of: ${TAGS.map((t) => `[${t}]`).join(' ')}. Read the faces and the situation: a calm line gets none.
 - "sounds": the sounds of the actions ${vision ? 'drawn' : 'happening'} on the page (hits, steps, doors, phones, explosions…), at most ${MAX_SOUNDS}, never for speech itself; "before": the number of the text the sound comes just before (0: after the last text). Only ids of this list: ${Object.keys(SOUNDS).join(', ')}.
 ${read ? `${FIX_RULE}\n` : ''}- "ambience": the background of the scene, one id of this list, or "none" when it is silent or unclear: ${Object.keys(AMBIENCES).join(', ')}.
-Answer with JSON only: {"ambience":"...","lines":[{"id":1,"speaker":"...","together":[],"same_as":"","kind":"dialogue|thought|narration|sign","gender":"male|female|unknown","age":"...","voice":"...","tags":"[...]"${read ? ',"fix":""' : ''}}],"sounds":[{"before":1,"sound":"..."}]}`;
+Answer with JSON only: {"ambience":"...","lines":[{"id":1,"speaker":"...","together":[],"same_as":"","kind":"dialogue|thought|narration|sign|sfx","gender":"male|female|unknown","age":"...","voice":"...","tags":"[...]"${read ? ',"fix":""' : ''}}],"sounds":[{"before":1,"sound":"..."}]}`;
 
 function textsFor(items: Bubble[]): string {
   return items
@@ -271,12 +271,25 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
     const chorus = who.speaker ? chorusOf({ speaker, together: f.together }) : b.chorus;
     // A text read from the image, its reading mistakes corrected (said as written).
     const fix = b.asDrawn && !b.edited && typeof f.fix === 'string' ? fixedText(b.translation, f.fix) : undefined;
+    // A sound effect read from the artwork: heard (its sound), not read out.
+    const sfx = b.asDrawn && !b.edited && typeof f.kind === 'string' && /^(sfx|sound)/i.test(f.kind.trim());
     const out: Bubble = { ...b, speaker, gender: who.gender ?? b.gender, kind: who.kind ?? b.kind ?? 'dialogue' };
     if (chorus) out.chorus = chorus;
     else delete out.chorus;
     if (fix) out.translation = fix;
+    if (sfx) out.hidden = true;
     return out;
   });
+  // A sound coming before a sound effect that is not read out comes before the next line said.
+  const silent = new Set(bubbles.filter((b) => b.hidden).map((b) => b.id));
+  if (silent.size > 0) {
+    const order = items.map((b) => b.id);
+    direction.sounds = direction.sounds.map((cue) => {
+      if (!silent.has(cue.before)) return cue;
+      const next = order.slice(order.indexOf(cue.before) + 1).find((id) => !silent.has(id)) ?? '';
+      return { ...cue, before: next };
+    });
+  }
   await patchPage(page.id, { bubbles, direction });
   rememberSpeakers(chapter.title, bubbles.filter((b) => found.has(b.id)));
   // A character named at last: the description they had before points at the name (one voice).
@@ -298,6 +311,7 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
   const fixed = bubbles.filter((b, i) => b.translation !== fresh.bubbles[i].translation).length;
   logInfo('voix', `Mise en scène de la page ${page.index + 1}`, {
     ...(fixed > 0 ? { corrigés: fixed } : {}),
+    ...(silent.size > 0 ? { onomatopées: silent.size } : {}),
     sons: direction.sounds.map((s) => s.sound).join(', ') || 'aucun',
     ambiance: direction.ambience ?? '—',
     tons: Object.values(direction.lines).filter((l) => l.tags).length,

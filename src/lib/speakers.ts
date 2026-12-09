@@ -188,7 +188,7 @@ export function linesBefore(prev: Page | undefined, layout?: Chapter['layout']):
 
 async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | undefined, around: Around): Promise<Page> {
   const todo = unknown(page);
-  const found = new Map<string, Pick<Bubble, 'speaker' | 'gender' | 'kind' | 'chorus'> & { sameAs?: string }>();
+  const found = new Map<string, Pick<Bubble, 'speaker' | 'gender' | 'kind' | 'chorus'> & { sameAs?: string; sfx?: boolean }>();
   const before = linesBefore(around.prev, chapter.layout);
   for (const strip of await numberedStrips(page, todo, around)) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -208,7 +208,10 @@ async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | 
     const f = found.get(b.id);
     if (!f) return b;
     // "dialogue" marks a bubble as asked even when the AI could not tell.
-    return { ...b, speaker: f.speaker ?? b.speaker, gender: f.gender ?? b.gender, kind: f.kind ?? 'dialogue', chorus: f.chorus ?? b.chorus };
+    const out: Bubble = { ...b, speaker: f.speaker ?? b.speaker, gender: f.gender ?? b.gender, kind: f.kind ?? 'dialogue', chorus: f.chorus ?? b.chorus };
+    // A sound effect read from the artwork: not read out.
+    if (f.sfx && b.asDrawn && !b.edited) out.hidden = true;
+    return out;
   });
   await patchPage(page.id, { bubbles });
   rememberSpeakers(chapter.title, bubbles.filter((b) => found.has(b.id)));
