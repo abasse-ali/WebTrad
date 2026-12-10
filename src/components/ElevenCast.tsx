@@ -161,7 +161,7 @@ type Tab = 'mine' | 'library' | 'design';
 
 const AGES: Record<string, string> = { child: 'young', teen: 'young', 'young adult': 'young', adult: 'middle_aged', old: 'old' };
 
-function VoicePicker({
+export function VoicePicker({
   chapter,
   member,
   credits,

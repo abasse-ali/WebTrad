@@ -13,6 +13,7 @@ import { logInfo, logWarn } from './log';
 import { visionEnabled } from './pipeline';
 import { getSettings } from './settings';
 import { AMBIENCES, FIGHT, SOUNDS, ambienceId, soundId } from './sfx';
+import { voiceReference } from './sheets';
 import { linesBefore, numberedStrips, readable } from './speakers';
 import { SAME_AS_RULE, VOICE_RULES, chat, chorusOf, parseJsonAnswer, speakerOf } from './translate/llm';
 import type { Around, Bubble, Chapter, Page, PageDirection, SoundCue } from './types';
@@ -133,8 +134,10 @@ function textsFor(items: Bubble[]): string {
 
 async function ask(chapter: Chapter, items: Bubble[], image: string | undefined, signal?: AbortSignal, before?: string): Promise<Answer> {
   const characters = charactersFor(chapter.title);
+  const reference = voiceReference(chapter.title);
   const text =
     (characters ? `Characters so far (reuse these labels):\n${characters}\n\n` : '') +
+    (reference ? `Voices: as the characters sound in ${reference}. In "voice", describe the voice that adaptation gives them.\n\n` : '') +
     (before ? `Lines just before (who said them):\n${before}\n\n` : '') +
     `Texts:\n${textsFor(items)}`;
   const answer = await chat(

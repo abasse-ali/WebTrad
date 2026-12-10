@@ -10,6 +10,7 @@
  * points at the name, and both are said with one voice.
  */
 import { seriesOf } from './series';
+import { SHEETS_V, seriesSheets, sheetOf } from './sheets';
 import type { Bubble } from './types';
 
 const KEY = 'webtrad.cast.v1';
@@ -41,6 +42,10 @@ export interface CastMember {
   via?: 'eleven' | 'magpie' | 'device';
   /** The same character as the one of this key (named later): said with their voice. */
   sameAs?: string;
+  /** With the three sources: the reader chose the source and the voice (kept when voices are given again). */
+  picked?: boolean;
+  /** Version of the voice sheets looked up for the character (sheets.ts). */
+  sheet?: number;
 }
 
 type Store = Record<string, Record<string, CastMember>>;
@@ -69,7 +74,38 @@ function load(): Store {
   } catch {
     /* given again next time */
   }
+  // The characters of a series with voice sheets: given theirs.
+  let changed = false;
+  for (const [series, cast] of Object.entries(store)) {
+    if (seriesSheets(series).length === 0) continue;
+    for (const m of Object.values(cast)) changed = applySheet(series, m) || changed;
+  }
+  if (changed) save(store);
   return store;
+}
+
+/**
+ * A character with a voice sheet (sheets.ts) is given its gender, age and
+ * voice, over what the AI guessed; the voices given to them automatically
+ * before are given again, to fit. The ones the reader chose stay. Whether
+ * the character changed.
+ */
+function applySheet(series: string, m: CastMember): boolean {
+  if (m.sameAs || (m.sheet ?? 0) >= SHEETS_V) return false;
+  m.sheet = SHEETS_V;
+  const s = sheetOf(series, m.label);
+  if (!s) return true;
+  m.gender = s.gender;
+  m.age = s.age;
+  m.voiceDesc = s.voice;
+  if (!m.picked) {
+    delete m.via;
+    delete m.voice;
+    delete m.pitch;
+  }
+  if (!m.eleven?.chosen) delete m.eleven;
+  if (!m.magpie?.chosen) delete m.magpie;
+  return true;
 }
 
 function save(store: Store): void {
@@ -154,6 +190,7 @@ export function rememberSpeakers(title: string, bubbles: Bubble[]): void {
     const m = (cast[key] ??= { label: s.label, seen: 0 });
     m.seen++;
     if (!m.gender && s.gender) m.gender = s.gender;
+    applySheet(seriesKeyOf(title), m);
   }
   save(store);
 }
@@ -173,6 +210,7 @@ export function sameCharacter(title: string, older: string, name: string): void 
   if (!a || !b || a === b || a === NARRATOR || b === NARRATOR) return;
   const old = cast[a];
   const now = cast[b] ?? { label: name, seen: 0 };
+  applySheet(seriesKeyOf(title), now);
   // The source of the voice (engine "mix") goes with the voice it gave.
   const via = now.via ? {} : old.via ? { via: old.via, magpie: old.magpie, voice: old.voice, pitch: old.pitch } : {};
   cast[b] = {
@@ -224,6 +262,8 @@ export function updateMember(title: string, key: string, patch: Partial<CastMemb
   const cast = (store[seriesKeyOf(title)] ??= {});
   const k = resolve(cast, key);
   const m = cast[k] ?? { label, seen: 0 };
+  // A new character: their sheet first, so that what is given now stays.
+  applySheet(seriesKeyOf(title), m);
   cast[k] = { ...m, ...patch };
   save(store);
 }
@@ -234,10 +274,12 @@ export function resetVoices(title: string): void {
   const cast = store[seriesKeyOf(title)];
   if (!cast) return;
   for (const m of Object.values(cast)) {
-    delete m.voice;
-    delete m.pitch;
-    delete m.via;
-    // ElevenLabs voices chosen by the reader are kept; the automatic ones are given again.
+    // The voices chosen by the reader are kept; the automatic ones are given again.
+    if (!m.picked) {
+      delete m.voice;
+      delete m.pitch;
+      delete m.via;
+    }
     if (!m.eleven?.chosen) delete m.eleven;
     if (!m.magpie?.chosen) delete m.magpie;
   }
