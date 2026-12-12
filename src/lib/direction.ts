@@ -204,6 +204,16 @@ export function readAnswer(
   return { lines, sounds, ambience: Array.isArray(answer) ? undefined : ambienceId(answer.ambience) };
 }
 
+/**
+ * A text the AI may call a sound effect and leave unsaid: a noise is a word
+ * or two ("SSK SSK", "WAAAH"); a sentence or a skill's name ("<VAGUE> !!!")
+ * is said whatever the AI answered.
+ */
+export function noiseLike(text: string): boolean {
+  if (/[<>‹›〈〉⟨⟩《》【】]/.test(text)) return false;
+  return (text.match(/\p{L}+/gu) ?? []).length <= 2;
+}
+
 /** Letters and digits of a text, without case or accents: what two readings of it are compared on. */
 function bare(text: string): string {
   return text
@@ -318,7 +328,7 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
     // A text read from the image, its reading mistakes corrected (said as written).
     const fix = b.asDrawn && !b.edited && typeof f.fix === 'string' ? fixedText(b.translation, f.fix) : undefined;
     // A sound effect read from the artwork: heard (its sound), not read out.
-    const sfx = b.asDrawn && !b.edited && typeof f.kind === 'string' && /^(sfx|sound)/i.test(f.kind.trim());
+    const sfx = b.asDrawn && !b.edited && typeof f.kind === 'string' && /^(sfx|sound)/i.test(f.kind.trim()) && noiseLike(b.translation);
     const out: Bubble = { ...b, speaker, gender: who.gender ?? b.gender, kind: who.kind ?? b.kind ?? 'dialogue' };
     if (chorus) out.chorus = chorus;
     else delete out.chorus;

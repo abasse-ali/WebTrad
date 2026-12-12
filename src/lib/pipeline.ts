@@ -2282,8 +2282,11 @@ export async function textLanguage(chapter: Chapter, pages: Page[], signal?: Abo
  * pages are read again. 2: each image with the end of the one above and the
  * start of the one below, so that a bubble the site cut between two images
  * is said whole (it was said in two halves, the reading stopping between).
+ * 3: lines with a full stop before "ME", "TO"… were taken for a site's
+ * address and left out, so were short bubbles under the site's address and
+ * words shouted alone ("NON !") outside a bubble found.
  */
-export const TEXT_V = 2;
+export const TEXT_V = 3;
 
 /** A page of a chapter read as it is whose texts were not read yet (or read the older way). */
 export function needsText(page: Page, chapter: Chapter): boolean {
@@ -2344,7 +2347,8 @@ export function spokenFrom(found: DetectedText[], lang: string): Bubble[] {
   const texts = found.flatMap((d) => {
     if (!/[\p{L}\p{N}]/u.test(d.text)) return [];
     // A sound effect drawn on the artwork (PAN, GRRRR): heard, not read out.
-    if (!d.area && isDrawnEffect(d.text)) return [];
+    // A word only shouted ("NON !") is said: its bubble's outline may not have been found.
+    if (!d.area && isDrawnEffect(d.text, false)) return [];
     // The site's address lettered over a bubble: the bubble is still said.
     const text = withoutWatermark(d.text);
     return text ? [{ ...d, text }] : [];

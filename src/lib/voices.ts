@@ -5,6 +5,7 @@
  * character is kept in the series' cast (cast.ts).
  */
 import { NARRATOR, castOf, roleOf, updateMember } from './cast';
+import { withoutSites } from './text';
 import type { Bubble } from './types';
 
 export type Gender = 'male' | 'female';
@@ -167,8 +168,7 @@ export function prosody(text: string, kind: Bubble['kind'], pick: Pick): Pick {
  * a tilde, a site's address lettered over the bubble.
  */
 export function spokenText(text: string): string {
-  let t = text
-    .replace(/\b[\p{L}\d-]{2,}\s?\.\s?(com|net|org|io|co|me|to|xyz|club|site|info|fun|cc|tv|gg|fr)\b\/?/giu, ' ')
+  let t = withoutSites(text)
     .replace(/[*~]/g, '')
     .replace(/[«»“”"<>‹›〈〉⟨⟩《》【】]/g, ' ')
     .replace(/\s+/g, ' ')
