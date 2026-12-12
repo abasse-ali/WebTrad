@@ -22,8 +22,14 @@ import type { Around, Bubble, Chapter, Page, PageDirection, SoundCue } from './t
  * Raised when the direction asked changes: pages are directed again.
  * 2: the tails found on the image are drawn as arrows for the AI, and the
  * texts read from the image are corrected.
+ * 3: a page the AI could not direct was kept as directed, its lines said
+ * by no one and its reading mistakes left: every page is directed again.
  */
-export const DIRECTION_V = 2;
+export const DIRECTION_V = 3;
+
+/** Times a page the AI could not direct (or not wholly) is asked again, and the wait between. */
+const RETRIES = 3;
+const RETRY_MS = 20_000;
 
 /** At most this many sounds for one image (a page is not a sound collage). */
 const MAX_SOUNDS = 4;
@@ -61,8 +67,24 @@ export function tagsFromText(text: string, kind?: Bubble['kind']): string | unde
   return tags.length > 0 ? tags.slice(0, 2).map((x) => `[${x}]`).join(' ') : undefined;
 }
 
-export function needsDirection(page: Page): boolean {
-  return page.status === 'done' && (!page.direction || page.direction.v < DIRECTION_V);
+export function needsDirection(page: Page, now = Date.now()): boolean {
+  if (page.status !== 'done') return false;
+  const d = page.direction;
+  if (!d || d.v < DIRECTION_V) return true;
+  // The AI could not answer for every text: asked again a little later, a few times.
+  return Boolean(d.missed && d.missed.tries < RETRIES && now - d.missed.at >= RETRY_MS);
+}
+
+/** An AI request, made once more after a moment when it fails (a rate limit waits in request()). */
+async function twice<T>(job: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  try {
+    return await job();
+  } catch (err) {
+    if ((err as Error).name === 'AbortError') throw err;
+    await new Promise((r) => setTimeout(r, 1500));
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    return job();
+  }
 }
 
 /** An AI is set (key and address): it can direct with the texts. */
@@ -157,18 +179,20 @@ async function ask(chapter: Chapter, items: Bubble[], image: string | undefined,
 
 /** Reads one answer into the direction (texts numbered from 1 in `items`). */
 export function readAnswer(
-  answer: Answer,
+  answer: Answer | unknown[],
   items: Bubble[],
   nextFirst: string,
 ): { lines: Map<string, LineAnswer & { tags?: string }>; sounds: SoundCue[]; ambience?: string } {
   const lines = new Map<string, LineAnswer & { tags?: string }>();
-  for (const raw of answer.lines ?? answer.items ?? []) {
+  // The lines as asked, or a bare list of them; numbers written "#3" or "3." too.
+  const list = Array.isArray(answer) ? (answer as unknown[]) : (answer.lines ?? answer.items ?? []);
+  for (const raw of list) {
     const item = raw as LineAnswer;
-    const b = items[Number(item.id) - 1];
+    const b = items[Number(String(item.id ?? '').match(/\d+/)?.[0] ?? NaN) - 1];
     if (b) lines.set(b.id, { ...item, tags: cleanTags(item.tags) });
   }
   const sounds: SoundCue[] = [];
-  for (const raw of answer.sounds ?? []) {
+  for (const raw of (Array.isArray(answer) ? [] : answer.sounds) ?? []) {
     const s = raw as { before?: unknown; sound?: unknown };
     const sound = soundId(s.sound);
     if (!sound) continue;
@@ -177,7 +201,7 @@ export function readAnswer(
     if (!sounds.some((x) => x.before === before && x.sound === sound)) sounds.push({ before, sound });
     if (sounds.length >= MAX_SOUNDS) break;
   }
-  return { lines, sounds, ambience: ambienceId(answer.ambience) };
+  return { lines, sounds, ambience: Array.isArray(answer) ? undefined : ambienceId(answer.ambience) };
 }
 
 /** Letters and digits of a text, without case or accents: what two readings of it are compared on. */
@@ -227,7 +251,23 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
   const before = linesBefore(around.prev, chapter.layout);
   const direction: PageDirection = { v: DIRECTION_V, lines: {}, sounds: [] };
   const found = new Map<string, LineAnswer & { tags?: string }>();
+  // What went wrong when the AI did not answer for every text (the page is asked again later).
+  let missed: string | undefined;
   if (items.length > 0 && aiConfigured()) {
+    /** One request: its answer read, or what went wrong kept (the other parts are still asked). */
+    const part = async (texts: Bubble[], image: string | undefined, last: string | undefined, nextFirst: string) => {
+      try {
+        const got = readAnswer(await twice(() => ask(chapter, texts, image, signal, last), signal), texts, nextFirst);
+        if (got.lines.size === 0) throw new Error('réponse sans aucune réplique');
+        got.lines.forEach((v, k) => found.set(k, v));
+        direction.sounds.push(...got.sounds);
+        // A fight anywhere on the page: combat music for the page.
+        direction.ambience = got.ambience === FIGHT ? FIGHT : (direction.ambience ?? got.ambience);
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') throw err;
+        missed ??= (err as Error).message.slice(0, 160);
+      }
+    };
     try {
       if (visionEnabled()) {
         const strips = await numberedStrips(page, items, around);
@@ -240,21 +280,23 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
             return { ...b, speaker: who.speaker ?? b.speaker, kind: who.kind ?? b.kind };
           };
           const last = i === 0 ? before : linesBefore({ ...page, bubbles: strips[i - 1].items.map(said) }, chapter.layout);
-          const got = readAnswer(await ask(chapter, strip.items, strip.image, signal, last), strip.items, nextFirst);
-          got.lines.forEach((v, k) => found.set(k, v));
-          direction.sounds.push(...got.sounds);
-          // A fight anywhere on the page: combat music for the page.
-          direction.ambience = got.ambience === FIGHT ? FIGHT : (direction.ambience ?? got.ambience);
+          await part(strip.items, strip.image, last, nextFirst);
         }
       } else {
-        const got = readAnswer(await ask(chapter, items, undefined, signal, before), items, '');
-        got.lines.forEach((v, k) => found.set(k, v));
-        direction.sounds.push(...got.sounds);
-        direction.ambience = got.ambience;
+        await part(items, undefined, before, '');
       }
     } catch (err) {
       if ((err as Error).name === 'AbortError') throw err;
-      logWarn('voix', `Mise en scène de la page ${page.index + 1} impossible, ton deviné : ${(err as Error).message.slice(0, 120)}`);
+      // The page's image could not be made.
+      missed ??= (err as Error).message.slice(0, 160);
+    }
+    if (missed) {
+      const tries = (page.direction?.v === DIRECTION_V ? (page.direction.missed?.tries ?? 0) : 0) + 1;
+      direction.missed = { at: Date.now(), tries, error: missed };
+      logWarn(
+        'voix',
+        `Mise en scène de la page ${page.index + 1} ${found.size === 0 ? 'impossible' : 'incomplète'} (essai ${tries}/${RETRIES}${tries < RETRIES ? ', redemandée plus tard' : ''}) : ${missed}`,
+      );
     }
   }
   for (const b of items) {
@@ -313,7 +355,12 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
     updateMember(chapter.title, key, { ...(voice && !member?.voiceDesc ? { voiceDesc: voice } : {}), ...(age && !member?.age ? { age } : {}) }, label);
   }
   const fixed = bubbles.filter((b, i) => b.translation !== fresh.bubbles[i].translation).length;
+  // Lines of characters, and those whose speaker is known.
+  const ids = new Set(items.map((b) => b.id));
+  const spoken = bubbles.filter((b) => ids.has(b.id) && !b.hidden && b.kind !== 'narration' && b.kind !== 'sign');
+  const known = spoken.filter((b) => !isNarrator(b.speaker)).length;
   logInfo('voix', `Mise en scène de la page ${page.index + 1}`, {
+    personnages: `${known}/${spoken.length} répliques attribuées`,
     ...(fixed > 0 ? { corrigés: fixed } : {}),
     ...(silent.size > 0 ? { onomatopées: silent.size } : {}),
     sons: direction.sounds.map((s) => s.sound).join(', ') || 'aucun',

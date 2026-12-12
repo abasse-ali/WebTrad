@@ -149,6 +149,8 @@ export interface PageDirection {
   sounds: SoundCue[];
   /** Background ambience id (sfx.ts), "none" for silence, undefined to keep the previous one. */
   ambience?: string;
+  /** The AI could not answer for every text: when, how many times, why (the page is asked again). */
+  missed?: { at: number; tries: number; error: string };
 }
 
 export interface Page {
