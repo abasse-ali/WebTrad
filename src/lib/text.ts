@@ -517,9 +517,11 @@ const CRY_WORDS = new Set(
 /**
  * Lettering drawn outside the bubbles that is a sound effect, not a sign:
  * a known effect or cry ("HUFF", "HAAA!", "HNNG"), or one shouted word
- * with stretched letters or an exclamation ("SHLIIICK!").
+ * with stretched letters or an exclamation ("SHLIIICK!"). Without
+ * `shouted`, a word only shouted is not one: "NON !" in a bubble whose
+ * outline was not found is still said.
  */
-export function isDrawnEffect(text: string): boolean {
+export function isDrawnEffect(text: string, shouted = true): boolean {
   if (isSoundEffect(text)) return true;
   const clean = text.replace(/[!?.…~♥♡*\-]+/g, ' ').trim();
   const words = clean.toLowerCase().split(/\s+/).filter(Boolean);
@@ -529,7 +531,7 @@ export function isDrawnEffect(text: string): boolean {
   if (words.every((w) => /^\p{L}+$/u.test(w) && (CRY_WORDS.has(w) || cries.has(squeeze(w))))) return true;
   // One word in capitals, letters stretched (three alike) or shouted.
   if (words.length === 1 && clean === clean.toLocaleUpperCase() && /^\p{L}{2,12}$/u.test(clean)) {
-    if (/(\p{L})\1\1/iu.test(clean) || /!\s*$/.test(text)) return true;
+    if (/(\p{L})\1\1/iu.test(clean) || (shouted && /!\s*$/.test(text))) return true;
   }
   return false;
 }
@@ -557,6 +559,24 @@ export function isSeriesTitle(text: string, series: string): boolean {
 
 /** The address of a site lettered over the pages, in small letters ("blossom-scans.com"). */
 const SITE = /(?:https?:\/\/)?(?:www\.)?[a-z\d-]{2,}(?:\.[a-z\d-]+)*\s?\.\s?(?:com|net|org|io|co|me|to|xyz|club|site|info|fun|cc|tv|gg|fr)\b\/?/;
+/**
+ * A site's address in capitals ("TOOMICS.COM"): in one piece, with an ending
+ * that is no word. Two words around a full stop are a sentence ending and
+ * the next one starting ("LAISSE-MOI. ME TUER ?"), never an address.
+ */
+const SITE_CAPS = /(?:https?:\/\/)?(?:www\.)?\b[\p{L}\d-]{2,}\.(?:com|net|org|io|xyz|club|site|info|tv|gg|fr)\b\/?/iu;
+
+/** Words of a line of the site around its address ("Lisez sur", "Read at"): not story text. */
+const PROMO = /^(?:(?:lisez|lire|lis|lecture|read|reading|visit|visitez|rejoignez|join|sur|on|at|chez|par|by|the|le|la|les|notre|our|site|discord|team|équipe|scans?|traduit|traduction|translated|translation|disponible|available|exclusivement|exclusively|only|uniquement|gratuitement|free|en|et|and|www|https?)\b|[\s:/|·•,.!-])+$/iu;
+
+/** A text without the addresses of sites lettered in it (whatever is left of it). */
+export function withoutSites(text: string): string {
+  return text
+    .replace(new RegExp(SITE.source, 'g'), ' ')
+    .replace(new RegExp(SITE_CAPS.source, 'giu'), ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 /**
  * A text with the address of the site lettered over it taken out ("TOUT CE
@@ -566,18 +586,21 @@ const SITE = /(?:https?:\/\/)?(?:www\.)?[a-z\d-]{2,}(?:\.[a-z\d-]+)*\s?\.\s?(?:c
  * is kept.
  */
 export function withoutWatermark(text: string): string | null {
-  if (!SITE.test(text)) return isWatermark(text) ? null : text;
-  const rest = text.replace(new RegExp(SITE.source, 'g'), ' ').replace(/\s+/g, ' ').trim();
+  if (!SITE.test(text) && !SITE_CAPS.test(text)) return isWatermark(text) ? null : text;
+  const rest = withoutSites(text);
+  if (!/\p{L}/u.test(rest) || PROMO.test(rest)) return null;
+  // Lettering is in capitals: even one word under the address is said ("QUOI ?!").
   const words = rest.split(' ').filter((w) => /\p{L}{2,}/u.test(w));
   const letters = rest.replace(/[^\p{L}]/gu, '');
-  return words.length >= 3 && letters === letters.toLocaleUpperCase() ? rest : null;
+  return words.length >= 3 || letters === letters.toLocaleUpperCase() ? rest : null;
 }
 
 /** Text that is a website's watermark ("TOOMICS.com", "manhwa18.net"), never story text. */
 export function isWatermark(text: string): boolean {
   const t = text.trim();
   return (
-    /\b[\p{L}\d-]{2,}\s?\.\s?(com|net|org|io|co|me|to|xyz|club|site|info|fun|cc|tv|gg)\b/iu.test(t) ||
+    SITE.test(t) ||
+    SITE_CAPS.test(t) ||
     /\b(toomics|toongod|webtoons?|manhwa\s?\d*|scan(s|lation)?|mangadex|lezhin|tappytoon)\b/i.test(t) && t.split(/\s+/).length <= 3
   );
 }
