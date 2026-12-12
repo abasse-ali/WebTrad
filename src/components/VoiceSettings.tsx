@@ -75,6 +75,18 @@ export function VoiceSettings() {
             />
           </label>
           <p className="muted small">{t(nvidiaKey() ? 'settings.nvidia.hint' : 'settings.nvidia.noKey')}</p>
+          <label className="field">
+            <span>{t('settings.google.key')}</span>
+            <input
+              type="password"
+              value={s.google?.apiKey ?? ''}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="AIza…"
+              onChange={(ev) => updateSettings({ google: { ...(s.google ?? {}), apiKey: ev.target.value } })}
+            />
+          </label>
+          <p className="muted small">{t('settings.google.hint')}</p>
           {s.voiceEngine === 'eleven' && (
             <label className="check">
               <input type="checkbox" checked={e.mixNvidia} onChange={(ev) => setEleven({ mixNvidia: ev.target.checked })} />

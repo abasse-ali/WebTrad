@@ -13,7 +13,7 @@ import { logInfo, logWarn } from './log';
 import { visionEnabled } from './pipeline';
 import { getSettings } from './settings';
 import { AMBIENCES, FIGHT, SOUNDS, ambienceId, soundId } from './sfx';
-import { voiceReference } from './sheets';
+import { knownCharacters, voiceReference } from './sheets';
 import { linesBefore, numberedStrips, readable } from './speakers';
 import { SAME_AS_RULE, VOICE_RULES, chat, chorusOf, parseJsonAnswer, speakerOf } from './translate/llm';
 import type { Around, Bubble, Chapter, Page, PageDirection, SoundCue } from './types';
@@ -24,8 +24,10 @@ import type { Around, Bubble, Chapter, Page, PageDirection, SoundCue } from './t
  * texts read from the image are corrected.
  * 3: a page the AI could not direct was kept as directed, its lines said
  * by no one and its reading mistakes left: every page is directed again.
+ * 4: the AI is told the known characters of the series and its hero, and
+ * that a box in the first person is a character's thought.
  */
-export const DIRECTION_V = 3;
+export const DIRECTION_V = 4;
 
 /** Times a page the AI could not direct (or not wholly) is asked again, and the wait between. */
 const RETRIES = 3;
@@ -157,7 +159,9 @@ function textsFor(items: Bubble[]): string {
 async function ask(chapter: Chapter, items: Bubble[], image: string | undefined, signal?: AbortSignal, before?: string): Promise<Answer> {
   const characters = charactersFor(chapter.title);
   const reference = voiceReference(chapter.title);
+  const known = knownCharacters(chapter.title);
   const text =
+    (known ? `Main characters of this series (call them by these names when the page shows or names them; anyone else gets a description): ${known}\n\n` : '') +
     (characters ? `Characters so far (reuse these labels):\n${characters}\n\n` : '') +
     (reference ? `Voices: as the characters sound in ${reference}. In "voice", describe the voice that adaptation gives them.\n\n` : '') +
     (before ? `Lines just before (who said them):\n${before}\n\n` : '') +

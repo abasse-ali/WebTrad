@@ -13,7 +13,8 @@ import { getClip, hashKey, putClip, type ClipKind } from './clips';
 import { bestModel, credits, listTtsModels, myVoices, soundEffect, speech, takesTags, type Credits, type ElevenVoice } from './eleven';
 import { logInfo, logWarn } from './log';
 import { SPEAKER_GENDER, magpieLocale, nvidiaKey, speakersFor, synthesize, voiceName } from './magpie';
-import { mixChoice } from './mix';
+import { googleKey, googleSpeech, paceOf } from './google';
+import { googleVoiceOf, mixChoice } from './mix';
 import { getSettings } from './settings';
 import { AMBIENCES, SOUNDS, clipKey } from './sfx';
 import type { Bubble, Chapter, Page } from './types';
@@ -355,6 +356,26 @@ export async function magpieLine(chapter: Chapter, page: Page, b: Bubble, signal
   const key = `line:${hashKey(`magpie|${voice}|${text}`)}`;
   const bytes = await kept(key, 'line', () => synthesize(text, locale, voice, nvidiaKey(), signal), 0);
   return { key, bytes };
+}
+
+/** Google's voices can be used (a key; not with the device's voices alone). */
+export function googleReady(): boolean {
+  return getSettings().voiceEngine !== 'device' && googleKey() !== '';
+}
+
+/** A line said by Google's voice of its speaker (the hero's, the women's, the men's), at the pace of its tone (made once, then kept). */
+export async function googleLine(chapter: Chapter, page: Page, b: Bubble, signal?: AbortSignal): Promise<LineAudio> {
+  const voice = googleVoiceOf(chapter.title, b);
+  const text = spokenText(b.translation);
+  const pace = paceOf(page.direction?.lines[b.id]?.tags, Math.min(1.25, Math.max(0.85, getSettings().voiceRate)));
+  const key = `line:${hashKey(`google|${voice}|${chapter.targetLang}|${pace}|${text}`)}`;
+  const bytes = await kept(key, 'line', () => googleSpeech(text, voice, chapter.targetLang, pace, googleKey(), signal), 0);
+  return { key, bytes };
+}
+
+/** A sample said by one of Google's voices. */
+export async function googleSample(voice: string, text: string, lang: string): Promise<ArrayBuffer> {
+  return kept(`sample:${hashKey(`google|${voice}|${lang}|${text}`)}`, 'sample', () => googleSpeech(text, voice, lang), 0);
 }
 
 /** A sample said by a Magpie speaker. */

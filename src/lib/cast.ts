@@ -39,13 +39,17 @@ export interface CastMember {
   /** NVIDIA Magpie speaker given to the character ("Louise", "Pascal"…). */
   magpie?: { speaker: string; chosen?: boolean };
   /** With the three sources (engine "mix"): the one the character's voice comes from (mix.ts). */
-  via?: 'eleven' | 'magpie' | 'device';
+  via?: 'eleven' | 'magpie' | 'device' | 'google';
   /** The same character as the one of this key (named later): said with their voice. */
   sameAs?: string;
   /** With the three sources: the reader chose the source and the voice (kept when voices are given again). */
   picked?: boolean;
   /** Version of the voice sheets looked up for the character (sheets.ts). */
   sheet?: number;
+  /** The reader made them the hero of the series (their voice: the hero's). */
+  hero?: boolean;
+  /** Google voice chosen by ear for them alone (with `picked`). */
+  google?: string;
 }
 
 type Store = Record<string, Record<string, CastMember>>;
@@ -170,7 +174,30 @@ export function roleOf(title: string | undefined, b: Pick<Bubble, 'speaker' | 'g
   if (!own) return { key: `?${b.gender ?? ''}`, narrator: false, unknown: true, gender: b.gender };
   const cast = title ? (load()[seriesKeyOf(title)] ?? {}) : {};
   const key = resolve(cast, own);
-  return { key, narrator: false, unknown: false, gender: cast[key]?.gender ?? b.gender };
+  return { key, narrator: false, unknown: false, gender: cast[key]?.gender ?? b.gender ?? genderOfLabel(b.speaker!) };
+}
+
+/** The gender a description tells ("masked man", "jeune femme"), for a speaker the AI gave none. */
+export function genderOfLabel(label: string): 'male' | 'female' | undefined {
+  const l = label.toLowerCase();
+  const has = (words: string) => new RegExp(`(?<!\\p{L})(?:${words})(?!\\p{L})`, 'u').test(l);
+  if (has('woman|women|girl|lady|female|mother|mom|queen|princess|nun|priestess|witch|wife|sister|daughter|grandma|femme|fille|dame|mère|reine|princesse|madame|demoiselle|sœur|soeur|prêtresse|sorcière|épouse|grand-mère')) return 'female';
+  if (has('man|men|boy|guy|male|father|dad|king|prince|lord|sir|monk|priest|knight|husband|brother|grandpa|homme|garçon|gars|père|roi|seigneur|monsieur|moine|prêtre|chevalier|mari|frère|fils|grand-père')) return 'male';
+  return undefined;
+}
+
+/**
+ * The hero of a series (their voice is the hero's): the one the reader
+ * chose, else the one of its voice sheets, else the character seen most
+ * once they have said a few lines.
+ */
+export function heroKey(title: string): string | undefined {
+  const cast = castOf(title).filter((m) => m.key !== NARRATOR && !isNarrator(m.label));
+  const chosen = cast.find((m) => m.hero);
+  if (chosen) return chosen.key;
+  const sheet = seriesSheets(seriesKeyOf(title)).find((s) => s.hero);
+  if (sheet) return roleOf(title, { speaker: sheet.names[0] }).key;
+  return cast[0] && cast[0].seen >= 5 ? cast[0].key : undefined;
 }
 
 /** Counts the speakers of new bubbles in the series' cast. */
@@ -189,7 +216,7 @@ export function rememberSpeakers(title: string, bubbles: Bubble[]): void {
     const key = resolve(cast, own);
     const m = (cast[key] ??= { label: s.label, seen: 0 });
     m.seen++;
-    if (!m.gender && s.gender) m.gender = s.gender;
+    if (!m.gender) m.gender = s.gender ?? genderOfLabel(s.label);
     applySheet(seriesKeyOf(title), m);
   }
   save(store);

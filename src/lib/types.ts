@@ -273,4 +273,6 @@ export interface Settings {
   eleven: ElevenSettings;
   /** NVIDIA key for the voices; empty: the one of the AI settings. */
   ttsNvidiaKey?: string;
+  /** Google Cloud's voices (google.ts): the key, and the voices of the hero, the women and the men. */
+  google?: { apiKey: string; hero?: string; women?: string; men?: string };
 }
