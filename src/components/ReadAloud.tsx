@@ -214,6 +214,8 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
     };
     /** The ambience asked for last (it may still be being made), and the calm pages since the last fight. */
     let scene: string | null = currentAmbience();
+    /** Pages whose direction failed, already said on screen. */
+    const warned = new Set<string>();
     let calm = 0;
     /** The ambience of the page: kept when the page says nothing of it; the combat music goes on through a pause in a fight. */
     const ambienceOf = (p: Page) => {
@@ -313,6 +315,12 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
           p = await ensureDirection(p, chapter, signal, around);
         } catch {
           if (signal.aborted) return;
+        }
+        // The AI could not say who speaks: said on screen (why is in the log).
+        const missed = p.direction?.missed;
+        if (missed && !warned.has(p.id)) {
+          warned.add(p.id);
+          setNotice(t('reader.voice.direction.missed', { page: p.index + 1, error: missed.error.slice(0, 90) }));
         }
       } else if (!staged && needsSpeakers(p)) {
         setStatus(t('reader.voice.cast'));
