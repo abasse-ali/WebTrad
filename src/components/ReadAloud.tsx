@@ -7,7 +7,8 @@ import { ensureText, isRunning, needsText, textLanguage } from '../lib/pipeline'
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { ensureSpeakers, needsSpeakers, readable } from '../lib/speakers';
 import { ensureDirection, needsDirection } from '../lib/direction';
-import { accountCredits, dubActive, estimateCost, isMainCharacter, lineAudio, magpieLine, magpieReady, soundAudio, soundsActive } from '../lib/dub';
+import { accountCredits, dubActive, estimateCost, googleLine, googleReady, isMainCharacter, lineAudio, magpieLine, magpieReady, soundAudio, soundsActive } from '../lib/dub';
+import { GoogleError } from '../lib/google';
 import { ElevenError } from '../lib/eleven';
 import { MagpieError } from '../lib/magpie';
 import { mixDevicePick, mixProvider, naturalVoices } from '../lib/mix';
@@ -39,6 +40,9 @@ const RATES = [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6];
 const GAP_MS = 280;
 /** How long a page without text stays at the reading place before the next one. */
 const PICTURE_MS = 1500;
+
+/** The voices made on a server. */
+type Server = 'eleven' | 'magpie' | 'google';
 
 type Position = { page: number; item: number };
 
@@ -156,18 +160,20 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
     const engine = getSettings().voiceEngine;
     const dub = dubActive();
     const magpie = magpieReady(chapter.targetLang);
+    const google = googleReady();
     const fx = soundsActive();
-    const staged = engine !== 'device' && (dub || magpie || fx.sfx || fx.ambience);
+    const staged = engine !== 'device' && (dub || magpie || google || fx.sfx || fx.ambience);
     if (staged) applyVolumes();
     // A voice that failed for good (credits spent, key refused) is left for the next one.
     let elevenOff = false;
     let magpieOff = false;
+    let googleOff = false;
     const mix = engine === 'mix';
-    /** Who says a line: ElevenLabs, NVIDIA's voices, or the device's. */
-    const providerFor = (b: Bubble): 'eleven' | 'magpie' | 'device' => {
+    /** Who says a line: ElevenLabs, NVIDIA's voices, Google's, or the device's. */
+    const providerFor = (b: Bubble): Server | 'device' => {
       const nv = magpie && !magpieOff;
-      // The three sources: each character's own (mix.ts).
-      if (mix) return mixProvider(chapter.title, b, { eleven: dub && !elevenOff, magpie: nv, lang: chapter.targetLang, device: voices.current });
+      // The three sources (and Google's four voices): each character's own (mix.ts).
+      if (mix) return mixProvider(chapter.title, b, { eleven: dub && !elevenOff, magpie: nv, google: google && !googleOff, lang: chapter.targetLang, device: voices.current });
       if (engine === 'eleven' && dub && !elevenOff) {
         // Credits saved: ElevenLabs for the main characters, NVIDIA for the others and the narration.
         if (getSettings().eleven.mixNvidia && nv && !isMainCharacter(chapter.title, b)) return 'magpie';
@@ -175,7 +181,8 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
       }
       return engine !== 'device' && nv ? 'magpie' : 'device';
     };
-    const audioFor = (prov: 'eleven' | 'magpie', p: Page, b: Bubble, s?: AbortSignal) => (prov === 'eleven' ? lineAudio(chapter, p, b, s) : magpieLine(chapter, p, b, s));
+    const audioFor = (prov: Server, p: Page, b: Bubble, s?: AbortSignal) =>
+      prov === 'eleven' ? lineAudio(chapter, p, b, s) : prov === 'google' ? googleLine(chapter, p, b, s) : magpieLine(chapter, p, b, s);
     // Started from what is on screen: once the texts of that page are read, from the first one shown.
     let aim = pos.current === null;
     let { page, item } = pos.current ?? fromScreen();
@@ -246,8 +253,8 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
         }
       }
     };
-    /** How fast a line is played: NVIDIA's at the reading speed (ElevenLabs makes it at that speed). */
-    const rateOf = (prov: 'eleven' | 'magpie') => (prov === 'magpie' ? Math.min(1.25, Math.max(0.85, getSettings().voiceRate)) : 1);
+    /** How fast a line is played: NVIDIA's at the reading speed (ElevenLabs and Google make it at that speed). */
+    const rateOf = (prov: Server) => (prov === 'magpie' ? Math.min(1.25, Math.max(0.85, getSettings().voiceRate)) : 1);
     /** The lines of the others saying the bubble with its speaker (those that could be made). */
     const chorusLines = async (p: Page, b: Bubble) => {
       const parts = await Promise.all(
@@ -269,7 +276,7 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
      * Says a line with a voice made on a server, with the others of a bubble
      * with several tails at the same time; false when that voice could not say it.
      */
-    const sayWith = async (prov: 'eleven' | 'magpie', p: Page, b: Bubble): Promise<boolean> => {
+    const sayWith = async (prov: Server, p: Page, b: Bubble): Promise<boolean> => {
       const [line, others] = await Promise.all([audioFor(prov, p, b, signal), chorusLines(p, b)]);
       if (!line) return false;
       await playTogether([{ buffer: await decode(line.key, line.bytes), rate: rateOf(prov) }, ...others], signal);
@@ -381,7 +388,11 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
               magpieOff = true;
               setNotice(t('reader.voice.nvidia.auth'));
             }
-            logWarn('voix', `Voix ${prov === 'eleven' ? 'ElevenLabs' : 'NVIDIA'} indisponible : ${(err as Error).message.slice(0, 140)}`);
+            if (err instanceof GoogleError && (err.code === 'auth' || err.code === 'quota')) {
+              googleOff = true;
+              setNotice(t(err.code === 'quota' ? 'reader.voice.google.quota' : 'reader.voice.google.auth', { error: err.message.slice(0, 90) }));
+            }
+            logWarn('voix', `Voix ${prov === 'eleven' ? 'ElevenLabs' : prov === 'google' ? 'Google' : 'NVIDIA'} indisponible : ${(err as Error).message.slice(0, 140)}`);
             // The next voice of the chain says this line.
             const again = providerFor(b);
             if (again !== 'device' && again !== prov) said = await sayWith(again, p, b).catch(() => false);

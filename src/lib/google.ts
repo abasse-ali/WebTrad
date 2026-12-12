@@ -1,0 +1,175 @@
+/**
+ * Google Cloud's voices (Text-to-Speech, "Chirp 3: HD"): human voices that
+ * act what they read from its words and punctuation, free up to a million
+ * characters a month with the reader's own key. With them, reading aloud
+ * has four voices: the narrator's (as it was), the hero's, one for every
+ * woman and one for every man (voiceRoles), each chosen by ear.
+ */
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { getSettings } from './settings';
+
+const BASE = 'https://texttospeech.googleapis.com/v1';
+
+export class GoogleError extends Error {
+  constructor(
+    message: string,
+    /** auth: key refused or API not enabled; quota: the month's or minute's limit; other. */
+    public code: 'auth' | 'quota' | 'other',
+    public status = 0,
+  ) {
+    super(message);
+    this.name = 'GoogleError';
+  }
+}
+
+export function googleKey(): string {
+  return (getSettings().google?.apiKey ?? '').trim();
+}
+
+/** Google's locale for a language ("fr" → "fr-FR"). */
+export function googleLocale(lang: string): string {
+  const base = lang.toLowerCase().split(/[-_]/)[0];
+  const known: Record<string, string> = {
+    fr: 'fr-FR',
+    en: 'en-US',
+    es: 'es-ES',
+    pt: 'pt-BR',
+    de: 'de-DE',
+    it: 'it-IT',
+    ja: 'ja-JP',
+    ko: 'ko-KR',
+    zh: 'cmn-CN',
+    ar: 'ar-XA',
+    hi: 'hi-IN',
+    id: 'id-ID',
+    nl: 'nl-NL',
+    pl: 'pl-PL',
+    ru: 'ru-RU',
+    th: 'th-TH',
+    tr: 'tr-TR',
+    vi: 'vi-VN',
+  };
+  return known[base] ?? `${base}-${base.toUpperCase()}`;
+}
+
+/** A voice of Chirp 3: HD, by its short name ("Fenrir"). */
+export interface GoogleVoice {
+  name: string;
+  gender: 'male' | 'female';
+  /** How it sounds, as Google describes it. */
+  style: string;
+}
+
+/** Chirp 3: HD's voices (each speaks every language it has). */
+export const CHIRP_VOICES: GoogleVoice[] = [
+  { name: 'Fenrir', gender: 'male', style: 'excité' },
+  { name: 'Puck', gender: 'male', style: 'enjoué' },
+  { name: 'Orus', gender: 'male', style: 'ferme' },
+  { name: 'Charon', gender: 'male', style: 'posé' },
+  { name: 'Algenib', gender: 'male', style: 'rocailleux' },
+  { name: 'Iapetus', gender: 'male', style: 'clair' },
+  { name: 'Umbriel', gender: 'male', style: 'détendu' },
+  { name: 'Algieba', gender: 'male', style: 'doux' },
+  { name: 'Alnilam', gender: 'male', style: 'ferme' },
+  { name: 'Achird', gender: 'male', style: 'amical' },
+  { name: 'Enceladus', gender: 'male', style: 'soufflé' },
+  { name: 'Rasalgethi', gender: 'male', style: 'informatif' },
+  { name: 'Sadachbia', gender: 'male', style: 'vif' },
+  { name: 'Sadaltager', gender: 'male', style: 'savant' },
+  { name: 'Schedar', gender: 'male', style: 'égal' },
+  { name: 'Zubenelgenubi', gender: 'male', style: 'décontracté' },
+  { name: 'Leda', gender: 'female', style: 'jeune' },
+  { name: 'Kore', gender: 'female', style: 'ferme' },
+  { name: 'Aoede', gender: 'female', style: 'légère' },
+  { name: 'Zephyr', gender: 'female', style: 'lumineuse' },
+  { name: 'Autonoe', gender: 'female', style: 'lumineuse' },
+  { name: 'Callirrhoe', gender: 'female', style: 'détendue' },
+  { name: 'Despina', gender: 'female', style: 'douce' },
+  { name: 'Erinome', gender: 'female', style: 'claire' },
+  { name: 'Laomedeia', gender: 'female', style: 'enjouée' },
+  { name: 'Achernar', gender: 'female', style: 'tendre' },
+  { name: 'Gacrux', gender: 'female', style: 'mûre' },
+  { name: 'Pulcherrima', gender: 'female', style: 'directe' },
+  { name: 'Vindemiatrix', gender: 'female', style: 'calme' },
+  { name: 'Sulafat', gender: 'female', style: 'chaleureuse' },
+];
+
+/** The voices given to the hero, the women and the men until the reader chooses others. */
+export const DEFAULT_ROLES = { hero: 'Fenrir', women: 'Leda', men: 'Orus' } as const;
+
+export type VoiceRole = keyof typeof DEFAULT_ROLES;
+
+/** The voice of a role: the reader's choice, else the default one. */
+export function roleVoice(role: VoiceRole): string {
+  const chosen = getSettings().google?.[role];
+  return chosen && CHIRP_VOICES.some((v) => v.name === chosen) ? chosen : DEFAULT_ROLES[role];
+}
+
+/** The full name of a voice in a language ("fr-FR-Chirp3-HD-Fenrir"). */
+export function voiceId(voice: string, lang: string): string {
+  return `${googleLocale(lang)}-Chirp3-HD-${voice}`;
+}
+
+/** How fast a line is said, from how it is acted (Chirp 3: HD acts from the words; the pace follows the tags). */
+export function paceOf(tags: string | undefined, rate: number): number {
+  let pace = rate;
+  if (tags && /shouting|angry|excited|panicked|scared|frantic/.test(tags)) pace *= 1.08;
+  else if (tags && /sad|whispers|softly|tired|crying|hesitant|pained/.test(tags)) pace *= 0.92;
+  return Math.round(Math.min(1.6, Math.max(0.7, pace)) * 100) / 100;
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64.replace(/\s+/g, ''));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function errorOf(status: number, text: string): GoogleError {
+  const detail = (/"message"\s*:\s*"([^"]+)"/.exec(text)?.[1] ?? text).slice(0, 200);
+  if (status === 401 || status === 403 || (status === 400 && /API key|api key|PERMISSION|disabled|not been used/i.test(text)))
+    return new GoogleError(`Google a refusé la clé (${status}) : ${detail}`, 'auth', status);
+  if (status === 429) return new GoogleError(`Limite de Google atteinte (${status}) : ${detail}`, 'quota', status);
+  return new GoogleError(`Voix Google (${status}) : ${detail || 'erreur'}`, 'other', status);
+}
+
+async function post(url: string, body: unknown, signal?: AbortSignal): Promise<{ status: number; text: string }> {
+  if (Capacitor.isNativePlatform()) {
+    const res = await CapacitorHttp.request({
+      url,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      data: body,
+      responseType: 'text',
+      connectTimeout: 20_000,
+      readTimeout: 60_000,
+    });
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    return { status: res.status, text: typeof res.data === 'string' ? res.data : JSON.stringify(res.data) };
+  }
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+  return { status: res.status, text: await res.text() };
+}
+
+/** Speaking rates refused by the voice (then it is asked without one). */
+let paceRefused = false;
+
+/** One line said by a Chirp 3: HD voice, as MP3 bytes. */
+export async function googleSpeech(text: string, voice: string, lang: string, pace = 1, key = googleKey(), signal?: AbortSignal): Promise<Uint8Array> {
+  if (!key) throw new GoogleError('Pas de clé Google', 'auth');
+  const url = `${BASE}/text:synthesize?key=${encodeURIComponent(key)}`;
+  const body = (withPace: boolean) => ({
+    input: { text },
+    voice: { languageCode: googleLocale(lang), name: voiceId(voice, lang) },
+    audioConfig: { audioEncoding: 'MP3', ...(withPace && pace !== 1 ? { speakingRate: pace } : {}) },
+  });
+  let res = await post(url, body(!paceRefused), signal);
+  if (res.status === 400 && !paceRefused && pace !== 1 && /speaking.?rate|speakingRate/i.test(res.text)) {
+    paceRefused = true;
+    res = await post(url, body(false), signal);
+  }
+  if (res.status >= 300) throw errorOf(res.status, res.text);
+  const audio = (JSON.parse(res.text) as { audioContent?: string }).audioContent;
+  if (!audio) throw new GoogleError('Voix Google : réponse sans son', 'other', res.status);
+  return base64ToBytes(audio);
+}

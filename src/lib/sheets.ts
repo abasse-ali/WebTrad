@@ -18,6 +18,8 @@ export interface VoiceSheet {
   age: string;
   /** The voice, in English (matched with ElevenLabs' voices, or made from it): age, timbre, personality. */
   voice: string;
+  /** The hero of the series (said with the hero's voice). */
+  hero?: boolean;
 }
 
 interface SeriesSheets {
@@ -38,6 +40,7 @@ const SHEETS: SeriesSheets[] = [
     characters: [
       {
         names: ['Grid', 'Shin Youngwoo', 'Youngwoo', 'Shin Young-woo'],
+        hero: true,
         gender: 'male',
         age: 'young adult',
         voice: 'Young man in his twenties, ordinary everyday voice, very expressive, quick to complain or shout in comic outbursts, firm and confident in battle, anime protagonist',
@@ -85,6 +88,22 @@ export function sheetOf(seriesKey: string, label: string): VoiceSheet | undefine
   if (sheets.length === 0) return undefined;
   const tries = [label, ...label.split(/[()[\],/|]+/)].map(bare).filter(Boolean);
   return sheets.find((s) => s.names.some((n) => tries.includes(bare(n))));
+}
+
+/**
+ * The known characters of a chapter's series, as told to the AI that says
+ * who speaks: "Grid (male, the hero; also Shin Youngwoo), Irene (female)…".
+ */
+export function knownCharacters(title: string): string | undefined {
+  const sheets = seriesSheets(seriesOf(title).key || title.trim().toLowerCase());
+  if (sheets.length === 0) return undefined;
+  return sheets
+    .map((s) => {
+      const about = [s.gender, s.hero ? 'the hero' : ''].filter(Boolean).join(', ');
+      const also = s.names.slice(1).filter((n) => !n.includes('-'));
+      return `${s.names[0]} (${about}${also.length > 0 ? `; also ${also.join(', ')}` : ''})`;
+    })
+    .join(', ');
 }
 
 // --- the reference of a series' voices -------------------------------------------------
