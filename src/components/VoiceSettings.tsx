@@ -3,6 +3,7 @@ import { formatBytes, useT } from '../i18n';
 import { clearClips, clipsSize } from '../lib/clips';
 import { accountCredits, forgetAccountVoices } from '../lib/dub';
 import { listTtsModels, type Credits, type ElevenModel } from '../lib/eleven';
+import { googleKey, googleLimitReached, googleUsage, MONTH_LIMIT } from '../lib/google';
 import { nvidiaKey } from '../lib/magpie';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { applyVolumes } from '../lib/stage';
@@ -87,6 +88,14 @@ export function VoiceSettings() {
             />
           </label>
           <p className="muted small">{t('settings.google.hint')}</p>
+          {googleKey() !== '' && (
+            <p className="muted small">
+              {t(googleLimitReached() ? 'settings.google.usage.full' : 'settings.google.usage', {
+                used: googleUsage().used.toLocaleString(),
+                limit: MONTH_LIMIT.toLocaleString(),
+              })}
+            </p>
+          )}
           {s.voiceEngine === 'eleven' && (
             <label className="check">
               <input type="checkbox" checked={e.mixNvidia} onChange={(ev) => setEleven({ mixNvidia: ev.target.checked })} />

@@ -8,7 +8,7 @@ import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { ensureSpeakers, needsSpeakers, readable } from '../lib/speakers';
 import { ensureDirection, needsDirection } from '../lib/direction';
 import { accountCredits, dubActive, estimateCost, googleLine, googleReady, isMainCharacter, lineAudio, magpieLine, magpieReady, soundAudio, soundsActive } from '../lib/dub';
-import { GoogleError } from '../lib/google';
+import { GoogleError, MONTH_LIMIT } from '../lib/google';
 import { ElevenError } from '../lib/eleven';
 import { MagpieError } from '../lib/magpie';
 import { mixDevicePick, mixProvider, naturalVoices } from '../lib/mix';
@@ -388,9 +388,10 @@ export function ReadAloud({ chapter, pages, onClose }: { chapter: Chapter; pages
               magpieOff = true;
               setNotice(t('reader.voice.nvidia.auth'));
             }
-            if (err instanceof GoogleError && (err.code === 'auth' || err.code === 'quota')) {
+            if (err instanceof GoogleError && (err.code === 'auth' || err.code === 'quota' || err.code === 'limit')) {
               googleOff = true;
-              setNotice(t(err.code === 'quota' ? 'reader.voice.google.quota' : 'reader.voice.google.auth', { error: err.message.slice(0, 90) }));
+              const notice = err.code === 'limit' ? 'reader.voice.google.limit' : err.code === 'quota' ? 'reader.voice.google.quota' : 'reader.voice.google.auth';
+              setNotice(t(notice, { error: err.message.slice(0, 90), limit: MONTH_LIMIT.toLocaleString() }));
             }
             logWarn('voix', `Voix ${prov === 'eleven' ? 'ElevenLabs' : prov === 'google' ? 'Google' : 'NVIDIA'} indisponible : ${(err as Error).message.slice(0, 140)}`);
             // The next voice of the chain says this line.

@@ -13,7 +13,7 @@ import { getClip, hashKey, putClip, type ClipKind } from './clips';
 import { bestModel, credits, listTtsModels, myVoices, soundEffect, speech, takesTags, type Credits, type ElevenVoice } from './eleven';
 import { logInfo, logWarn } from './log';
 import { SPEAKER_GENDER, magpieLocale, nvidiaKey, speakersFor, synthesize, voiceName } from './magpie';
-import { googleKey, googleSpeech, paceOf } from './google';
+import { googleKey, googleLimitReached, googleSpeech, paceOf } from './google';
 import { googleVoiceOf, mixChoice } from './mix';
 import { getSettings } from './settings';
 import { AMBIENCES, SOUNDS, clipKey } from './sfx';
@@ -358,9 +358,9 @@ export async function magpieLine(chapter: Chapter, page: Page, b: Bubble, signal
   return { key, bytes };
 }
 
-/** Google's voices can be used (a key; not with the device's voices alone). */
+/** Google's voices can be used (a key; not with the device's voices alone; the month's free characters not used up). */
 export function googleReady(): boolean {
-  return getSettings().voiceEngine !== 'device' && googleKey() !== '';
+  return getSettings().voiceEngine !== 'device' && googleKey() !== '' && !googleLimitReached();
 }
 
 /** A line said by Google's voice of its speaker (the hero's, the women's, the men's), at the pace of its tone (made once, then kept). */
