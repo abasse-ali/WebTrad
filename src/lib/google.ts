@@ -13,8 +13,8 @@ const BASE = 'https://texttospeech.googleapis.com/v1';
 export class GoogleError extends Error {
   constructor(
     message: string,
-    /** auth: key refused or API not enabled; quota: the month's or minute's limit; other. */
-    public code: 'auth' | 'quota' | 'other',
+    /** auth: key refused or API not enabled; quota: Google's limit; limit: the month's free characters are used up (never paid); other. */
+    public code: 'auth' | 'quota' | 'limit' | 'other',
     public status = 0,
   ) {
     super(message);
@@ -118,6 +118,54 @@ export function paceOf(tags: string | undefined, rate: number): number {
   return Math.round(Math.min(1.6, Math.max(0.7, pace)) * 100) / 100;
 }
 
+/** Characters Google gives free each month with Chirp 3: HD voices (beyond them, $30 a million). */
+export const FREE_CHARS = 1_000_000;
+/** What the app lets itself use each month: well under the free characters, so nothing is ever paid. */
+export const MONTH_LIMIT = 900_000;
+const USAGE_KEY = 'webtrad.google.usage.v1';
+
+/** The month as Google bills it, in Pacific time ("2026-12"): the count starts again when Google's does. */
+export function billingMonth(now = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit' }).formatToParts(now);
+    const year = parts.find((p) => p.type === 'year')?.value;
+    const month = parts.find((p) => p.type === 'month')?.value;
+    if (year && month) return `${year}-${month}`;
+  } catch {
+    // No time zones: eight hours behind UTC (a reset a little late is always safe).
+  }
+  const late = new Date(now.getTime() - 8 * 3_600_000);
+  return `${late.getUTCFullYear()}-${String(late.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** The characters sent to Google this month, and how many are left before the app stops. */
+export function googleUsage(now = new Date()): { used: number; limit: number; left: number } {
+  let used = 0;
+  try {
+    const saved = JSON.parse(localStorage.getItem(USAGE_KEY) ?? 'null') as { month?: string; chars?: number } | null;
+    if (saved?.month === billingMonth(now) && typeof saved.chars === 'number') used = saved.chars;
+  } catch {
+    // Nothing counted yet.
+  }
+  return { used, limit: MONTH_LIMIT, left: Math.max(0, MONTH_LIMIT - used) };
+}
+
+/** The month's free characters are used up: Google's voices rest until the next month. */
+export function googleLimitReached(now = new Date()): boolean {
+  return googleUsage(now).left <= 0;
+}
+
+/**
+ * Counts the characters of a request before it is sent (Google counts every
+ * character, spaces too; a refused request is counted all the same), and
+ * refuses it when it would go past the month's limit.
+ */
+function spend(chars: number): void {
+  const { used, left } = googleUsage();
+  if (chars > left) throw new GoogleError(`Limite gratuite du mois atteinte (${used.toLocaleString('fr-FR')} caractères sur ${MONTH_LIMIT.toLocaleString('fr-FR')})`, 'limit');
+  localStorage.setItem(USAGE_KEY, JSON.stringify({ month: billingMonth(), chars: used + chars }));
+}
+
 function base64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64.replace(/\s+/g, ''));
   const out = new Uint8Array(bin.length);
@@ -163,9 +211,11 @@ export async function googleSpeech(text: string, voice: string, lang: string, pa
     voice: { languageCode: googleLocale(lang), name: voiceId(voice, lang) },
     audioConfig: { audioEncoding: 'MP3', ...(withPace && pace !== 1 ? { speakingRate: pace } : {}) },
   });
+  spend(text.length);
   let res = await post(url, body(!paceRefused), signal);
   if (res.status === 400 && !paceRefused && pace !== 1 && /speaking.?rate|speakingRate/i.test(res.text)) {
     paceRefused = true;
+    spend(text.length);
     res = await post(url, body(false), signal);
   }
   if (res.status >= 300) throw errorOf(res.status, res.text);
