@@ -19,7 +19,7 @@ import { canReadText } from './native';
 import { LLM_PRESETS, getSettings } from './settings';
 import { mendCutWords, normaliseCase, tidyTranslation, type Box } from './text';
 import { translateTexts } from './translate';
-import { CONTENT_REFUSED, forgetProofModel, isDailyQuota, lastRateLimitAt, llmEngine, proofModelFor, proofreadTexts, visionTranslate } from './translate/llm';
+import { CONTENT_REFUSED, forgetProofModel, isDailyQuota, lastRateLimitAt, llmEngine, proofModelFor, proofreadTexts, visionTranslate, type VisionBubble } from './translate/llm';
 import { resumeAfterQuota, switchToBackup } from './backup';
 import { TranslateError } from './translate/types';
 import { looksLikeSpeech, isDrawnEffect, isScreenChat, isSeriesTitle, isSoundEffect, isWatermark, withoutWatermark } from './text';
@@ -28,7 +28,7 @@ import { charactersFor, rememberSpeakers } from './cast';
 import { alignToBubbles } from './align';
 import { AUTO, normaliseSourceCode, sameLanguage, sourceLanguage } from './languages';
 import type { Around, Bubble, Chapter, Page } from './types';
-import { stoppable } from './wait';
+import { pause, stoppable } from './wait';
 
 // --- job state store ----------------------------------------------------------
 
@@ -169,10 +169,7 @@ export async function withRetries<T>(run: () => Promise<T>, signal: AbortSignal,
       if ((err as Error).name === 'AbortError' || !retryable || giveUp) throw err;
       const wait = rateLimited ? 0 : waits[attempt - limited];
       if (!rateLimited) logWarn('ia', `Nouvel essai dans ${wait / 1000} s : ${(err as Error).message.slice(0, 120)}`, { essai: attempt + 2 });
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, wait);
-        signal.addEventListener('abort', () => (clearTimeout(timer), reject(new DOMException('Aborted', 'AbortError'))), { once: true });
-      });
+      await pause(wait, signal);
     }
   }
 }
@@ -216,6 +213,113 @@ async function translateAside(texts: string[], source: string, target: string, s
   }
 }
 
+const NOT_LATIN = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Cyrillic}\p{Script=Thai}]/u;
+
+/**
+ * Texts the AI read and left without a translation, translated as text: by
+ * the provider's text model when there is one, then by the engines set in
+ * Réglages. One that nobody translated comes back empty.
+ */
+async function translateApart(texts: string[], chapter: Chapter, signal: AbortSignal): Promise<string[]> {
+  // Lettering in Latin letters in a chapter said to be Korean or Japanese
+  // (the model reported the language of a drawn effect): English.
+  const latin = texts.every((t) => !NOT_LATIN.test(t));
+  const cjk = ['ko', 'ja', 'zh', 'zh-Hans', 'zh-Hant', 'ru', 'th'].includes(chapter.sourceLang);
+  const source = chapter.sourceLang !== AUTO && !(latin && cjk) ? chapter.sourceLang : 'en';
+  const out = (await translateAside(texts, source, chapter.targetLang, signal)) ?? texts.map(() => '');
+  const left = texts.map((_, i) => i).filter((i) => !out[i]?.trim());
+  if (left.length > 0) {
+    const { translations } = await translateTexts(left.map((i) => prepareForTranslation(texts[i], source)), source, chapter.targetLang, signal);
+    left.forEach((i, k) => (out[i] = translations[k] ?? ''));
+  }
+  return out.map((t, i) => tidyTranslation(t, texts[i]));
+}
+
+/** Texts translated by the AI in one request: a scene or two, an answer kept short. */
+const TRANSLATE_BATCH = 40;
+
+/** A text that was read and has no translation: the provider was busy, or its answer cut short. */
+const isLeftOut = (b: Bubble) => !b.translation.trim() && !b.edited && !b.hidden && !b.asDrawn && /\p{L}/u.test(b.original);
+
+/** Writes translations on the pages, by original text (on the latest copy of each: the reader may have edited it meanwhile). */
+async function saveTranslations(pages: Page[], byText: ReadonlyMap<string, string>, which: (b: Bubble) => boolean): Promise<number> {
+  let n = 0;
+  for (const p of pages) {
+    const fresh = await getPage(p.id);
+    if (!fresh?.bubbles.some((b) => which(b) && byText.has(b.original))) continue;
+    const bubbles = fresh.bubbles.map((b) => {
+      const translation = which(b) ? byText.get(b.original) : undefined;
+      if (!translation || translation === b.translation) return b;
+      n++;
+      return { ...b, translation };
+    });
+    await patchPage(p.id, { bubbles });
+  }
+  return n;
+}
+
+/**
+ * The texts of these pages still without a translation, translated once
+ * more, together: the provider was busy when their page was read, and they
+ * stayed in English for good.
+ */
+export async function translateLeftOut(chapter: Chapter, pageIds: string[], signal: AbortSignal): Promise<number> {
+  const pages = (await getPages(chapter.id)).filter((p) => pageIds.includes(p.id) && p.status === 'done' && p.bubbles.some(isLeftOut));
+  const texts = [...new Set(pages.flatMap((p) => p.bubbles.filter(isLeftOut).map((b) => b.original)))];
+  if (texts.length === 0) return 0;
+  const byText = new Map<string, string>();
+  for (let k = 0; k < texts.length; k += TRANSLATE_BATCH) {
+    const batch = texts.slice(k, k + TRANSLATE_BATCH);
+    const out = await translateApart(batch, chapter, signal);
+    batch.forEach((t, i) => out[i].trim() && byText.set(t, out[i]));
+  }
+  const n = await saveTranslations(pages, byText, isLeftOut);
+  logInfo('job', `${texts.length} texte(s) resté(s) sans traduction dans « ${chapter.title} » : ${n} traduit(s)`);
+  return n;
+}
+
+/**
+ * A whole chapter translated again by the AI: many texts at a time and in
+ * reading order. Page by page it took a request for each, at the 4 or 5 a
+ * minute NVIDIA allows, and every page was translated without knowing the
+ * others; through the free engines (what "Réglages" had for texts) the good
+ * translations of the AI gave way to word-for-word ones.
+ */
+async function retranslateChapter(chapter: Chapter, pages: Page[], signal: AbortSignal, progress: (done: number, page: Page) => void): Promise<void> {
+  const again = (b: Bubble) => !b.edited && !b.asDrawn && b.original.trim() !== '';
+  const lines = new Map<string, { page: Page; bubble: Bubble }>();
+  for (const page of pages) for (const bubble of page.bubbles) if (again(bubble) && !lines.has(bubble.original)) lines.set(bubble.original, { page, bubble });
+  const all = [...lines.values()];
+  const byText = new Map<string, string>();
+  const main = getSettings().llm;
+  // The model that proofreads writes the best French of the provider.
+  const best = main.proofModel?.trim() || (await proofModelFor(main).catch(() => undefined));
+  let llm = best ? { ...main, model: best } : main;
+  for (let k = 0; k < all.length; k += TRANSLATE_BATCH) {
+    const batch = all.slice(k, k + TRANSLATE_BATCH);
+    progress(pages.filter((p) => p.bubbles.every((b) => !again(b) || byText.has(b.original))).length, batch[0].page);
+    const request = {
+      texts: batch.map((l) => prepareForTranslation(l.bubble.original, chapter.sourceLang)),
+      source: chapter.sourceLang,
+      target: chapter.targetLang,
+      who: batch.map(({ bubble: b }) => ({ speaker: b.speaker, gender: b.gender })),
+      signal,
+    };
+    const start = performance.now();
+    const out = await withRetries(() => llmEngine(llm).translate(request), signal, [4000]).catch((err) => {
+      if (signal.aborted || llm === main || isDailyQuota(err)) throw err;
+      logWarn('translate', `Traduction par ${llm.model} impossible, faite par ${main.model} : ${(err as Error).message.slice(0, 100)}`);
+      llm = main;
+      return withRetries(() => llmEngine(llm).translate(request), signal);
+    });
+    const got = new Map<string, string>();
+    batch.forEach(({ bubble: b }, i) => out[i]?.trim() && got.set(b.original, tidyTranslation(out[i], b.original)));
+    for (const [text, translation] of got) byText.set(text, translation);
+    await saveTranslations(pages, got, again);
+    logInfo('translate', `Retraduction : ${got.size} texte(s) sur ${batch.length} par ${llm.model}`, { ms: since(start) });
+  }
+}
+
 /** Tallest slice sent to the AI, in page widths; past it the page is cut. */
 const SLICE_MAX_RATIO = 2.65;
 
@@ -254,8 +358,16 @@ export async function visionPage(
   chapter: Chapter,
   signal: AbortSignal,
   context?: string,
-  /** Several pages read together: an image left unanswered is not sent again (the pages are read one by one instead). */
-  opts: { group?: boolean } = {},
+  opts: {
+    /** Several pages read together: an image left unanswered is not sent again (the pages are read one by one instead). */
+    group?: boolean;
+    /** A part of a page read for one text (byhand.ts): what the AI leaves out of it is not asked again. */
+    once?: boolean;
+    /** Texts already read and translated, and where they are (page pixels): put on the page, nothing is asked. */
+    known?: { f: VisionBubble; box: Box }[];
+    /** Texts of the page not in `known`: their place is not free. */
+    others?: Box[];
+  } = {},
 ): Promise<Bubble[]> {
   const W = bitmap.width;
   const H = bitmap.height;
@@ -290,7 +402,7 @@ export async function visionPage(
     return slice;
   };
   const slices: Slice[] = [];
-  for (let top = 0; top < H; top += sliceH - overlap) {
+  for (let top = 0; top < H && !opts.known; top += sliceH - overlap) {
     const h = Math.min(sliceH, H - top);
     slices.push(makeSlice(top, h));
     if (top + h >= H) break;
@@ -565,6 +677,7 @@ export async function visionPage(
     }
   };
   for (let i = 0; i < slices.length; i++) placeSlice(i);
+  for (const { f, box } of opts.known ?? []) found.push({ f: { ...f }, box: { ...box }, region: inRegion(box.x + box.w / 2, box.y + box.h / 2), model: { ...box } });
   // The other lines of that chat, read without their "OO:" (the model drops
   // it at times), are left as drawn too: outside any bubble, among its lines.
   if (chat.length > 0) {
@@ -599,8 +712,9 @@ export async function visionPage(
       }
     return all > 0 && dark / all >= 0.08 && mid / all <= 0.25;
   };
+  const onceOnly = opts.once || opts.known !== undefined;
   const missed = pageBlocks.filter((b) => {
-    if (b.h > W * 0.25 || b.w < W * 0.05) return false;
+    if (onceOnly || b.h > W * 0.25 || b.w < W * 0.05) return false;
     const cx = b.x + b.w / 2;
     const cy = b.y + b.h / 2;
     // Close to a text read is that text (a box drawn a little off): read
@@ -620,7 +734,7 @@ export async function visionPage(
   // model came near: thoughts, a line of narration, a sign it skipped (it is
   // told to leave the drawn sound effects out, and at times leaves more). A
   // whole text only, not a short word that may be such an effect.
-  const bare = findBareText(px);
+  const bare = onceOnly ? { light: [], big: [] } : findBareText(px);
   const forgotten = [...bare.light, ...bare.big.filter((b) => !bare.light.some((l) => overlapShare(b, l) > 0.3))]
     .filter((b) => b.marks >= 7 || (b.lines >= 2 && b.marks >= 5))
     .map(toPageBox)
@@ -657,20 +771,16 @@ export async function visionPage(
   }
   if (untranslated.length > 0 && !signal.aborted) {
     try {
-      // Lettering in Latin letters in a chapter said to be Korean or Japanese
-      // (the model reported the language of a drawn effect): English.
-      const latin = untranslated.every((f) => !/[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Cyrillic}\p{Script=Thai}]/u.test(f.text));
-      const cjk = ['ko', 'ja', 'zh', 'zh-Hans', 'zh-Hant', 'ru', 'th'].includes(chapter.sourceLang);
-      const texts = untranslated.map((f) => f.text);
-      const source = chapter.sourceLang !== AUTO && !(latin && cjk) ? chapter.sourceLang : 'en';
-      const translations = (await translateAside(texts, source, chapter.targetLang, signal)) ?? (await translateTexts(texts, source, chapter.targetLang, signal)).translations;
-      untranslated.forEach((f, k) => (f.translation = tidyTranslation(translations[k] ?? '', f.text)));
-      logInfo('ocr', `${untranslated.length} texte(s) rendu(s) non traduit(s) par l’IA : traduit(s) à part`);
+      const translations = await translateApart(untranslated.map((f) => f.text), chapter, signal);
+      untranslated.forEach((f, k) => (f.translation = translations[k]));
     } catch (err) {
       if (signal.aborted) throw err;
       logWarn('ocr', `Textes non traduits par l’IA : ${(err as Error).message.slice(0, 120)}`);
     }
-    for (let k = found.length - 1; k >= 0; k--) if (!found[k].f.translation.trim()) found.splice(k, 1);
+    // Those still without one keep their place on the page, shown as drawn:
+    // they are translated with the end of the chapter (translateLeftOut).
+    const left = untranslated.filter((f) => !f.translation.trim()).length;
+    logInfo('ocr', `${untranslated.length} texte(s) rendu(s) non traduit(s) par l’IA : traduit(s) à part${left ? `, sauf ${left}` : ''}`);
   }
   // The letters of the texts with no bubble around them (on the drawing, on
   // a character, on an object): the model only says roughly where they are,
@@ -765,7 +875,8 @@ export async function visionPage(
     }
   }
   let lastY = -Infinity;
-  for (const t of loose.sort((a, b) => a.box.y - b.box.y)) {
+  // (Where the reader put them, they stay.)
+  for (const t of opts.known ? [] : loose.sort((a, b) => a.box.y - b.box.y)) {
     // The same text already placed (read twice by overlapping slices): the
     // copy is not moved onto another bubble's lettering, it goes. So does a
     // text of a slice where the model made texts up.
@@ -902,7 +1013,7 @@ export async function visionPage(
   // nearest bubble that has no text of its own, instead of being lettered
   // over the artwork while the bubble stays untranslated.
   const claimed = new Set(found.map((t) => t.region).filter(Boolean));
-  for (const t of found) {
+  for (const t of opts.known ? [] : found) {
     if (t.region || t.letters) continue;
     // Free models sometimes place a box a bubble's height away (on a shirt,
     // on a sound effect): a bubble holding untranslated lettering up to
@@ -942,7 +1053,7 @@ export async function visionPage(
   // box ("I HAVE TO BE ON THE PHONE…" and "I'LL EAT THE REST…" lettered as
   // one text across both): the blocks of lettering under the box, each in
   // its own bubble.
-  for (const t of [...found]) {
+  for (const t of opts.known ? [] : [...found]) {
     if (t.letters || (t.region && found.some((o) => o !== t && o.region === t.region))) continue;
     const r = t.region;
     const inShape = (b: Box) => {
@@ -1085,6 +1196,8 @@ export async function visionPage(
   const bubbles: Bubble[] = [];
   for (const t of kept) {
     if (skipped.has(t)) continue;
+    // Moved by the reader where nothing is lettered: not put there (null, see placeText).
+    if (opts.known && !t.letters && !t.block && !(t.region && withInk(t.region))) continue;
     const { f, box } = t;
     let region = t.region;
     const original = pageInCaps && region ? f.text.toLocaleUpperCase() : f.text;
@@ -1103,6 +1216,7 @@ export async function visionPage(
     // and the translation went over that other bubble. It is lettering on
     // the artwork.
     if (region && ink && overlapShare(t.block ?? box, { x: ink.x / scale, y: ink.y / scale, w: ink.w / scale, h: ink.h / scale }) < 0.2) {
+      if (opts.known && !t.letters && !t.block) continue;
       region = undefined;
       ink = null;
       // Put back on its own letters, as the other texts on the artwork.
@@ -1369,7 +1483,9 @@ export async function visionPage(
       patchBox: look.patchBox,
     });
   }
-  return evenCutText(withRoom(withoutDrawnShouts(bubbles, H, said), onArt, regions.map(toPageBox), W, H), H);
+  const notFree = [...regions.map(toPageBox), ...(opts.others ?? [])];
+  if (opts.known) return withRoom(bubbles, onArt, notFree, W, H);
+  return evenCutText(withRoom(withoutDrawnShouts(bubbles, H, said), onArt, notFree, W, H), H);
 }
 
 /**
@@ -2096,7 +2212,7 @@ export function planChunks(pages: { page: Page; busy: Uint16Array; guard?: Uint8
 }
 
 /** A page's image, read again from storage when iOS lost the bytes held in memory. */
-async function decodePage(p: Page): Promise<DecodedImage> {
+export async function decodePage(p: Page): Promise<DecodedImage> {
   try {
     return await decodeImage(p.blob);
   } catch {
@@ -2199,7 +2315,8 @@ async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal)
     // site: on each, the upper part carrying the text, the others only erasing.
     hit.forEach((sg, k) => {
       const here = shiftBubble(b, sg.srcY - sg.dstY);
-      if (hit.length === 1) per.get(sg.page.id)!.push(here);
+      // (Its room to grow stops at the end of the page: cut there otherwise.)
+      if (hit.length === 1) per.get(sg.page.id)!.push({ ...here, room: here.room && roomOnPage(here.room, sg.page.height) });
       else per.get(sg.page.id)!.push({ ...here, id: k === 0 ? b.id : uid(), seam: k === 0 ? 'next' : 'prev' });
     });
   }
@@ -2234,6 +2351,13 @@ export function hasLettering(image: DecodedImage): boolean {
   }
 }
 
+/** The part of a room that is on the page (undefined when none is). */
+export function roomOnPage(room: Box, height: number): Box | undefined {
+  const y = Math.max(0, room.y);
+  const h = Math.min(height, room.y + room.h) - y;
+  return h > 0 ? { ...room, y, h } : undefined;
+}
+
 /** A bubble moved up or down (page coordinates), with everything placed on the page. */
 export function shiftBubble(b: Bubble, dy: number): Bubble {
   if (!dy) return { ...b };
@@ -2241,6 +2365,7 @@ export function shiftBubble(b: Bubble, dy: number): Bubble {
     ...b,
     y: b.y + dy,
     area: b.area ? { ...b.area, y: b.area.y + dy } : undefined,
+    room: b.room ? { ...b.room, y: b.room.y + dy } : undefined,
     patchBox: b.patchBox ? { ...b.patchBox, y: b.patchBox.y + dy } : undefined,
     // The body's own top too: left behind, the bubble drawn bigger for a long
     // translation came out empty a panel higher, the text overflowing the
@@ -2299,7 +2424,7 @@ async function processPage(page: Page, chapter: Chapter, signal: AbortSignal): P
         modèle: settings.llm.model,
         ms: since(start),
       });
-      await patchPage(page.id, { bubbles, status: 'done', stalled: 0 });
+      await patchPage(page.id, { bubbles, status: 'done', stalled: 0, direction: undefined });
       rememberSpeakers(chapter.title, bubbles);
       return 'llm';
       }
@@ -2308,7 +2433,7 @@ async function processPage(page: Page, chapter: Chapter, signal: AbortSignal): P
     logInfo('ocr', `Page ${page.index + 1} lue (OCR local) : ${detected.length} texte(s)`, { ...where, langue: chapter.sourceLang, ms: since(start) });
     let bubbles = detected.map((d) => toBubble(d, ''));
     // Save the OCR result first: if translation fails the work is not lost.
-    await patchPage(page.id, { bubbles, status: 'translating' });
+    await patchPage(page.id, { bubbles, status: 'translating', direction: undefined });
     setJob(chapter.id, { phase: 'translate' });
     const tStart = performance.now();
     const result = await translateBubbles(bubbles, chapter, signal);
@@ -2945,7 +3070,8 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
           a.bubbles.push(...(per.get(p.id) ?? []));
           a.got++;
           if (a.got < a.need) continue;
-          await patchPage(p.id, { bubbles: a.bubbles, status: 'done', stalled: 0 });
+          // (Read again, a page has other texts: the way the old ones were to be said goes.)
+          await patchPage(p.id, { bubbles: a.bubbles, status: 'done', stalled: 0, direction: undefined });
           rememberSpeakers(chapter.title, a.bubbles);
           done++;
         }
@@ -3071,7 +3197,24 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
       }
     };
     if (opts.proofreadOnly) done = todo.length;
-    else await Promise.all(Array.from({ length: Math.min(parallel, todo.length) }, (_, n) => worker(n)));
+    else if (opts.translateOnly && proofreads) {
+      const again = async (): Promise<void> => {
+        try {
+          await retranslateChapter(chapter, todo, controller.signal, (n, page) => setJob(chapterId, { done: n, pageIndex: page.index, phase: 'translate' }));
+          for (const p of todo) if (p.status !== 'done') await patchPage(p.id, { status: 'done', error: undefined });
+          done = todo.length;
+          setJob(chapterId, { done, engine: 'llm', message: undefined });
+        } catch (err) {
+          if ((err as Error).name === 'AbortError') return;
+          if (takeOver(err)) return again();
+          // The translations there were stay.
+          stopped = true;
+          logError('job', `Retraduction arrêtée : ${(err as Error).message}`, { chapitre: chapter.title });
+          setJob(chapterId, { message: (err as Error).message });
+        }
+      };
+      await again();
+    } else await Promise.all(Array.from({ length: Math.min(parallel, todo.length) }, (_, n) => worker(n)));
     await proofing;
     if (sameFound) {
       await readAsIs(chapter);
@@ -3079,6 +3222,11 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
       setJob(chapterId, { running: false, phase: 'idle', pageIndex: null, message: undefined });
       controllers.delete(chapterId);
       return;
+    }
+    if (done > 0 && !opts.proofreadOnly && !controller.signal.aborted && !stopped) {
+      await translateLeftOut(chapter, todo.map((p) => p.id), controller.signal).catch((err) => {
+        if ((err as Error).name !== 'AbortError') logWarn('job', `Textes sans traduction : ${(err as Error).message.slice(0, 120)}`);
+      });
     }
     if (done > 0 && !controller.signal.aborted && !stopped && (visionEnabled() || st.provider === 'llm')) {
       setJob(chapterId, { phase: 'translate', pageIndex: null, message: 'Relecture des traductions…' });

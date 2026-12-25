@@ -33,8 +33,8 @@ export function quotaBackAt(preset: string, now = Date.now()): number {
 
 const base = (url: string) => url.trim().replace(/\/+$/, '');
 
-/** The settings with `preset` in use, the current provider kept among the saved ones. */
-function switched(llm: LlmSettings, preset: string, resume?: LlmSettings['resume']): LlmSettings {
+/** The settings with `preset` in use, the current provider (key, model, proofreader) kept among the saved ones. */
+export function switched(llm: LlmSettings, preset: string, resume?: LlmSettings['resume']): LlmSettings {
   const p = LLM_PRESETS.find((x) => x.id === preset);
   const saved = { ...(llm.saved ?? {}), [llm.preset]: { apiKey: llm.apiKey, model: llm.model, baseUrl: llm.baseUrl, proofModel: llm.proofModel } };
   const back = saved[preset];

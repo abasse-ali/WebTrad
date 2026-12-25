@@ -3,6 +3,8 @@ export interface TranslateRequest {
   source: string;
   target: string;
   signal?: AbortSignal;
+  /** Who says each text, when known: words agree with them in the translation. */
+  who?: ({ speaker?: string; gender?: string } | undefined)[];
 }
 
 export interface TranslationEngine {

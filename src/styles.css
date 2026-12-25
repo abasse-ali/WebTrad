@@ -1956,14 +1956,14 @@ svg.spin {
   background: #121a2b;
   color: #f1f3f9;
   box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.5);
-  animation: rise 0.18s ease-out;
+  animation: rise-sheet 0.18s ease-out;
   --surface: #1c2538;
   --surface-2: #243048;
   --border: #2e3a54;
   --text: #f1f3f9;
   --muted: #96a0b5;
 }
-@keyframes rise {
+@keyframes rise-sheet {
   from {
     transform: translate(-50%, 30px);
     opacity: 0;

@@ -29,19 +29,26 @@ function BlockPreview({ page, bubble, view, options }: { page: Page; bubble: Bub
   const canvas = useRef<HTMLCanvasElement>(null);
   const [bitmap, setBitmap] = useState<Awaited<ReturnType<typeof decodeImage>> | null>(null);
 
+  // Decoded once for the page: decoded again each time the page was saved, the
+  // picture just closed was drawn once more, and the whole app went blank.
+  const blob = useRef(page.blob);
   useEffect(() => {
     let live = true;
     let decoded: Awaited<ReturnType<typeof decodeImage>> | null = null;
-    void decodeImage(page.blob).then((b) => {
-      decoded = b;
-      if (live) setBitmap(b);
-      else b.close();
-    });
+    decodeImage(blob.current).then(
+      (b) => {
+        decoded = b;
+        if (live) setBitmap(b);
+        else b.close();
+      },
+      () => undefined,
+    );
     return () => {
       live = false;
+      setBitmap(null);
       decoded?.close();
     };
-  }, [page.blob]);
+  }, [page.id]);
 
   useEffect(() => {
     const c = canvas.current;
@@ -231,6 +238,11 @@ export function BubbleSheet({ draft, page, layoutOptions, busy, t, onChange, onS
             <input type="checkbox" checked={Boolean(draft.hidden)} onChange={(e) => change({ ...draft, hidden: e.target.checked })} />
             <span>{t('bubble.keepOriginal')}</span>
           </label>
+          {draft.offset && (
+            <button className="btn small ghost" onClick={() => change({ ...draft, offset: undefined })}>
+              <Icon name="refresh" size={14} /> {t('bubble.resetPlace')}
+            </button>
+          )}
           <button className="btn danger ghost small" onClick={onDelete}>
             <Icon name="trash" size={16} /> {t('bubble.delete')}
           </button>

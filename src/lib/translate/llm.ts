@@ -6,6 +6,7 @@ import { mendCutWords, tidyTranslation } from '../text';
 import { logError, logInfo, logWarn, since } from '../log';
 import { LLM_PRESETS, getSettings } from '../settings';
 import type { LlmSettings } from '../types';
+import { aborted, pause, stoppable } from '../wait';
 import { TranslateError, type TranslationEngine } from './types';
 
 /**
@@ -249,11 +250,7 @@ export async function paceRequest(host: string, signal?: AbortSignal): Promise<v
       list.push(now);
       return;
     }
-    const wait = Math.max(list.length < limit ? last + gap - now : list[0] + 60_000 - now + 200, 50);
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, wait);
-      signal?.addEventListener('abort', () => (clearTimeout(timer), reject(new DOMException('Aborted', 'AbortError'))), { once: true });
-    });
+    await pause(Math.max(list.length < limit ? last + gap - now : list[0] + 60_000 - now + 200, 50), signal);
   }
 }
 
@@ -279,11 +276,7 @@ export function cooldownLeft(): number {
 
 async function waitForCooldown(host: string, signal?: AbortSignal): Promise<void> {
   const wait = (cooldowns.get(host) ?? 0) - Date.now();
-  if (wait <= 0) return;
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, wait);
-    signal?.addEventListener('abort', () => (clearTimeout(timer), reject(new DOMException('Aborted', 'AbortError'))), { once: true });
-  });
+  if (wait > 0) await pause(wait, signal);
 }
 
 /**
@@ -307,6 +300,7 @@ async function request(llm: LlmSettings, method: 'GET' | 'POST', path: string, b
   // (and its refusals) no longer slow the reading of the pages, which waited
   // on the same budget and the same pauses.
   const pace = model ? `${host}|${model}` : host;
+  if (signal?.aborted) throw aborted();
   // A rate limit was hit: every request waits for the provider's window to reset.
   await waitForCooldown(pace, signal);
   if (path === '/chat/completions') await paceRequest(pace, signal);
@@ -316,15 +310,24 @@ async function request(llm: LlmSettings, method: 'GET' | 'POST', path: string, b
   const images = JSON.stringify((body as { messages?: unknown } | undefined)?.messages ?? '').split('"type":"image_url"').length - 1;
   try {
     // A stream that trickles for a quarter of an hour blocks the whole page:
-    // past the deadline the request is given up and tried again.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`no complete answer after ${REQUEST_DEADLINE_MS / 1000} s`)), REQUEST_DEADLINE_MS);
-    });
+    // past the deadline the request is given up (closed, not only forgotten)
+    // and tried again. Stopped by the reader, it is no longer waited for
+    // either, even where the phone cannot cut it (the iPhone app).
+    const ctrl = new AbortController();
+    const stop = () => ctrl.abort();
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      stop();
+    }, REQUEST_DEADLINE_MS);
+    signal?.addEventListener('abort', stop, { once: true });
     try {
-      res = await Promise.race([call(method, `${baseOf(llm)}${path}`, authHeaders(llm), body, signal), deadline]);
+      res = await stoppable(call(method, `${baseOf(llm)}${path}`, authHeaders(llm), body, ctrl.signal), ctrl.signal);
+    } catch (err) {
+      throw late && !signal?.aborted ? new Error(`no complete answer after ${REQUEST_DEADLINE_MS / 1000} s`) : err;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
     }
   } catch (err) {
     if ((err as Error).name === 'AbortError') {
@@ -684,18 +687,24 @@ export function salvageItems(body: string): unknown[] {
 
 const SYSTEM_TRANSLATE = `You are an expert translator of manga, manhwa, manhua, webtoons and comics.
 You receive the text of the speech bubbles of one page, in reading order. The text comes from OCR and may contain recognition errors: infer the intended words. Lettering cuts words at the end of a line with a hyphen: two pieces such as "CON- FESSED" or "WEL- COME" are one word (confessed, welcome); a real compound word (part-time) or stuttering (I-I…) is not a cut.
+When a bubble tells who says it ("speaker", "gender"), agree words with that person's gender where the target language marks it (in French, a woman says "je suis prête").
 Translate every bubble naturally, the way a professional scanlation team would: short, spoken, faithful to tone and character voice. A sentence often runs over several bubbles: read them together so the translation flows in order. Translate the meaning, not word for word; rude stays rude, polite stays polite; keep the same form of address between the same characters. Keep names consistent, adapt interjections, do not add notes or explanations.
 Answer with JSON only: {"translations":[{"id":<id>,"text":"<translation>"}]} with exactly one entry per input id.`;
 
 export function llmEngine(llm: LlmSettings = getSettings().llm): TranslationEngine {
   return {
     id: 'llm',
-    async translate({ texts, source, target, signal }) {
+    async translate({ texts, source, target, signal, who }) {
       if (texts.length === 0) return [];
       const payload = {
         source_language: englishName(source),
         target_language: englishName(target),
-        bubbles: texts.map((text, i) => ({ id: i + 1, text })),
+        bubbles: texts.map((text, i) => ({
+          id: i + 1,
+          ...(who?.[i]?.speaker ? { speaker: who[i]!.speaker } : {}),
+          ...(who?.[i]?.gender ? { gender: who[i]!.gender } : {}),
+          text,
+        })),
       };
       const answer = await chat(
         llm,
@@ -968,6 +977,25 @@ Only list text that is really drawn in this image: never add, guess or continue 
 Answer with JSON only: {"source_language":"<code>","bubbles":[{"${key}":${box.replace(/ /g, '')},"kind":"dialogue|thought|narration|sign","speaker":"...","gender":"male|female|unknown","text":"...","translation":"..."}]} in reading order. List each piece of text once, one item per block of lettering: never split the lines of one block into several items, and never merge two separate blocks (two bubbles drawn touching or joined are two items). Return {"bubbles":[]} if there is no text.`;
 }
 
+/** The four numbers of a box, however the model wrote them: numbers, numbers in quotes, two corners. */
+export function boxOf(raw: unknown): number[] | null {
+  const flat: unknown[] | null = typeof raw === 'string' ? raw.match(/-?\d+(?:\.\d+)?/g) : Array.isArray(raw) ? raw.flat() : null;
+  if (!flat || flat.length !== 4) return null;
+  const out = flat.map((v) => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN));
+  return out.every(Number.isFinite) ? out : null;
+}
+
+/**
+ * Whether the boxes of an answer are in pixels of the image sent rather than
+ * from 0 to 1000: some go well past 1000, and nearly all fit in the image. A
+ * box a little over 1000 is a text at the edge, and one alone far outside a
+ * slip of the model: every other text of the page was moved for it.
+ */
+export function boxesInPixels(corners: { x: number; y: number }[], size?: { width: number; height: number }): boolean {
+  if (!size || !corners.some((c) => c.x > 1030 || c.y > 1030)) return false;
+  return corners.filter((c) => c.x <= size.width * 1.03 && c.y <= size.height * 1.03).length >= corners.length * 0.8;
+}
+
 /** Box order the configured provider is best at. */
 function boxOrderOf(llm: LlmSettings): 'yxyx' | 'xyxy' {
   return LLM_PRESETS.find((p) => p.id === llm.preset)?.boxOrder ?? 'yxyx';
@@ -1028,27 +1056,22 @@ export async function visionTranslate(
   const sourceLanguage = Array.isArray(parsed) ? undefined : parsed.source_language;
   const out: VisionBubble[] = [];
   type Item = { box_2d?: unknown; bbox_2d?: unknown; bbox?: unknown; box?: unknown; text?: unknown; translation?: unknown; kind?: unknown; type?: unknown; speaker?: unknown; gender?: unknown };
-  const boxes: { box: number[]; xyxy: boolean; item: Item }[] = [];
+  const boxes: { box: number[]; item: Item }[] = [];
   for (const raw of list) {
     const item = raw as Item;
     // Sound effects are left drawn as they are, whatever the model sent.
     if (/^(sfx|sound|onomatop)/i.test(String(item.kind ?? item.type ?? ''))) continue;
     // The key tells the order when the model picked its own habit.
     const xyxy = item.bbox_2d !== undefined || item.bbox !== undefined ? true : item.box_2d !== undefined ? false : order === 'xyxy';
-    const box = (item.box_2d ?? item.bbox_2d ?? item.bbox ?? item.box) as unknown;
-    if (!Array.isArray(box) || box.length !== 4 || !box.every((v) => typeof v === 'number')) continue;
-    boxes.push({ box: box as number[], xyxy, item });
+    const box = boxOf(item.box_2d ?? item.bbox_2d ?? item.bbox ?? item.box);
+    if (box) boxes.push({ box: xyxy ? [box[1], box[0], box[3], box[2]] : box, item });
   }
-  // Coordinates above 1000 are pixels of the image sent.
-  const inPixels = size !== undefined && boxes.some((b) => b.box.some((v) => v > 1000));
-  for (const { box, xyxy, item } of boxes) {
-    let [y0, x0, y1, x1] = xyxy ? [box[1], box[0], box[3], box[2]] : box;
-    if (inPixels && size) {
-      y0 = (y0 / size.height) * 1000;
-      y1 = (y1 / size.height) * 1000;
-      x0 = (x0 / size.width) * 1000;
-      x1 = (x1 / size.width) * 1000;
-    }
+  const inPixels = boxesInPixels(boxes.map(({ box }) => ({ y: Math.max(box[0], box[2]), x: Math.max(box[1], box[3]) })), size);
+  const ky = inPixels ? 1000 / size!.height : 1;
+  const kx = inPixels ? 1000 / size!.width : 1;
+  const within = (v: number) => Math.max(0, Math.min(1000, v));
+  for (const { box, item } of boxes) {
+    const [y0, x0, y1, x1] = [within(box[0] * ky), within(box[1] * kx), within(box[2] * ky), within(box[3] * kx)];
     if (y1 <= y0 || x1 <= x0) continue;
     // The same text at the same place, sent again and again by a model in a loop.
     // A word the lettering cut at a line end, given back in two pieces ("CON- FESSED"): whole again.

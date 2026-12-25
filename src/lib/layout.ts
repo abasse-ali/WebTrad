@@ -511,7 +511,7 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
   const capsSource = b.confidence !== undefined && isAllCaps(b.original);
   const key = JSON.stringify([
     b.x, b.y, b.w, b.h, b.area, b.room, b.shape, text, b.fill, b.color, b.fontScale, b.fontSize, b.outline, b.outlineColor, b.outlineWidth, b.slant, opts,
-    page.width, page.height, capsSource, b.rotation, b.align, b.vertical, b.seam, b.patchBox, b.patch?.length, b.patch?.slice(-24), b.roomy, b.caps,
+    page.width, page.height, capsSource, b.rotation, b.align, b.vertical, b.seam, b.patchBox, b.patch?.length, b.patch?.slice(-24), b.roomy, b.caps, b.offset,
   ]);
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
@@ -752,7 +752,7 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
     // letters (a bubble drawn again for a few per cent hid its tail and
     // looked redrawn for nothing).
     const wanted = Math.min(maxSize * 0.8, original * scale * 0.85);
-    if (best && bestSize < wanted && b.seam === undefined && b.shape.whole && b.shape.inset !== undefined && growable(b.shape, b)) {
+    if (best && bestSize < wanted && b.seam === undefined && !b.offset && b.shape.whole && b.shape.inset !== undefined && growable(b.shape, b)) {
       for (const k of [1.08, 1.16, 1.25]) {
         const g = grownShape(b.shape, k, page);
         let fit: ReturnType<typeof fitToShape> = null;
@@ -809,6 +809,8 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
     }
   }
   const pad0 = lineX ? 0 : padding;
+  // Moved by hand: lettered the same, elsewhere.
+  if (b.offset) area = { ...area, x: area.x + b.offset.x, y: area.y + b.offset.y };
 
   const layout: BubbleLayout = {
     erase,
