@@ -33,7 +33,7 @@ const SHARED = [
 ] as const satisfies readonly (keyof Bubble)[];
 
 /** Where the box of a text is shown while editing: moved with its translation. */
-export function placeOf(b: Bubble): Box {
+export function shownAt(b: Bubble): Box {
   return { x: b.x + (b.offset?.x ?? 0), y: b.y + (b.offset?.y ?? 0), w: b.w, h: b.h };
 }
 

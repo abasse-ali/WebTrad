@@ -3,7 +3,7 @@ import type { MessageKey, Translate } from '../i18n';
 import { useNearViewport } from '../hooks';
 import { INTERRUPTED } from '../lib/db';
 import { LINE_HEIGHT, layoutBubble, type BubbleLayout, type LayoutOptions } from '../lib/layout';
-import { placeOf } from '../lib/seams';
+import { shownAt } from '../lib/seams';
 import type { Box } from '../lib/text';
 import type { Bubble, Page } from '../lib/types';
 import { Icon } from './Icon';
@@ -148,7 +148,7 @@ function EditLayer({
     e.stopPropagation();
     (e.target as Element).setPointerCapture(e.pointerId);
     const p = toImage(e);
-    drag.current = { kind, id: b.id, x0: p.x, y0: p.y, orig: placeOf(b), moved: false };
+    drag.current = { kind, id: b.id, x0: p.x, y0: p.y, orig: shownAt(b), moved: false };
   };
 
   const onLayerDown = (e: ReactPointerEvent) => {
@@ -207,7 +207,7 @@ function EditLayer({
       }}
     >
       {bubbles.map((b, i) => {
-        const box = preview?.id === b.id ? preview.box : placeOf(b);
+        const box = preview?.id === b.id ? preview.box : shownAt(b);
         return (
           <div
             key={b.id}

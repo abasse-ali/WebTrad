@@ -10,7 +10,7 @@ import { covered, placeText, readBox, translateAgain } from '../lib/byhand';
 import { isImageUrl } from '../lib/importers';
 import { cancelChapter, startChapter, stopChapter, useJob } from '../lib/pipeline';
 import { clearPosition, loadPosition, savePosition, setLastRead, type ReadingPosition } from '../lib/progress';
-import { placeOf, twinChanges } from '../lib/seams';
+import { shownAt, twinChanges } from '../lib/seams';
 import { guessNextUrl, neighbours, seriesOf } from '../lib/series';
 import { quickImport } from '../lib/quick';
 import { batchRunning, downloadRest, nextUrlOf, useBatch } from '../lib/batch';
@@ -347,7 +347,7 @@ export function Reader({ id }: { id: string }) {
     const b = page?.bubbles.find((x) => x.id === bubbleId);
     if (!page || !b || !chapter) return;
     // The translation goes where the box is put; what was erased stays so.
-    const from = placeOf(b);
+    const from = shownAt(b);
     const moved: Bubble = resized
       ? { ...b, ...box, area: { ...box }, shape: undefined, room: undefined, offset: undefined }
       : { ...b, offset: { x: (b.offset?.x ?? 0) + box.x - from.x, y: (b.offset?.y ?? 0) + box.y - from.y } };
@@ -361,7 +361,7 @@ export function Reader({ id }: { id: string }) {
     await savePageBubbles(pageId, (bubbles) =>
       bubbles.map((x) => {
         // (Changed again meanwhile: left as it is.)
-        if (x.id !== b.id || JSON.stringify([placeOf(x), x.translation]) !== JSON.stringify([placeOf(moved), moved.translation])) return x;
+        if (x.id !== b.id || JSON.stringify([shownAt(x), x.translation]) !== JSON.stringify([shownAt(moved), moved.translation])) return x;
         return resized ? { ...x, patch, patchBox, fill } : placed;
       }),
     );
@@ -448,7 +448,7 @@ export function Reader({ id }: { id: string }) {
     setBusyIds((ids) => [...ids, d.id]);
     try {
       const page = await getPage(sel.pageId);
-      const place = placeOf(d);
+      const place = shownAt(d);
       const read = page ? await readBox({ ...page, bubbles: page.bubbles.filter((b) => b.id !== d.id) }, place, c) : [];
       const [next] = read.sort((a, b) => covered(b, place) * b.w * b.h - covered(a, place) * a.w * a.h);
       const { hidden, fontScale, seam } = d;

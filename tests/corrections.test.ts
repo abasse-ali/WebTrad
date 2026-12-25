@@ -12,7 +12,7 @@ vi.stubGlobal('document', page2d);
 const { alignOfLines, isLetteredCry, roomOnPage, shiftBubble, startChapter, stripsOf, translateLeftOut, withRoom } = await import('../src/lib/pipeline');
 const { bandAround, covered } = await import('../src/lib/byhand');
 const { layoutBubble } = await import('../src/lib/layout');
-const { placeOf, twinChanges, twinsOf } = await import('../src/lib/seams');
+const { shownAt, twinChanges, twinsOf } = await import('../src/lib/seams');
 const { boxOf, boxesInPixels, chat, visionTranslate } = await import('../src/lib/translate/llm');
 const { translateTexts } = await import('../src/lib/translate');
 const { getPages, saveChapter, savePages } = await import('../src/lib/db');
@@ -101,7 +101,7 @@ describe('a translation moved by hand', () => {
     expect(after.fontSize).toBe(before.fontSize);
     expect(after.lines).toEqual(before.lines);
     expect(after.erase).toEqual(before.erase);
-    expect(placeOf({ ...b, offset: { x: 30, y: -45 } })).toEqual({ x: 130, y: 155, w: 200, h: 60 });
+    expect(shownAt({ ...b, offset: { x: 30, y: -45 } })).toEqual({ x: 130, y: 155, w: 200, h: 60 });
   });
 });
 
@@ -283,5 +283,17 @@ describe('small slips', () => {
     expect(gemini).toMatchObject({ preset: 'gemini', apiKey: '', resume: undefined });
     expect(gemini.proofModel).toBeUndefined();
     expect(switched(gemini, 'nvidia')).toMatchObject({ preset: 'nvidia', apiKey: 'a', model: 'm1', proofModel: 'p1' });
+  });
+});
+
+describe('texts of the app', () => {
+  it('agree with the number', async () => {
+    const { translate } = await import('../src/i18n');
+    expect(translate('fr', 'missing.here', { n: 1 })).toBe('Il manque 1 page ici');
+    expect(translate('fr', 'missing.here', { n: 3 })).toBe('Il manque 3 pages ici');
+    expect(translate('fr', 'missing.import', { n: 1, total: 20 })).toBe('1 page sur 20 n’a pas voulu venir. L’app la redemandera toute seule après l’import.');
+    expect(translate('fr', 'batch.count', { done: 0 })).toBe('0 chapitre téléchargé');
+    expect(translate('en', 'batch.count', { done: 0 })).toBe('0 chapters downloaded');
+    expect(translate('en', 'missing.left', { n: 1 })).toBe('1 page still missing: the website does not give it for now.');
   });
 });
