@@ -29,7 +29,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: 
       window.location.reload();
     };
     return (
-      <div className="reader-missing crash" role="alert">
+      <div className="crash" role="alert">
         <h1>{t('crash.title')}</h1>
         <p>{t('crash.text')}</p>
         <button className="btn primary" onClick={() => reload()}>

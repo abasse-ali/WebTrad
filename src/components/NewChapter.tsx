@@ -231,6 +231,11 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
 
   return (
     <div className="new-chapter">
+      <div className="screen-bar">
+        <a className="round-btn" href="#/" aria-label={t('reader.back')}>
+          <Icon name="back" size={22} />
+        </a>
+      </div>
       <h1>{t('new.title')}</h1>
 
       <div className="tabs" role="tablist">
@@ -264,7 +269,7 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
           <strong>{t('new.drop')}</strong>
           <span className="muted small">{t('new.dropHint')}</span>
           <button
-            className="btn ghost small"
+            className="btn small"
             onClick={(e) => {
               e.stopPropagation();
               folderInput.current?.click();
@@ -344,7 +349,7 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
           <div className="section-head">
             <h2>{images.length === 1 ? t('new.image') : t('new.images', { n: images.length })}</h2>
             <button
-              className="btn ghost small"
+              className="chip"
               onClick={() => {
                 setImages([]);
                 setMissing([]);
@@ -367,7 +372,7 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
         </section>
       )}
 
-      <section className="options">
+      <section className="panel">
         <label className="field">
           <span>{t('new.chapterTitle')}</span>
           <input value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} placeholder={t('new.titlePlaceholder')} />
@@ -383,8 +388,8 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
             <LangSelect kind="target" value={target} onChange={setTarget} />
           </label>
         </div>
-        <p className="muted small">
-          {t('new.engine', { engine: engineLabel })} · <a href="#/settings">{t('nav.settings')}</a>
+        <p className="muted">
+          {t('new.engine', { engine: engineLabel })} · <a href="#/settings/translation">{t('nav.settings')}</a>
         </p>
         <label className="check">
           <input type="checkbox" checked={raw} onChange={(e) => setRaw(e.target.checked)} />
@@ -393,7 +398,7 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
             <small className="block muted">{t('new.raw.hint')}</small>
           </span>
         </label>
-        <button ref={startButton} className="btn primary big" disabled={images.length === 0 || busy !== null} onClick={start}>
+        <button ref={startButton} className="btn primary big wide" disabled={images.length === 0 || busy !== null} onClick={() => void start()}>
           <Icon name={raw ? 'play' : 'sparkles'} /> {t(raw ? 'new.startRaw' : 'new.start')}
         </button>
       </section>
@@ -449,7 +454,7 @@ function BookmarkHelp({ open, pageUrl }: { open: boolean; pageUrl: string | null
           <Icon name="download" size={14} /> WebTrad
         </a>
         <button className="btn small" onClick={() => void copy()}>
-          <Icon name={copied ? 'check' : 'link'} size={14} /> {copied ? t('bookmark.copied') : t('bookmark.copy')}
+          <Icon name={copied ? 'check' : 'copy'} size={16} /> {copied ? t('bookmark.copied') : t('bookmark.copy')}
         </button>
       </div>
       <p className="muted small">{t('bookmark.desktop')}</p>

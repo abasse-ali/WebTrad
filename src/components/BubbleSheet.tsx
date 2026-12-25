@@ -4,6 +4,7 @@ import { decodeImage } from '../lib/image';
 import { drawLayouts, layoutBubble, type LayoutOptions } from '../lib/layout';
 import type { Bubble, Page } from '../lib/types';
 import { Icon } from './Icon';
+import { Sheet } from './Sheet';
 
 interface Props {
   draft: Bubble;
@@ -107,12 +108,11 @@ export function BubbleSheet({ draft, page, layoutOptions, busy, t, onChange, onS
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) onSave();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onCancel, onSave]);
+  }, [onSave]);
 
   const change = (b: Bubble) => {
     setChanged(true);
@@ -132,33 +132,26 @@ export function BubbleSheet({ draft, page, layoutOptions, busy, t, onChange, onS
   const scale = draft.fontScale ?? 1;
 
   return (
-    <div className="sheet block-sheet" role="dialog" aria-modal="false" aria-label={t('block.title')}>
-      <div className="sheet-head">
-        <strong className="block-title">{t('block.title')}</strong>
-        <button className="round-btn" onClick={onCancel} aria-label={t('common.close')}>
-          <Icon name="close" size={20} />
-        </button>
-      </div>
-
+    <Sheet
+      title={t('block.title')}
+      onClose={onCancel}
+      className="block-sheet"
+      modal={false}
+      actions={
+        (changed || editing || more) && (
+          <button className="btn primary big" onClick={onSave} disabled={busy}>
+            <Icon name="check" size={20} /> {t('common.save')}
+          </button>
+        )
+      }
+    >
       {page && <BlockPreview page={page} bubble={draft} view={view} options={layoutOptions} />}
-
-      <p className="field-label">{t('reader.settings.view')}</p>
-      <div className="segmented wide pill-tabs" role="group">
+      <div className="segmented" role="group" aria-label={t('reader.settings.view')}>
         {(['translation', 'clean', 'original'] as const).map((v) => (
           <button key={v} className={view === v ? 'active' : ''} aria-pressed={view === v} onClick={() => setView(v)}>
             {t(`block.view.${v}`)}
           </button>
         ))}
-      </div>
-
-      <p className="field-label">{t('block.original')}</p>
-      <div className="block-row">
-        <p className="block-text" lang="und">
-          {draft.original || '—'}
-        </p>
-        <button className="btn small outline" onClick={() => void copy()} disabled={!draft.original}>
-          <Icon name={copied ? 'check' : 'copy'} size={16} /> {copied ? t('block.copied') : t('block.copy')}
-        </button>
       </div>
 
       <p className="field-label">{t('block.translation')}</p>
@@ -173,15 +166,25 @@ export function BubbleSheet({ draft, page, layoutOptions, busy, t, onChange, onS
         />
       ) : (
         <div className="block-row">
-          <p className="block-text">{draft.translation || '—'}</p>
-          <button className="btn small outline" onClick={() => setEditing(true)}>
+          <p className="block-text main">{draft.translation || '—'}</p>
+          <button className="btn small" onClick={() => setEditing(true)}>
             <Icon name="edit" size={16} /> {t('block.edit')}
           </button>
         </div>
       )}
 
+      <p className="field-label">{t('block.original')}</p>
+      <div className="block-row">
+        <p className="block-text" lang="und">
+          {draft.original || '—'}
+        </p>
+        <button className="btn small" onClick={() => void copy()} disabled={!draft.original}>
+          <Icon name={copied ? 'check' : 'copy'} size={16} /> {copied ? t('block.copied') : t('block.copy')}
+        </button>
+      </div>
+
       <button className="link-btn more-toggle" onClick={() => setMore((v) => !v)} aria-expanded={more}>
-        {t('block.more')} <Icon name={more ? 'toTop' : 'toBottom'} size={16} />
+        {t('block.more')} <Icon name="down" size={18} className={more ? 'turned' : undefined} />
       </button>
 
       {more && (
@@ -192,10 +195,10 @@ export function BubbleSheet({ draft, page, layoutOptions, busy, t, onChange, onS
           </label>
           <div className="row gap">
             <button className="btn small" disabled={busy || !draft.original.trim()} onClick={onRetranslate}>
-              <Icon name="refresh" size={14} /> {t('bubble.retranslate')}
+              {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="refresh" size={16} />} {t('bubble.retranslate')}
             </button>
-            <button className="btn small ghost" disabled={busy} onClick={onReocr}>
-              <Icon name="square" size={14} /> {t('bubble.reocr')}
+            <button className="btn small" disabled={busy} onClick={onReocr}>
+              <Icon name="scan" size={16} /> {t('bubble.reocr')}
             </button>
           </div>
           <div className="sheet-grid">
@@ -228,7 +231,7 @@ export function BubbleSheet({ draft, page, layoutOptions, busy, t, onChange, onS
                 <span>{t('bubble.textColor')}</span>
               </label>
               {draft.color && (
-                <button className="btn small ghost" onClick={() => change({ ...draft, color: undefined })}>
+                <button className="btn small" onClick={() => change({ ...draft, color: undefined })}>
                   {t('bubble.auto')}
                 </button>
               )}
@@ -238,28 +241,18 @@ export function BubbleSheet({ draft, page, layoutOptions, busy, t, onChange, onS
             <input type="checkbox" checked={Boolean(draft.hidden)} onChange={(e) => change({ ...draft, hidden: e.target.checked })} />
             <span>{t('bubble.keepOriginal')}</span>
           </label>
-          {draft.offset && (
-            <button className="btn small ghost" onClick={() => change({ ...draft, offset: undefined })}>
-              <Icon name="refresh" size={14} /> {t('bubble.resetPlace')}
+          <div className="row gap">
+            {draft.offset && (
+              <button className="btn small" onClick={() => change({ ...draft, offset: undefined })}>
+                <Icon name="refresh" size={16} /> {t('bubble.resetPlace')}
+              </button>
+            )}
+            <button className="btn danger small" onClick={onDelete}>
+              <Icon name="trash" size={16} /> {t('bubble.delete')}
             </button>
-          )}
-          <button className="btn danger ghost small" onClick={onDelete}>
-            <Icon name="trash" size={16} /> {t('bubble.delete')}
-          </button>
+          </div>
         </div>
       )}
-
-      {(changed || editing || more) && (
-        <div className="sheet-actions">
-          <span className="spacer" />
-          <button className="btn ghost" onClick={onCancel}>
-            {t('common.cancel')}
-          </button>
-          <button className="btn primary" onClick={onSave} disabled={busy}>
-            <Icon name="check" size={16} /> {t('common.save')}
-          </button>
-        </div>
-      )}
-    </div>
+    </Sheet>
   );
 }

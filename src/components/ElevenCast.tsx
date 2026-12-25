@@ -15,15 +15,11 @@ import {
 import { getSettings } from '../lib/settings';
 import { decode, playEffect, unlockStage } from '../lib/stage';
 import type { Chapter } from '../lib/types';
+import { hueOf } from './Cover';
 import { Icon } from './Icon';
+import { Sheet } from './Sheet';
 
 type Member = CastMember & { key: string };
-
-function hueOf(key: string): number {
-  let h = 0;
-  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) % 360;
-  return h;
-}
 
 /** One player for every sample heard in these dialogs (the previous one stops). */
 let player: HTMLAudioElement | null = null;
@@ -76,9 +72,22 @@ export function ElevenCast({ chapter, onClose, onPause }: { chapter: Chapter; on
   const genderLabel = (g?: string) => (g === 'female' ? 'F' : g === 'male' ? 'H' : '?');
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal cast-dialog" role="dialog" aria-modal="true" aria-label={t('reader.voice.cast.title')} onClick={(e) => e.stopPropagation()}>
-        <h2>{t('reader.voice.cast.title')}</h2>
+    <>
+      <Sheet
+        title={t('reader.voice.cast.title')}
+        onClose={onClose}
+        actions={
+          <button
+            className="btn"
+            onClick={() => {
+              resetVoices(chapter.title);
+              refresh();
+            }}
+          >
+            <Icon name="refresh" size={19} /> {t('reader.voice.cast.reset')}
+          </button>
+        }
+      >
         <ul className="cast-list eleven-cast">
           {members.map((m) => (
             <li key={m.key} style={{ '--hue': hueOf(m.key) } as CSSProperties}>
@@ -108,14 +117,14 @@ export function ElevenCast({ chapter, onClose, onPause }: { chapter: Chapter; on
                   {t('eleven.change')}
                 </button>
                 <button className="icon-btn" onClick={() => void hear(m)} disabled={busy !== null} aria-label={t('reader.voice.cast.hear')} title={t('reader.voice.cast.hear')}>
-                  {busy === m.key ? <span className="spinner" aria-hidden="true" /> : <Icon name="voice" size={16} />}
+                  {busy === m.key ? <span className="spinner" aria-hidden="true" /> : <Icon name="voice" size={18} />}
                 </button>
               </span>
             </li>
           ))}
         </ul>
         {members.length === 1 && <p className="muted small">{t('reader.voice.cast.empty')}</p>}
-        {error && <p className="error small">{error}</p>}
+        {error && <p className="notice error">{error}</p>}
         {credits && (
           <p className="muted small">
             {t('eleven.credits', { left: credits.left.toLocaleString(), limit: credits.limit.toLocaleString() })} ·{' '}
@@ -123,22 +132,7 @@ export function ElevenCast({ chapter, onClose, onPause }: { chapter: Chapter; on
           </p>
         )}
         <p className="muted small">{t('eleven.cast.hint')}</p>
-        <div className="sheet-actions">
-          <button
-            className="btn ghost"
-            onClick={() => {
-              resetVoices(chapter.title);
-              refresh();
-            }}
-          >
-            <Icon name="refresh" size={16} /> {t('reader.voice.cast.reset')}
-          </button>
-          <span className="spacer" />
-          <button className="btn primary" onClick={onClose}>
-            {t('common.close')}
-          </button>
-        </div>
-      </div>
+      </Sheet>
       {picking && (
         <VoicePicker
           chapter={chapter}
@@ -153,7 +147,7 @@ export function ElevenCast({ chapter, onClose, onPause }: { chapter: Chapter; on
           }}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -235,10 +229,8 @@ export function VoicePicker({
   const labels = (v: ElevenVoice) => [v.gender, v.age?.replace('_', ' '), v.accent, v.description].filter(Boolean).join(' · ');
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal cast-dialog voice-picker" role="dialog" aria-modal="true" aria-label={t('eleven.pick.title', { name })} onClick={(e) => e.stopPropagation()}>
-        <h2>{t('eleven.pick.title', { name })}</h2>
-        <div className="tabs" role="tablist">
+    <Sheet title={t('eleven.pick.title', { name })} onClose={onClose}>
+        <div className="segmented" role="tablist">
           {(['mine', 'library', 'design'] as Tab[]).map((x) => (
             <button key={x} role="tab" aria-selected={tab === x} className={tab === x ? 'active' : ''} onClick={() => setTab(x)}>
               {t(`eleven.tab.${x}`)}
@@ -256,7 +248,7 @@ export function VoicePicker({
                 </span>
                 {v.previewUrl && (
                   <button className="icon-btn" onClick={() => hearUrl(v.previewUrl!)} aria-label={t('reader.voice.cast.hear')}>
-                    <Icon name="play" size={16} />
+                    <Icon name="play" size={18} />
                   </button>
                 )}
                 <button className="btn small primary" onClick={() => onChosen({ id: v.id, name: v.name })}>
@@ -283,11 +275,12 @@ export function VoicePicker({
                 <option value="middle_aged">{t('eleven.lib.middle')}</option>
                 <option value="old">{t('eleven.lib.old')}</option>
               </select>
-              <label className="row small">
-                <input type="checkbox" checked={sameLanguage} onChange={(e) => setSameLanguage(e.target.checked)} /> {t('eleven.lib.sameLanguage')}
+              <label className="check">
+                <input type="checkbox" checked={sameLanguage} onChange={(e) => setSameLanguage(e.target.checked)} />
+                <span>{t('eleven.lib.sameLanguage')}</span>
               </label>
-              <button className="btn small primary" onClick={() => void lookUp()} disabled={loading}>
-                <Icon name="search" size={14} /> {t('eleven.lib.go')}
+              <button className="btn primary wide" onClick={() => void lookUp()} disabled={loading}>
+                <Icon name="search" size={19} /> {t('eleven.lib.go')}
               </button>
             </div>
             {slotsFull && <p className="muted small">{t('eleven.slotsFull')}</p>}
@@ -300,7 +293,7 @@ export function VoicePicker({
                   </span>
                   {v.previewUrl && (
                     <button className="icon-btn" onClick={() => hearUrl(v.previewUrl!)} aria-label={t('reader.voice.cast.hear')}>
-                      <Icon name="play" size={16} />
+                      <Icon name="play" size={18} />
                     </button>
                   )}
                   <button
@@ -330,8 +323,8 @@ export function VoicePicker({
               <textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
             </label>
             <p className="muted small">{t('eleven.design.hint')}</p>
-            <button className="btn primary" disabled={loading || description.trim().length < 10} onClick={() => void run(async () => setDesigns((await designVoices(key, description)).previews))}>
-              <Icon name="sparkles" size={16} /> {t('eleven.design.go')}
+            <button className="btn primary wide" disabled={loading || description.trim().length < 10} onClick={() => void run(async () => setDesigns((await designVoices(key, description)).previews))}>
+              <Icon name="sparkles" size={19} /> {t('eleven.design.go')}
             </button>
             <ul className="voice-results">
               {designs?.map((d, i) => (
@@ -340,7 +333,7 @@ export function VoicePicker({
                     <strong>{t('eleven.design.option', { n: i + 1 })}</strong>
                   </span>
                   <button className="icon-btn" onClick={() => hearUrl(d.sample)} aria-label={t('reader.voice.cast.hear')}>
-                    <Icon name="play" size={16} />
+                    <Icon name="play" size={18} />
                   </button>
                   <button
                     className="btn small primary"
@@ -362,18 +355,11 @@ export function VoicePicker({
         )}
 
         {loading && (
-          <p className="muted small">
+          <p className="muted row gap">
             <span className="spinner" aria-hidden="true" /> {t('common.loading')}
           </p>
         )}
-        {error && <p className="error small">{error}</p>}
-        <div className="sheet-actions">
-          <span className="spacer" />
-          <button className="btn" onClick={onClose}>
-            {t('common.close')}
-          </button>
-        </div>
-      </div>
-    </div>
+        {error && <p className="notice error">{error}</p>}
+    </Sheet>
   );
 }

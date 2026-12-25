@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatBytes, useT, type MessageKey } from '../i18n';
 import { useChapter, useDismiss } from '../hooks';
 import { completeChapter, completeOnOpen, forgetMissing, gapsIn, useCompletion } from '../lib/complete';
@@ -21,12 +21,13 @@ import { navigate } from '../router';
 import { SPEED_LEVELS, clampSpeed, useAutoScroll } from '../lib/autoscroll';
 import { VOLUME_STEPS, glideBy } from '../lib/glide';
 import { BubbleSheet } from './BubbleSheet';
-import { Modal as Sheet } from './AddSheet';
-import { UsageMeter } from './UsageMeter';
+import { Cover } from './Cover';
 import { Icon } from './Icon';
 import { LangSelect } from './LangSelect';
 import { PageView } from './PageView';
 import { ReadAloud } from './ReadAloud';
+import { Sheet } from './Sheet';
+import { UsageMeter } from './UsageMeter';
 import { unlockSpeech } from '../lib/voices';
 import { unlockStage } from '../lib/stage';
 import { arrived, openedByVoice } from '../lib/voicerun';
@@ -574,11 +575,10 @@ export function Reader({ id }: { id: string }) {
   const progress = running && job && job.total > 0 ? (job.done + job.failed) / job.total : 0;
   const hasStatus = running || (pending > 0 && Boolean(pages)) || exporting !== null || notice !== null || editing || (chapter?.raw === true && !running);
   // Anything the reader must see or is interacting with keeps the bar in place.
-  const pinned = editing || menuOpen || langOpen || renameOpen || exportOpen || draft !== null || exporting !== null || attention;
-  const hidden = barHidden && !pinned;
+  const open = editing || menuOpen || viewOpen || langOpen || renameOpen || exportOpen || draft !== null;
+  const hidden = barHidden && !open && exporting === null && !attention;
   // The page does not move under an open menu, dialog or bubble editor.
-  const busy = editing || menuOpen || langOpen || renameOpen || exportOpen || draft !== null;
-  useAutoScroll(auto === 'play' && !busy && Boolean(pages?.length), settings.scrollSpeed, () => setAuto('off'));
+  useAutoScroll(auto === 'play' && !open && Boolean(pages?.length), settings.scrollSpeed, () => setAuto('off'));
   const speed = clampSpeed(settings.scrollSpeed);
 
   if (chapter === null) {
@@ -592,8 +592,13 @@ export function Reader({ id }: { id: string }) {
     );
   }
 
+  const named = chapter && seriesOf(chapter.title);
+  const nameOf = (c: Chapter) => {
+    const { number } = seriesOf(c.title);
+    return number !== null ? t('library.series.chapter', { number }) : c.title;
+  };
   // Back to the page of the series when the chapter has one, else to the library.
-  const seriesKey = chapter ? seriesOf(chapter.title).key : '';
+  const seriesKey = named?.key;
   const home = seriesKey && (siblings.previous || siblings.next) ? `/series/${encodeURIComponent(`s:${seriesKey}`)}` : '/';
 
   // Next chapter: already in the library, or to import from the source website.
@@ -659,121 +664,111 @@ export function Reader({ id }: { id: string }) {
     <div className={`reader mode-${mode} ${editing ? 'editing' : ''}`}>
       <div className={`reader-top ${hidden ? 'hidden' : ''} ${running ? 'running' : ''}`}>
         <header className="reader-bar">
-          <button className="icon-btn" onClick={() => navigate(home)} title={t('reader.back')} aria-label={t('reader.back')}>
-            <Icon name="back" />
+          <button className="round-btn" onClick={() => navigate(home)} title={t('reader.back')} aria-label={t('reader.back')}>
+            <Icon name="back" size={22} />
           </button>
-          <div className="reader-title">
-            {(() => {
-              const ref = chapter ? seriesOf(chapter.title) : null;
-              return ref && ref.key && ref.number !== null ? (
-                <>
-                  <small title={chapter?.title}>{ref.name}</small>
-                  <strong>{t('library.series.chapter', { number: ref.number })}</strong>
-                </>
-              ) : (
-                <strong title={chapter?.title}>{chapter?.title ?? '…'}</strong>
-              );
-            })()}
+          <div className="reader-title glass">
+            {named && named.key && named.number !== null ? (
+              <>
+                <small title={chapter?.title}>{named.name}</small>
+                <strong>{t('library.series.chapter', { number: named.number })}</strong>
+              </>
+            ) : (
+              <strong title={chapter?.title}>{chapter?.title ?? '…'}</strong>
+            )}
           </div>
-          {!editing && (
+          <div className="glass-group">
+            {!editing && (
+              <button
+                className={`icon-btn ${voiceOn ? 'on' : ''}`}
+                aria-label={voiceOn ? t('reader.voice.close') : t('reader.voice.on')}
+                aria-pressed={voiceOn}
+                title={voiceOn ? t('reader.voice.close') : t('reader.voice.on')}
+                onClick={() => (voiceOn ? setVoiceOn(false) : startVoice())}
+                disabled={!pages?.length}
+              >
+                <Icon name="voice" size={21} />
+              </button>
+            )}
             <button
-              className={`icon-btn ${voiceOn ? 'on' : ''}`}
-              aria-label={voiceOn ? t('reader.voice.close') : t('reader.voice.on')}
-              aria-pressed={voiceOn}
-              title={voiceOn ? t('reader.voice.close') : t('reader.voice.on')}
-              onClick={() => (voiceOn ? setVoiceOn(false) : startVoice())}
-              disabled={!pages?.length}
+              className={`icon-btn ${editing ? 'on' : ''}`}
+              aria-label={editing ? t('reader.editDone') : t('reader.edit')}
+              aria-pressed={editing}
+              title={editing ? t('reader.editDone') : t('reader.edit')}
+              onClick={() => {
+                setEditing((v) => !v);
+                setDrawing(false);
+                if (mode === 'original') setMode('translated');
+              }}
             >
-              <Icon name="voice" size={20} />
+              <Icon name={editing ? 'check' : 'edit'} size={20} />
             </button>
-          )}
-          <button
-            className={`icon-btn ${editing ? 'on' : ''}`}
-            aria-label={editing ? t('reader.editDone') : t('reader.edit')}
-            aria-pressed={editing}
-            title={editing ? t('reader.editDone') : t('reader.edit')}
-            onClick={() => {
-              setEditing((v) => !v);
-              setDrawing(false);
-              if (mode === 'original') setMode('translated');
-            }}
-          >
-            <Icon name={editing ? 'check' : 'edit'} size={20} />
-          </button>
-          <div className="menu-wrap" ref={menuRef}>
             <button
               className="icon-btn"
-              onClick={() => setMenuOpen((v) => !v)}
+              // (The press on it already closed an open menu.)
+              onClick={() => Date.now() - lastDismiss.current > 400 && setMenuOpen((v) => !v)}
               aria-label={t('reader.menu')}
               aria-expanded={menuOpen}
               title={t('reader.menu')}
             >
-              <Icon name="more" />
+              <Icon name="more" size={22} />
             </button>
-            {menuOpen && (
-              <div className="menu" role="menu">
-                <button role="menuitem" onClick={() => (setMenuOpen(false), setExportOpen(true))} disabled={!pages?.length}>
-                  <Icon name="download" size={16} /> {t('reader.export')}
+          </div>
+          {menuOpen && (
+            <div className="menu" role="menu" ref={menuRef}>
+              <div className="menu-tiles">
+                <button role="menuitem" onClick={() => (setMenuOpen(false), voiceOn ? setVoiceOn(false) : startVoice())} disabled={!pages?.length} aria-label={voiceOn ? t('reader.voice.close') : t('reader.voice.on')}>
+                  <Icon name={voiceOn ? 'stop' : 'voice'} size={22} /> {t(voiceOn ? 'reader.tile.stop' : 'reader.tile.voice')}
                 </button>
-                <button role="menuitem" onClick={downloadCurrentPage} disabled={!pages?.length}>
-                  <Icon name="image" size={16} /> {t('reader.downloadPage')}
+                <button role="menuitem" onClick={() => (setMenuOpen(false), setVoiceOn(false), setAuto(auto === 'off' ? 'play' : 'off'))} disabled={!pages?.length} aria-label={auto === 'off' ? t('reader.auto.on') : t('reader.auto.off')}>
+                  <Icon name={auto === 'off' ? 'scroll' : 'stop'} size={22} /> {t(auto === 'off' ? 'reader.tile.scroll' : 'reader.tile.stop')}
                 </button>
-                <button role="menuitem" onClick={retranslateAll} disabled={running}>
-                  <Icon name="refresh" size={16} /> {t('reader.retranslate')}
-                </button>
-                <button role="menuitem" onClick={proofreadAll} disabled={running}>
-                  <Icon name="check" size={16} /> {t('reader.proofread')}
-                </button>
-                {chapter?.origin && !isImageUrl(chapter.origin) && (
-                  <button role="menuitem" onClick={() => void checkPages()} disabled={completion.running}>
-                    <Icon name="image" size={16} /> {t('missing.check')}
-                  </button>
-                )}
-                <button role="menuitem" onClick={reanalyseAll}>
-                  <Icon name="sparkles" size={16} /> {t('reader.reanalyse')}
-                </button>
-                {chapter && nextUrlOf(chapter) && (
-                  <button role="menuitem" onClick={() => (setMenuOpen(false), void downloadRest(chapter))} disabled={batchRunning()}>
-                    <Icon name="library" size={16} /> {t('batch.button')}
-                  </button>
-                )}
-                <button role="menuitem" onClick={() => (setMenuOpen(false), voiceOn ? setVoiceOn(false) : startVoice())} disabled={!pages?.length}>
-                  <Icon name="voice" size={16} /> {voiceOn ? t('reader.voice.close') : t('reader.voice.on')}
-                </button>
-                <button role="menuitem" onClick={() => (setMenuOpen(false), setVoiceOn(false), setAuto(auto === 'off' ? 'play' : 'off'))} disabled={!pages?.length}>
-                  <Icon name="scroll" size={16} /> {auto === 'off' ? t('reader.auto.on') : t('reader.auto.off')}
-                </button>
-                <button role="menuitem" onClick={() => (setMenuOpen(false), setLangOpen(true))}>
-                  <Icon name="globe" size={16} /> {t('reader.languages')}
-                </button>
-                <button role="menuitem" onClick={() => (setMenuOpen(false), setRenameOpen(true))}>
-                  <Icon name="edit" size={16} /> {t('reader.rename')}
-                </button>
-                <button role="menuitem" className="danger" onClick={removeChapter}>
-                  <Icon name="trash" size={16} /> {t('reader.delete')}
+                <button role="menuitem" onClick={() => (setMenuOpen(false), setLangOpen(true))} aria-label={t('reader.languages')}>
+                  <Icon name="globe" size={22} /> {t('reader.tile.languages')}
                 </button>
               </div>
-            )}
-          </div>
-        </header>
-        <div className="reader-modes">
-          <div className="segmented" role="group">
-            {(['translated', 'original', 'compare'] as const).map((m) => (
-              <button key={m} className={mode === m ? 'active' : ''} aria-pressed={mode === m} onClick={() => setMode(m)}>
-                {t(`reader.mode.${m}`)}
+              <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), setViewOpen(true))}>
+                <Icon name="text" size={20} /> {t('reader.settings')}
               </button>
-            ))}
-          </div>
-          {chapter && (
-            <button className="chip" onClick={() => setLangOpen(true)} title={t('reader.languages')}>
-              <Icon name="globe" size={14} />
-              {chapter.sourceLang === 'auto' ? '…' : chapter.sourceLang.toUpperCase().slice(0, 2)} → {chapter.targetLang.toUpperCase().slice(0, 2)}
-            </button>
+              <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), setExportOpen(true))} disabled={!pages?.length}>
+                <Icon name="download" size={20} /> {t('reader.export')}
+              </button>
+              <button className="sheet-item" role="menuitem" onClick={() => void downloadCurrentPage()} disabled={!pages?.length}>
+                <Icon name="image" size={20} /> {t('reader.downloadPage')}
+              </button>
+              {chapter && nextUrlOf(chapter) && (
+                <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), void downloadRest(chapter))} disabled={batchRunning()}>
+                  <Icon name="library" size={20} /> {t('batch.button')}
+                </button>
+              )}
+              <hr />
+              <button className="sheet-item" role="menuitem" onClick={retranslateAll} disabled={running}>
+                <Icon name="refresh" size={20} /> {t('reader.retranslate')}
+              </button>
+              <button className="sheet-item" role="menuitem" onClick={proofreadAll} disabled={running}>
+                <Icon name="check" size={20} /> {t('reader.proofread')}
+              </button>
+              {chapter?.origin && !isImageUrl(chapter.origin) && (
+                <button className="sheet-item" role="menuitem" onClick={() => void checkPages()} disabled={completion.running}>
+                  <Icon name="scan" size={20} /> {t('missing.check')}
+                </button>
+              )}
+              <button className="sheet-item" role="menuitem" onClick={() => void reanalyseAll()}>
+                <Icon name="sparkles" size={20} /> {t('reader.reanalyse')}
+              </button>
+              <hr />
+              <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), setRenameOpen(true))}>
+                <Icon name="edit" size={20} /> {t('reader.rename')}
+              </button>
+              <button className="sheet-item danger" role="menuitem" onClick={() => void removeChapter()}>
+                <Icon name="trash" size={20} /> {t('reader.delete')}
+              </button>
+            </div>
           )}
-        </div>
+        </header>
 
         {hasStatus && (
-          <div className="reader-status" role="status">
+          <div className="reader-status glass" role="status">
             {chapter?.raw && !running && (
               <span className="row gap">
                 {chapter.sameLanguage ? t('reader.raw.same', { lang: displayName(chapter.targetLang, settings.uiLang) }) : t('reader.raw')}
@@ -847,21 +842,26 @@ export function Reader({ id }: { id: string }) {
         )}
         {chapter && pages && pages.length > 0 && !editing && (
           <footer className={`chapter-end ${voiceOn ? 'with-voice' : ''}`}>
-            <p className="chapter-end-label">{t('reader.end.title')}</p>
+            <p className="muted">{t('reader.end.title')}</p>
             <h2>{chapter.title}</h2>
             <div className="chapter-end-actions">
               {siblings.next && (
-                <a className="btn primary big" href={`#/read/${encodeURIComponent(siblings.next.id)}`}>
+                <a className="next-up" href={`#/read/${encodeURIComponent(siblings.next.id)}`}>
+                  <span className="next-cover">
+                    <Cover src={siblings.next.seriesCover ?? siblings.next.cover} name={siblings.next.title} />
+                  </span>
                   <span className="stack">
                     <span>{t('reader.end.next')}</span>
-                    <small>{siblings.next.title}</small>
+                    <strong>{nameOf(siblings.next)}</strong>
                   </span>
-                  <Icon name="forward" />
+                  <span className="play-disc">
+                    <Icon name="play" size={24} />
+                  </span>
                 </a>
               )}
               {nextImport && (
                 <a
-                  className="btn primary big"
+                  className="next-up"
                   href={`#/new?url=${encodeURIComponent(nextImport)}`}
                   onClick={(e) => {
                     // Like a reading app: straight to the next chapter, translated as it opens.
@@ -869,34 +869,37 @@ export function Reader({ id }: { id: string }) {
                     void quickImport(nextImport, { raw: chapter?.raw });
                   }}
                 >
-                  <Icon name="download" />
+                  <span className="next-cover">
+                    <Cover src={chapter.seriesCover ?? chapter.cover} name={chapter.title} />
+                  </span>
                   <span className="stack">
-                    <span>{t('reader.end.import')}</span>
-                    <small>{shortUrl(nextImport)}</small>
+                    <span>{shortUrl(nextImport)}</span>
+                    <strong>{t('reader.end.import')}</strong>
+                  </span>
+                  <span className="play-disc">
+                    <Icon name="download" size={24} />
                   </span>
                 </a>
               )}
-              {chapter && nextUrlOf(chapter) && (
+              {nextUrlOf(chapter) && (
                 <button className="btn big" disabled={batch?.running === true} onClick={() => void downloadRest(chapter)}>
-                  <Icon name="library" />
+                  <Icon name="library" size={22} />
                   <span className="stack">
                     <span>{t('batch.button')}</span>
                     <small>{t(chapter.raw ? 'batch.button.raw' : 'batch.button.hint')}</small>
                   </span>
                 </button>
               )}
-              {siblings.previous && (
-                <a className="btn ghost" href={`#/read/${encodeURIComponent(siblings.previous.id)}`}>
-                  <Icon name="back" size={16} />
-                  <span className="stack">
-                    <span>{t('reader.end.previous')}</span>
-                    <small>{siblings.previous.title}</small>
-                  </span>
+              <div className="end-links">
+                {siblings.previous && (
+                  <a className="btn" href={`#/read/${encodeURIComponent(siblings.previous.id)}`} aria-label={`${t('reader.end.previous')} : ${siblings.previous.title}`}>
+                    <Icon name="back" size={18} /> {t('reader.end.previous.short')}
+                  </a>
+                )}
+                <a className="btn" href="#/">
+                  <Icon name="library" size={18} /> {t('reader.back')}
                 </a>
-              )}
-              <a className="btn ghost" href="#/">
-                <Icon name="library" size={16} /> {t('reader.back')}
-              </a>
+              </div>
             </div>
             <p className="muted small">{t('reader.tapHint')}</p>
           </footer>
@@ -904,65 +907,64 @@ export function Reader({ id }: { id: string }) {
       </main>
 
       {pages && pages.length > 0 && !editing && !draft && !voiceOn && auto === 'off' && (
-        <div className={`reader-foot ${hidden ? 'hidden' : ''}`}>
+        <div className={`reader-foot glass ${hidden ? 'hidden' : ''}`} inert={hidden}>
           <span className="foot-count">
+            {running && <span className="spinner" aria-label={t('reader.translating', { done: job?.done ?? 0, total: job?.total ?? pages.length })} />}
             {Math.min(current, pages.length - 1) + 1} / {pages.length}
           </span>
-          <input
-            type="range"
-            className="foot-slider"
-            min={1}
-            max={pages.length}
-            value={Math.min(current, pages.length - 1) + 1}
-            aria-label={t('reader.page')}
-            tabIndex={hidden ? -1 : 0}
-            onChange={(e) => {
-              const i = Number(e.target.value) - 1;
-              setCurrent(i);
-              document.getElementById(`page-${pages[i]?.index ?? i}`)?.scrollIntoView({ block: 'start' });
-            }}
-          />
-          {running && <span className="spinner" aria-label={t('reader.translating', { done: job?.done ?? 0, total: job?.total ?? pages.length })} />}
-          <button className="icon-btn" onClick={() => setViewOpen(true)} aria-label={t('reader.settings')} title={t('reader.settings')} tabIndex={hidden ? -1 : 0}>
-            <Icon name="settings" size={22} />
-          </button>
+          <div className="foot-place">
+            <button className="icon-btn" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label={t('reader.toTop')} title={t('reader.toTop')}>
+              <Icon name="toTop" size={20} />
+            </button>
+            <input
+              type="range"
+              min={1}
+              max={pages.length}
+              value={Math.min(current, pages.length - 1) + 1}
+              aria-label={t('reader.page')}
+              onChange={(e) => {
+                const i = Number(e.target.value) - 1;
+                setCurrent(i);
+                document.getElementById(`page-${pages[i]?.index ?? i}`)?.scrollIntoView({ block: 'start' });
+              }}
+            />
+            <button
+              className="icon-btn"
+              onClick={() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' })}
+              aria-label={t('reader.toBottom')}
+              title={t('reader.toBottom')}
+            >
+              <Icon name="toBottom" size={20} />
+            </button>
+          </div>
+          <div className="foot-modes">
+            <ModeSwitch mode={mode} onMode={setMode} />
+            <button className="icon-btn" onClick={() => setViewOpen(true)} aria-label={t('reader.settings')} title={t('reader.settings')}>
+              <Icon name="text" size={22} />
+            </button>
+          </div>
         </div>
       )}
-      {viewOpen && <ReaderSettings mode={mode} onMode={setMode} onClose={() => setViewOpen(false)} />}
-
-      {pages && pages.length > 0 && !editing && !draft && !voiceOn && auto === 'off' && (
-        <div className={`reader-jump ${hidden ? 'hidden' : ''}`} role="group">
-          <button
-            className="icon-btn"
-            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-            aria-label={t('reader.toTop')}
-            title={t('reader.toTop')}
-            tabIndex={hidden ? -1 : 0}
-          >
-            <Icon name="toTop" size={20} />
-          </button>
-          <button
-            className="icon-btn"
-            onClick={() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' })}
-            aria-label={t('reader.toBottom')}
-            title={t('reader.toBottom')}
-            tabIndex={hidden ? -1 : 0}
-          >
-            <Icon name="toBottom" size={20} />
-          </button>
-        </div>
+      {viewOpen && (
+        <ReaderSettings
+          mode={mode}
+          onMode={setMode}
+          languages={chapter && `${chapter.sourceLang === 'auto' ? t('lang.detecting') : displayName(chapter.sourceLang, settings.uiLang)} → ${displayName(chapter.targetLang, settings.uiLang)}`}
+          onLanguages={() => (setViewOpen(false), setLangOpen(true))}
+          onClose={() => setViewOpen(false)}
+        />
       )}
 
       {auto !== 'off' && !editing && !draft && (
-        <div className={`auto-bar ${auto === 'play' ? 'playing' : ''}`} role="group" aria-label={t('reader.auto.on')}>
+        <div className={`auto-bar glass ${auto === 'play' ? 'playing' : ''}`} role="group" aria-label={t('reader.auto.on')}>
           <button className="icon-btn" onClick={() => changeSpeed(-1)} disabled={speed <= 1} aria-label={t('reader.auto.slower')} title={t('reader.auto.slower')}>
-            <Icon name="minus" size={18} />
+            <Icon name="minus" size={20} />
           </button>
           <span className="auto-speed" aria-live="polite" aria-label={t('reader.auto.speed', { level: speed })}>
             {speed}
           </span>
           <button className="icon-btn" onClick={() => changeSpeed(1)} disabled={speed >= SPEED_LEVELS} aria-label={t('reader.auto.faster')} title={t('reader.auto.faster')}>
-            <Icon name="plus" size={18} />
+            <Icon name="plus" size={20} />
           </button>
           <button
             className="icon-btn main"
@@ -970,10 +972,10 @@ export function Reader({ id }: { id: string }) {
             aria-label={auto === 'play' ? t('reader.auto.pause') : t('reader.auto.play')}
             title={auto === 'play' ? t('reader.auto.pause') : t('reader.auto.play')}
           >
-            <Icon name={auto === 'play' ? 'pause' : 'play'} size={18} />
+            <Icon name={auto === 'play' ? 'pause' : 'play'} size={22} />
           </button>
           <button className="icon-btn" onClick={() => setAuto('off')} aria-label={t('reader.auto.close')} title={t('reader.auto.close')}>
-            <Icon name="close" size={18} />
+            <Icon name="close" size={20} />
           </button>
         </div>
       )}
@@ -1025,18 +1027,6 @@ function shortUrl(url: string): string {
   }
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const ref = useDismiss<HTMLDivElement>(true, onClose);
-  return (
-    <div className="modal-backdrop">
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={ref}>
-        <h2>{title}</h2>
-        {children}
-      </div>
-    </div>
-  );
-}
-
 function ExportDialog({
   pageCount,
   initialMode,
@@ -1052,7 +1042,15 @@ function ExportDialog({
   const [exportMode, setExportMode] = useState<ExportMode>(initialMode);
   const [format, setFormat] = useState<ExportFormat>('images');
   return (
-    <Modal title={t('export.title')} onClose={onClose}>
+    <Sheet
+      title={t('export.title')}
+      onClose={onClose}
+      actions={
+        <button className="btn primary big" onClick={() => onExport(exportMode, format)}>
+          <Icon name="download" size={20} /> {t('export.go')}
+        </button>
+      }
+    >
       <fieldset className="choices">
         <legend>{t('export.content')}</legend>
         {(['translated', 'compare'] as const).map((m) => (
@@ -1077,16 +1075,7 @@ function ExportDialog({
           </label>
         ))}
       </fieldset>
-      <div className="sheet-actions">
-        <span className="spacer" />
-        <button className="btn ghost" onClick={onClose}>
-          {t('common.cancel')}
-        </button>
-        <button className="btn primary" onClick={() => onExport(exportMode, format)}>
-          <Icon name="download" size={16} /> {t('export.go')}
-        </button>
-      </div>
-    </Modal>
+    </Sheet>
   );
 }
 
@@ -1094,8 +1083,17 @@ function RenameDialog({ title, onSave, onClose }: { title: string; onSave: (titl
   const t = useT();
   const [value, setValue] = useState(title);
   return (
-    <Modal title={t('reader.rename')} onClose={onClose}>
+    <Sheet
+      title={t('reader.rename')}
+      onClose={onClose}
+      actions={
+        <button type="submit" form="rename" className="btn primary big" disabled={!value.trim()}>
+          {t('common.save')}
+        </button>
+      }
+    >
       <form
+        id="rename"
         onSubmit={(e) => {
           e.preventDefault();
           onSave(value);
@@ -1105,17 +1103,8 @@ function RenameDialog({ title, onSave, onClose }: { title: string; onSave: (titl
           <span>{t('new.chapterTitle')}</span>
           <input value={value} autoFocus maxLength={120} onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.target.select()} />
         </label>
-        <div className="sheet-actions">
-          <span className="spacer" />
-          <button type="button" className="btn ghost" onClick={onClose}>
-            {t('common.cancel')}
-          </button>
-          <button type="submit" className="btn primary" disabled={!value.trim()}>
-            {t('common.save')}
-          </button>
-        </div>
       </form>
-    </Modal>
+    </Sheet>
   );
 }
 
@@ -1134,7 +1123,15 @@ function LanguageDialog({
   const [s, setS] = useState(source);
   const [tg, setTg] = useState(target);
   return (
-    <Modal title={t('reader.languages')} onClose={onClose}>
+    <Sheet
+      title={t('reader.languages')}
+      onClose={onClose}
+      actions={
+        <button className="btn primary big" onClick={() => onApply(s, tg)} disabled={s === source && tg === target}>
+          {t('reader.applyLanguages')}
+        </button>
+      }
+    >
       <label className="field">
         <span>{t('common.from')}</span>
         <LangSelect kind="source" value={s} onChange={setS} />
@@ -1143,43 +1140,54 @@ function LanguageDialog({
         <span>{t('common.to')}</span>
         <LangSelect kind="target" value={tg} onChange={setTg} />
       </label>
-      <div className="sheet-actions">
-        <span className="spacer" />
-        <button className="btn ghost" onClick={onClose}>
-          {t('common.cancel')}
+    </Sheet>
+  );
+}
+
+/** The page as translated, as drawn, or both side by side. */
+function ModeSwitch({ mode, onMode }: { mode: ReaderMode; onMode: (m: ReaderMode) => void }) {
+  const t = useT();
+  return (
+    <div className="segmented" role="group" aria-label={t('reader.settings.view')}>
+      {(['translated', 'original', 'compare'] as const).map((m) => (
+        <button key={m} className={mode === m ? 'active' : ''} aria-pressed={mode === m} onClick={() => onMode(m)}>
+          {t(`reader.mode.${m}`)}
         </button>
-        <button className="btn primary" onClick={() => onApply(s, tg)} disabled={s === source && tg === target}>
-          {t('reader.applyLanguages')}
-        </button>
-      </div>
-    </Modal>
+      ))}
+    </div>
   );
 }
 
 /** "Reader settings": what the page shows, and how the translation is lettered. */
-function ReaderSettings({ mode, onMode, onClose }: { mode: 'translated' | 'original' | 'compare'; onMode: (m: 'translated' | 'original' | 'compare') => void; onClose: () => void }) {
+function ReaderSettings({
+  mode,
+  onMode,
+  languages,
+  onLanguages,
+  onClose,
+}: {
+  mode: ReaderMode;
+  onMode: (m: ReaderMode) => void;
+  languages: string | undefined;
+  onLanguages: () => void;
+  onClose: () => void;
+}) {
   const t = useT();
   const settings = useSettings();
   return (
-    <Sheet label={t('reader.settings')} onClose={onClose}>
-      <div className="modal-head">
-        <div>
-          <h2>{t('reader.settings')}</h2>
-        </div>
-        <button className="round-btn" onClick={onClose} aria-label={t('common.close')}>
-          <Icon name="close" size={20} />
-        </button>
-      </div>
+    <Sheet title={t('reader.settings')} onClose={onClose}>
       <p className="field-label">{t('reader.settings.view')}</p>
-      <div className="segmented wide pill-tabs" role="group">
-        {(['translated', 'original', 'compare'] as const).map((m) => (
-          <button key={m} className={mode === m ? 'active' : ''} aria-pressed={mode === m} onClick={() => onMode(m)}>
-            {t(`reader.mode.${m}`)}
+      <ModeSwitch mode={mode} onMode={onMode} />
+      {languages && (
+        <>
+          <p className="field-label">{t('reader.languages')}</p>
+          <button className="field-btn" onClick={onLanguages}>
+            <Icon name="globe" size={20} /> <span>{languages}</span> <Icon name="forward" size={18} />
           </button>
-        ))}
-      </div>
+        </>
+      )}
       <p className="field-label">{t('reader.settings.font')}</p>
-      <div className="segmented wide pill-tabs" role="group">
+      <div className="segmented" role="group" aria-label={t('reader.settings.font')}>
         {(['comic', 'sans', 'serif'] as const).map((f) => (
           <button
             key={f}
@@ -1192,7 +1200,7 @@ function ReaderSettings({ mode, onMode, onClose }: { mode: 'translated' | 'origi
         ))}
       </div>
       <p className="field-label">{t('reader.settings.case')}</p>
-      <div className="segmented wide pill-tabs" role="group">
+      <div className="segmented" role="group" aria-label={t('reader.settings.case')}>
         {(['original', 'upper', 'normal'] as const).map((c) => (
           <button key={c} className={settings.letterCase === c ? 'active' : ''} aria-pressed={settings.letterCase === c} onClick={() => updateSettings({ letterCase: c })}>
             {t(`reader.settings.case.${c}`)}

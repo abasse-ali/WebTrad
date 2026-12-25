@@ -5,11 +5,11 @@ import { logWarn } from '../lib/log';
 import { keepScreenOn } from '../lib/screen';
 import { groupBySeries } from '../lib/series';
 import { useSettings } from '../lib/settings';
-import { Modal } from './AddSheet';
 import { Icon } from './Icon';
+import { Sheet } from './Sheet';
 
-/** Opens the settings on this panel (from an empty library). */
-export const BACKUP_LINK = '#/settings?backup';
+/** The page of the settings this panel is on (from an empty library). */
+export const BACKUP_LINK = '#/settings/storage';
 
 interface Task {
   what: 'save' | 'open' | 'restore';
@@ -27,17 +27,9 @@ export function BackupPanel() {
   const [opened, setOpened] = useState<OpenedBackup | null>(null);
   const [withSettings, setWithSettings] = useState(true);
   const picker = useRef<HTMLInputElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
   const stop = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    // After the page went back to its top (App).
-    const frame = window.location.hash === BACKUP_LINK ? requestAnimationFrame(() => panel.current?.scrollIntoView({ block: 'center' })) : 0;
-    return () => {
-      cancelAnimationFrame(frame);
-      stop.current?.abort();
-    };
-  }, []);
+  useEffect(() => () => stop.current?.abort(), []);
 
   /** One long task: the screen stays on, it can be stopped, and what went wrong is said. */
   const run = async (what: Task['what'], work: (signal: AbortSignal, progress: (done: number, total: number) => void) => Promise<string | null>) => {
@@ -86,14 +78,14 @@ export function BackupPanel() {
     }).finally(() => setOpened(null));
 
   const status = task && (
-    <div className="stack" role="status">
-      <p className="muted small">{task.total > 0 ? t(`backup.task.${task.what}`, { done: task.done, total: task.total }) : t('common.loading')}</p>
+    <div className="task" role="status">
+      <p className="muted">{task.total > 0 ? t(`backup.task.${task.what}`, { done: task.done, total: task.total }) : t('common.loading')}</p>
       <span className="bar" aria-hidden="true">
         <span style={{ transform: `scaleX(${task.total > 0 ? task.done / task.total : 0})` }} />
       </span>
       {task.what !== 'open' && (
-        <button className="btn ghost small" onClick={() => stop.current?.abort()}>
-          <Icon name="stop" size={14} /> {t('backup.stop')}
+        <button className="btn small" onClick={() => stop.current?.abort()}>
+          <Icon name="stop" size={15} /> {t('backup.stop')}
         </button>
       )}
     </div>
@@ -102,9 +94,9 @@ export function BackupPanel() {
   const there = (opened?.chapters.length ?? 0) - missing.length;
 
   return (
-    <div className="backup" ref={panel}>
-      <h3>{t('backup.title')}</h3>
-      <p className="muted small">{t('backup.intro')}</p>
+    <section className="panel backup">
+      <h2>{t('backup.title')}</h2>
+      <p className="muted">{t('backup.intro')}</p>
       <label className="check">
         <input type="checkbox" checked={keys} disabled={task !== null} onChange={(e) => setKeys(e.target.checked)} />
         <span>
@@ -112,14 +104,12 @@ export function BackupPanel() {
           <small className="block muted">{t('backup.keys.hint')}</small>
         </span>
       </label>
-      <div className="row gap">
-        <button className="btn" disabled={task !== null} onClick={() => void save()}>
-          <Icon name="download" size={16} /> {t('backup.save')}
-        </button>
-        <button className="btn ghost" disabled={task !== null} onClick={() => picker.current?.click()}>
-          <Icon name="upload" size={16} /> {t('backup.restore')}
-        </button>
-      </div>
+      <button className="btn primary wide" disabled={task !== null} onClick={() => void save()}>
+        <Icon name="download" size={19} /> {t('backup.save')}
+      </button>
+      <button className="btn wide" disabled={task !== null} onClick={() => picker.current?.click()}>
+        <Icon name="upload" size={19} /> {t('backup.restore')}
+      </button>
       <input
         ref={picker}
         type="file"
@@ -134,16 +124,29 @@ export function BackupPanel() {
         }}
       />
       {!opened && status}
-      {message && <p className={`small ${message.ok ? 'ok' : 'error'}`}>{message.text}</p>}
+      {message && (
+        <p className={`notice ${message.ok ? 'ok' : 'error'}`} role="status">
+          {message.text}
+        </p>
+      )}
 
       {opened && (
-        <Modal label={t('backup.restore')} onClose={() => !task && setOpened(null)}>
-          <h2>{t('backup.found', { date: new Date(opened.at).toLocaleDateString(uiLang, { day: 'numeric', month: 'long', year: 'numeric' }) })}</h2>
-          {opened.incomplete && <p className="notice error small">{t('backup.incomplete')}</p>}
+        <Sheet
+          title={t('backup.found', { date: new Date(opened.at).toLocaleDateString(uiLang, { day: 'numeric', month: 'long', year: 'numeric' }) })}
+          onClose={() => !task && setOpened(null)}
+          actions={
+            !task && (
+              <button className="btn primary big" disabled={missing.length === 0 && !withSettings} onClick={() => void restore(opened)}>
+                {t('backup.go')}
+              </button>
+            )
+          }
+        >
+          {opened.incomplete && <p className="notice error">{t('backup.incomplete')}</p>}
           {missing.length > 0 ? (
             <>
               <p>{t('backup.found.new', { n: missing.length })}</p>
-              <ul className="backup-series small">
+              <ul className="backup-series">
                 {groupBySeries(missing).map((g) => (
                   <li key={g.key}>
                     <span>{g.name}</span> <span className="muted">{g.items.length}</span>
@@ -161,18 +164,9 @@ export function BackupPanel() {
               <span>{t('backup.settings')}</span>
             </label>
           )}
-          {status || (
-            <div className="row gap">
-              <button className="btn primary" disabled={missing.length === 0 && !withSettings} onClick={() => void restore(opened)}>
-                {t('backup.go')}
-              </button>
-              <button className="btn ghost" onClick={() => setOpened(null)}>
-                {t('common.cancel')}
-              </button>
-            </div>
-          )}
-        </Modal>
+          {status}
+        </Sheet>
       )}
-    </div>
+    </section>
   );
 }

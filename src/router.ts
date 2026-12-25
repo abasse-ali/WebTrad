@@ -4,7 +4,7 @@ import type { PageHandoff } from './lib/importers';
 export type Route =
   | { name: 'library' }
   | { name: 'new'; url?: string; handoff?: PageHandoff; key: string }
-  | { name: 'settings' }
+  | { name: 'settings'; page?: string }
   | { name: 'log' }
   | { name: 'reader'; id: string }
   | { name: 'series'; key: string };
@@ -31,7 +31,8 @@ export function parseRoute(hash: string): Route {
     const url = web(params.get('url'));
     return url ? { name: 'new', url, key: query } : { name: 'new', key: '' };
   }
-  if (head === 'settings') return { name: 'settings' };
+  // "#/settings?backup": where the links of older versions pointed.
+  if (head === 'settings') return { name: 'settings', page: arg || (full.endsWith('?backup') ? 'storage' : undefined) };
   if (head === 'log') return { name: 'log' };
   if (head === 'read' && arg) return { name: 'reader', id: decodeURIComponent(arg) };
   if (head === 'series' && arg) return { name: 'series', key: decodeURIComponent(arg) };
