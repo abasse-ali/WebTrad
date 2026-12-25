@@ -3,7 +3,11 @@ import { bitmapPixels, context2d, createCanvas, pixelsToCanvas, type DecodedImag
 import {
   cleanBubble,
   detectAllBubbles,
+  findBareText,
+  findTextBlocks,
+  findTiltedText,
   innerBox,
+  lettersAlone,
   parseHex,
   regionFill,
   textSkew,
@@ -39,6 +43,7 @@ import {
   type OcrLine,
   type TextBlock,
 } from './text';
+import type { TextBlock as Lettering } from './imageproc';
 
 /** A text block found on a page, before translation. */
 export interface DetectedText {
@@ -721,8 +726,103 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
     });
   }
 
+  // 3. Lettering the page shows and the recogniser skipped, or read in pieces.
+  let looks = 0;
+  const looked: Box[] = [];
+  for (const block of letteringSeen(px)) {
+    if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    const toPage = (b: Box) => ({ x: b.x / scale, y: b.y / scale, w: b.w / scale, h: b.h / scale });
+    const seen = toPage(block);
+    if ([...claimed, ...looked].some((c) => contains(c, seen.x + seen.w / 2, seen.y + seen.h / 2))) continue;
+    if (lang.vertical && seen.h > seen.w) continue;
+    const at = (box: Box) => found.filter((f) => Math.max(shared(f.box, box), shared(box, f.box)) > 0.5);
+    const was = at(seen);
+    if (was.length === 1 && was[0].confidence >= 88 && shared(seen, was[0].box) > 0.7 && scriptLetters(was[0].text, rules) <= block.marks * 1.25) continue;
+    if (looks >= MAX_REREADS) break;
+    looks++;
+    const res = await readAlone(px, block, lang, opts.minConfidence, scale);
+    if (!res) continue;
+    const box = toPage(res.box);
+    looked.push(box);
+    const here = at(box);
+    if (here.length > 0 && !readsBetter(res, box, here, rules)) continue;
+    for (const f of here) found.splice(found.indexOf(f), 1);
+    const fontSize = fontSizeOf(res.lines, false);
+    found.push({ box, text: res.text, confidence: res.confidence, vertical: false, fontSize, rotation: res.rotation, ...lookOfText(px, box, scale, fontSize, false, res.rotation), align: alignOf(res.lines, false) });
+  }
+
   return dedupeBlocks(found.map((f) => ({ ...f, ...f.box }))).map(({ x: _x, y: _y, w: _w, h: _h, ...rest }) => rest);
 }
+
+/** Share of `a` that lies in `b`. */
+function shared(a: Box, b: Box): number {
+  const both = intersect(a, b);
+  return both ? (both.w * both.h) / Math.max(1, a.w * a.h) : 0;
+}
+
+/** The blocks of lettering seen on a page without reading it, each once, the pieces of a line put together. */
+export function letteringSeen(px: Pixels): Lettering[] {
+  const bare = findBareText(px);
+  const out: Lettering[] = [];
+  for (const b of [...bare.light, ...bare.big, ...(findTextBlocks(px) as Lettering[])]) {
+    let block = b;
+    for (let k = 0; k < out.length; k++) {
+      const o = out[k];
+      const line = Math.min(o.h / o.lines, block.h / block.lines);
+      const rows = Math.min(o.y + o.h, block.y + block.h) - Math.max(o.y, block.y);
+      const gap = Math.max(o.x, block.x) - Math.min(o.x + o.w, block.x + block.w);
+      const same = Math.max(shared(o, block), shared(block, o)) > 0.5;
+      if (!same && !(rows >= Math.min(o.h, block.h) * 0.6 && gap <= line * 1.5)) continue;
+      // (Joined to the blocks before it too: the third piece of a line.)
+      block = { ...unionBox([o, block]), marks: same ? Math.max(o.marks, block.marks) : o.marks + block.marks, lines: Math.max(o.lines, block.lines) };
+      out.splice(k, 1);
+      k = -1;
+    }
+    out.push(block);
+  }
+  for (const b of findTiltedText(px)) if (!out.some((o) => shared(b, o) > 0.5)) out.push(b);
+  return out.sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+interface ReadAlone extends RecognizedText {
+  box: Box;
+  rotation?: number;
+}
+
+/** A block of lettering read from its letters alone; null when they say nothing sure. */
+async function readAlone(px: Pixels, block: Lettering, lang: SourceLanguage, minConfidence: number, scale: number): Promise<ReadAlone | null> {
+  const rules = rulesFor(lang);
+  // Dark letters or light ones: those that make the more of a text first. (The
+  // black outline of white letters makes as many marks as the letters.)
+  const ways = [lettersAlone(px, block, false), lettersAlone(px, block, true)].filter((w) => w !== null).sort((a, b) => b.letters - a.letters);
+  for (const alone of ways) {
+    if (alone.letters < ways[0].letters * 0.6) break;
+    const k = Math.min(3, Math.max(1, 32 / alone.letter));
+    const letters = enlarged(pixelsToCanvas(alone.pixels), k);
+    const res = await recognizeBlock(alone.angle ? straightened(letters, alone.angle) : letters, lang, false, minConfidence, scale * k, alone.x / scale, alone.y / scale, true);
+    if (!res || res.vertical || res.confidence < SURE_ALONE) continue;
+    if (plausibility(res.text, rules) < 0.75 && !isLikelyLettering(res.text)) continue;
+    return { ...res, box: alone.box, rotation: alone.angle || undefined };
+  }
+  return null;
+}
+
+/** Whether letters read alone (`box`) say more than what was read there with the page around them. */
+function readsBetter(res: ReadAlone, box: Box, was: { box: Box; text: string; confidence: number }[], rules: LangRules): boolean {
+  const lettersOf = (text: string) => [...text].filter((ch) => rules.script.test(ch)).join('').toLowerCase();
+  const now = lettersOf(res.text);
+  const before = was.map((f) => lettersOf(f.text));
+  const total = before.reduce((n, t) => n + t.length, 0);
+  // Nothing more than what was read: that kept its dots, and the letters that touch the drawing.
+  if (was.length === 1 && before[0].includes(now)) return false;
+  const sure = was.reduce((n, f, i) => n + f.confidence * before[i].length, 0) / Math.max(1, total);
+  // Read whole already: only when clearly surer.
+  const whole = was.length === 1 && shared(box, was[0].box) >= 0.7;
+  return now.length >= total * 0.75 && res.confidence >= sure + (whole ? 6 : 0);
+}
+
+/** Least confidence in letters read alone: rows of windows or leaves look like letters too. */
+const SURE_ALONE = 70;
 
 const MAX_REREADS = 24;
 
