@@ -111,8 +111,9 @@ function segments(text: string, lang: string, noSpaces: boolean): string[] {
       else if (OPENING.test(token)) pendingOpen += token + '\u00a0';
       else {
         // A long compound word may break after its hyphen, between parts
-        // of three letters or more ("PEUT-|ÊTRE", not "QU'EST-|CE").
-        const parts = token.replace(/[^\p{L}]/gu, '').length >= 9 ? token.split(/(?<=\p{L}{3}-)(?=\p{L}{3})/u) : [token];
+        // of three letters or more ("PEUT-|ÊTRE", not "QU'EST-|CE"), or
+        // before two short ones ("RENDS-|LE-MOI").
+        const parts = token.replace(/[^\p{L}]/gu, '').length >= 9 ? token.split(/(?<=\p{L}{3}-)(?=\p{L}{3}|\p{L}{2}-\p{L})/u) : [token];
         out.push(pendingOpen + parts[0], ...parts.slice(1).map((p) => GLUE + p));
         pendingOpen = '';
       }
@@ -187,15 +188,51 @@ interface Units {
   glued: boolean[];
   /** A line break of the text comes after it. */
   ends: boolean[];
+  /** A piece of a word that goes on: a line that ends after it takes a hyphen. */
+  soft: boolean[];
 }
 
-function unitsOf(text: string, lang: string, noSpaces: boolean): Units {
-  const out: Units = { text: [], glued: [], ends: [] };
+const VOWEL = /[aeiouyàâäáãéèêëíîïóôöõúùûüÿœæ]/i;
+const TOGETHER = /^(?:[bcdfgkptv][rl]|[cpst]h|gn)$/i;
+/** Languages whose words are cut by the syllables below. */
+const SYLLABIC = /^(fr|es|pt|it|ca|ro)\b/i;
+
+/**
+ * A long word cut where a line may end, by its syllables ("LENDE" "MAIN"),
+ * three letters or more on each side. In one piece when it is short.
+ */
+export function syllables(word: string): string[] {
+  const letters = (s: string) => s.replace(/[^\p{L}]/gu, '').length;
+  if (letters(word) < 8 || /\p{L}-\p{L}/u.test(word)) return [word];
+  const out: string[] = [];
+  let from = 0;
+  for (let i = 0; i < word.length; i++) {
+    if (!VOWEL.test(word[i]) || VOWEL.test(word[i + 1] ?? '')) continue;
+    // The consonants up to the next vowel.
+    let next = i + 1;
+    while (next < word.length && /\p{L}/u.test(word[next]) && !VOWEL.test(word[next])) next++;
+    const between = next - i - 1;
+    if (between < 1 || !VOWEL.test(word[next] ?? '')) continue;
+    const cut = between >= 2 && TOGETHER.test(word.slice(next - 2, next)) ? next - 2 : next - 1;
+    if (letters(word.slice(from, cut)) < 3 || letters(word.slice(cut)) < 3) continue;
+    out.push(word.slice(from, cut));
+    from = cut;
+  }
+  return [...out, word.slice(from)];
+}
+
+/** `split`: long words may be cut by syllables. */
+function unitsOf(text: string, lang: string, noSpaces: boolean, split = false): Units {
+  const out: Units = { text: [], glued: [], ends: [], soft: [] };
   for (const paragraph of text.split(/\n+/)) {
     for (const u of segments(paragraph, lang, noSpaces)) {
-      out.text.push(u.replace(GLUE, ''));
-      out.glued.push(noSpaces || u.startsWith(GLUE));
-      out.ends.push(false);
+      const pieces = split && !noSpaces && SYLLABIC.test(lang) ? syllables(u.replace(GLUE, '')) : [u.replace(GLUE, '')];
+      pieces.forEach((p, k) => {
+        out.text.push(p);
+        out.glued.push(noSpaces || k > 0 || u.startsWith(GLUE));
+        out.ends.push(false);
+        out.soft.push(k < pieces.length - 1);
+      });
     }
     if (out.ends.length) out.ends[out.ends.length - 1] = true;
   }
@@ -214,10 +251,12 @@ function breakInto(units: Units, measure: Measure, rooms: number[]): { lines: st
   const n = rooms.length;
   if (u === 0 || n > u) return null;
   const space = measure('a a') - measure('aa');
+  const dash = measure('-');
   const widths = units.text.map(measure);
   // What ending a line after each unit costs.
   const after = units.text.map((t, i) => {
     if (i === u - 1 || units.ends[i]) return 0;
+    if (units.soft[i]) return 0.16;
     if (units.glued[i + 1]) return 0.06;
     if (/[.!?…,:;»)\]}]["'”’]?$/u.test(t)) return -0.03;
     return t.replace(/[^\p{L}\p{N}]/gu, '').length <= 3 ? 0.025 : 0;
@@ -234,7 +273,9 @@ function breakInto(units: Units, measure: Measure, rooms: number[]): { lines: st
       for (let j = i; j < u; j++) {
         w += widths[j] + (j > i && !units.glued[j] ? space : 0);
         if (w > room) break;
-        const slack = (room - w) / room;
+        const full = units.soft[j] ? w + dash : w;
+        if (full > room) continue;
+        const slack = (room - full) / room;
         // The last line may be shorter than the others.
         const cost = best[k - 1][i] + slack * slack * (k === n && n > 1 ? 0.7 : 1) + after[j];
         if (cost < best[k][j + 1]) {
@@ -249,10 +290,53 @@ function breakInto(units: Units, measure: Measure, rooms: number[]): { lines: st
   const lines: string[] = [];
   for (let k = n, j = u; k > 0; k--) {
     const i = from[k][j];
-    lines.unshift(units.text.slice(i, j).reduce((line, t, x) => line + (x > 0 && !units.glued[i + x] ? ' ' : '') + t, '').trim());
+    const line = units.text.slice(i, j).reduce((all, t, x) => all + (x > 0 && !units.glued[i + x] ? ' ' : '') + t, '').trim();
+    lines.unshift(units.soft[j - 1] ? `${line}-` : line);
     j = i;
   }
   return { lines, cost: best[n][u] / n };
+}
+
+/** The lines of a text at a size in a box of even width, the best number of them; null when it does not fit. */
+function fitToBox(text: string, box: { w: number; h: number }, size: number, measure: Measure, lang: string, noSpaces: boolean, split: boolean): string[] | null {
+  const units = unitsOf(text, lang, noSpaces, split);
+  const most = Math.min(units.text.length, Math.floor(box.h / (size * LINE_HEIGHT)));
+  let best: { lines: string[]; cost: number } | null = null;
+  for (let n = 1; n <= most; n++) {
+    const set = breakInto(units, measure, new Array<number>(n).fill(box.w));
+    if (!set) continue;
+    const cost = set.cost + n * 0.02;
+    if (best && cost >= best.cost) break;
+    best = { lines: set.lines, cost };
+  }
+  return best?.lines ?? null;
+}
+
+/**
+ * Lines of one or two letters ("TE", "JE") in the middle of a text, and half
+ * as much those of three: a column of small words, hard to read. (The first
+ * and the last line of an oval bubble are short as a rule: "NE / T'APPROCHE /
+ * PAS DE / LUI !!".)
+ */
+function shortLines(lines: string[]): number {
+  return lines.slice(1, -1).reduce((sum, l) => {
+    const n = l.replace(/[^\p{L}\p{N}]/gu, '').length;
+    return sum + (n <= 2 ? 1 : n === 3 ? 0.5 : 0);
+  }, 0);
+}
+
+/** The biggest size, from `lo` to `hi`, at which `fit` finds a place for the text. */
+function biggest<T>(lo: number, hi: number, fit: (size: number) => T | null): { size: number; value: T } | null {
+  let found: { size: number; value: T } | null = null;
+  for (let i = 0; i < 14 && hi - lo > 0.25; i++) {
+    const mid = (lo + hi) / 2;
+    const value = fit(mid);
+    if (value) {
+      found = { size: mid, value };
+      lo = mid;
+    } else hi = mid;
+  }
+  return found;
 }
 
 /**
@@ -358,32 +442,64 @@ export function growable(shape: NonNullable<Bubble['shape']>, text: Box): boolea
   }
   const top = shape.y;
   const bottom = shape.y + (rows - 1) * shape.step;
-  return top <= text.y + text.h * 0.25 && bottom >= text.y + text.h * 0.75;
+  return top <= text.y + text.h * 0.25 && bottom >= text.y + text.h * 0.75 && ovalOf(shape) !== null;
 }
 
 /**
- * A bubble's shape made `k` times bigger around its centre, the margin to
- * its rim kept, within the page; with the polygon of its new rim.
+ * The oval a bubble is, from the rows of its body; null when it is no oval
+ * (cut by the edge of a panel or of the page, spiky, a box). Drawn again
+ * from its rows, a bubble came out with a scalloped rim, over the border of
+ * its panel.
+ */
+export function ovalOf(shape: NonNullable<Bubble['shape']>): { cx: number; cy: number; rx: number; ry: number } | null {
+  const { body, bodyY, step } = shape;
+  if (!body || bodyY === undefined || body.length < 12) return null;
+  const n = body.length / 2;
+  const rows = Array.from({ length: n }, (_, i) => ({ y: bodyY + i * step, mid: (body[i * 2] + body[i * 2 + 1]) / 2, half: (body[i * 2 + 1] - body[i * 2]) / 2 }));
+  // half² = a·y² + b·y + c on an oval: the parabola closest to the rows.
+  const y0 = rows[Math.floor(n / 2)].y;
+  const s = [0, 0, 0, 0, 0];
+  const t = [0, 0, 0];
+  for (const r of rows) {
+    const y = r.y - y0;
+    for (let k = 0; k < 5; k++) s[k] += y ** k;
+    for (let k = 0; k < 3; k++) t[k] += r.half ** 2 * y ** k;
+  }
+  const det = (m: number[][]) =>
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const m = [[s[0], s[1], s[2]], [s[1], s[2], s[3]], [s[2], s[3], s[4]]];
+  const d = det(m);
+  if (!d) return null;
+  const at = (k: number) => det(m.map((row, i) => row.map((v, j) => (j === k ? t[i] : v)))) / d;
+  const [c, b, a] = [at(0), at(1), at(2)];
+  if (a >= 0) return null;
+  const peak = -b / (2 * a);
+  const rx = Math.sqrt(Math.max(0, c - (b * b) / (4 * a)));
+  const ry = rx / Math.sqrt(-a);
+  const mids = rows.map((r) => r.mid).sort((p, q) => p - q);
+  const cx = mids[n >> 1];
+  // Nine rows out of ten on the oval (its tail leaves it for a few).
+  const off = rows.filter((r) => {
+    const half = rx * Math.sqrt(Math.max(0, 1 - ((r.y - y0 - peak) / ry) ** 2));
+    return Math.abs(r.half - half) > rx * 0.05 + 1 || Math.abs(r.mid - cx) > rx * 0.04 + 1;
+  }).length;
+  return rx > 0 && off <= n * 0.1 ? { cx, cy: y0 + peak, rx, ry } : null;
+}
+
+/**
+ * An oval bubble's shape made `k` times bigger around its centre, the margin
+ * to its rim kept, within the page; with the polygon of its new rim.
  */
 export function grownShape(
   shape: NonNullable<Bubble['shape']>,
+  oval: { cx: number; cy: number; rx: number; ry: number },
   k: number,
   page: { width: number; height: number },
 ): { shape: NonNullable<Bubble['shape']>; outline: number[] } {
   const inset = shape.inset ?? 0;
   const rows = shape.x.length / 2;
-  let sum = 0;
-  let n = 0;
-  for (let i = 0; i < rows; i++) {
-    if (shape.x[i * 2 + 1] < shape.x[i * 2]) continue;
-    sum += (shape.x[i * 2] + shape.x[i * 2 + 1]) / 2;
-    n++;
-  }
-  const cx = n ? sum / n : 0;
-  const cy = shape.y + ((rows - 1) * shape.step) / 2;
+  const { cx, cy } = oval;
   const x: number[] = [];
-  const left: [number, number][] = [];
-  const right: [number, number][] = [];
   for (let i = 0; i < rows; i++) {
     const l = shape.x[i * 2];
     const r = shape.x[i * 2 + 1];
@@ -391,45 +507,16 @@ export function grownShape(
       x.push(0, -1);
       continue;
     }
-    const rimL = Math.max(0, cx + (l - inset - cx) * k);
-    const rimR = Math.min(page.width, cx + (r + inset - cx) * k);
-    const y = Math.min(page.height, Math.max(0, cy + (shape.y + i * shape.step - cy) * k));
-    x.push(Math.round(rimL + inset), Math.round(rimR - inset));
-    left.push([rimL, y]);
-    right.push([rimR, y]);
+    x.push(Math.round(Math.max(0, cx + (l - inset - cx) * k) + inset), Math.round(Math.min(page.width, cx + (r + inset - cx) * k) - inset));
   }
-  // The outline: the bubble's own body drawn bigger around the same centre
-  // (from the rows kept for text alone, its top and bottom stopped short and
-  // bits of the old outline stayed visible), closed by low rounded caps.
-  const rimW = Math.max(2, page.width * 0.004);
-  let outer: [number, number][][] = [left, right];
-  if (shape.body && shape.bodyY !== undefined && shape.body.length >= 6) {
-    const bl: [number, number][] = [];
-    const br: [number, number][] = [];
-    for (let i = 0; i < shape.body.length / 2; i++) {
-      const y = Math.min(page.height, Math.max(0, cy + (shape.bodyY + i * shape.step - cy) * k));
-      bl.push([Math.max(0, cx + (shape.body[i * 2] - cx) * k - rimW / 2), y]);
-      br.push([Math.min(page.width, cx + (shape.body[i * 2 + 1] - cx) * k + rimW / 2), y]);
-    }
-    outer = [bl, br];
+  const outline: number[] = [];
+  for (let i = 0; i < 72; i++) {
+    const t = (Math.PI * 2 * i) / 72;
+    outline.push(
+      Math.round(Math.min(page.width, Math.max(0, cx + Math.cos(t) * oval.rx * k)) * 10) / 10,
+      Math.round(Math.min(page.height, Math.max(0, cy + Math.sin(t) * oval.ry * k)) * 10) / 10,
+    );
   }
-  const [ol, or] = outer;
-  const caps: { top: [number, number][]; bottom: [number, number][] } = { top: [], bottom: [] };
-  if (ol.length) {
-    const l0 = ol[0];
-    const r0 = or[0];
-    const lb = ol[ol.length - 1];
-    const rb = or[or.length - 1];
-    const n = 10;
-    const riseT = Math.max(inset * k, (r0[0] - l0[0]) * 0.18);
-    const riseB = Math.max(inset * k, (rb[0] - lb[0]) * 0.18);
-    for (let i = 1; i < n; i++) {
-      const t = (Math.PI * i) / n;
-      caps.top.push([(l0[0] + r0[0]) / 2 + ((r0[0] - l0[0]) / 2) * Math.cos(t), l0[1] - riseT * Math.sin(t)]);
-      caps.bottom.push([(lb[0] + rb[0]) / 2 - ((rb[0] - lb[0]) / 2) * Math.cos(t), lb[1] + riseB * Math.sin(t)]);
-    }
-  }
-  const outline = [...ol, ...caps.bottom, ...[...or].reverse(), ...caps.top].flatMap(([px, py]) => [Math.round(px), Math.round(Math.max(0, Math.min(page.height, py)))]);
   const y0 = cy + (shape.y - cy) * k;
   return { shape: { ...shape, y: Math.round(y0), step: shape.step * k, x }, outline };
 }
@@ -438,7 +525,8 @@ export function grownShape(
  * Lines of `text` at `size` fitted to the shape of a bubble: each line as
  * wide as the bubble is at its height, the block centred on `cy` (moved to
  * stay inside), in the number of lines that fills it best. Null when it does
- * not fit. `airy` (0 to 1): more room left between the text and the rim.
+ * not fit. `airy` (0 to 1): more room left between the text and the rim
+ * (below 0: less). `split`: long words may be cut by syllables.
  */
 export function fitToShape(
   text: string,
@@ -449,6 +537,7 @@ export function fitToShape(
   noSpaces: boolean,
   cy: number,
   airy = 0,
+  split = false,
 ): { lines: string[]; left: number[]; right: number[]; top: number; lineH: number } | null {
   const lh = size * LINE_HEIGHT;
   const rows = shape.x.length / 2;
@@ -463,7 +552,7 @@ export function fitToShape(
   const airX = size * (0.25 + airy * 0.35);
   const first = shape.y + airY;
   const last = shape.y + (rows - 1) * shape.step - airY;
-  const units = unitsOf(text, lang, noSpaces);
+  const units = unitsOf(text, lang, noSpaces, split);
   const room = (y0: number, y1: number): [number, number] | null => {
     let l = -Infinity;
     let r = Infinity;
@@ -698,6 +787,55 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
     }
   }
 
+  const noSpaces = Boolean(target.noSpaces);
+  const wanted = original * scale;
+  // Which lines read best: a little smaller rather than a word of two
+  // letters on each line ("S'IL / TE / PLAÎT").
+  const looks = (l: string[], s: number, from: number) => shortLines(l) * 0.05 + l.length * 0.02 + (1 - s / from) * 0.5;
+  const smaller = (from: number) => [0.95, 0.9, 0.86, 0.82].map((k) => from * k).filter((s) => s >= wanted * 0.75);
+  if (!b.shape) {
+    const box = { w: area.w - padding * 2, h: area.h - padding * 2 };
+    const set = (s: number, split: boolean, h = box.h, w = box.w) => fitToBox(display, { w, h }, s, measureAt(s), opts.target, noSpaces, split);
+    // Long words in a narrow place: cut by syllables rather than lettered tiny.
+    const cut = size < wanted * 0.68 ? biggest(size * 1.2, Math.min(maxSize, wanted), (s) => set(s, true)) : null;
+    if (cut) {
+      size = cut.size;
+      lines = cut.value;
+    } else if (size <= minSize && !noSpaces) {
+      // A short word that does not fit even in the smallest letters was cut
+      // anywhere ("D'ACCO-" / "RD ?"): the text goes past its box, the word whole.
+      const widest = Math.max(...unitsOf(display, opts.target, false).text.map(measureAt(minSize)));
+      if (widest > box.w) {
+        const s = Math.max(minSize, wanted * 0.72);
+        const w = Math.min(page.width, (widest * s) / minSize + padding * 2 + 2);
+        const whole = set(s, false, Infinity, w - padding * 2);
+        if (whole) {
+          const h = Math.max(area.h, whole.length * s * LINE_HEIGHT + padding * 2);
+          area = {
+            x: Math.min(Math.max(0, area.x + area.w / 2 - w / 2), page.width - w),
+            y: area.y + area.h / 2 - h / 2,
+            w,
+            h,
+          };
+          size = s;
+          lines = whole;
+        }
+      }
+    }
+    // (On the drawing, in the place of its letters: only for a column of them.)
+    if (shortLines(lines) >= (b.area ? 1 : 2)) {
+      const from = size;
+      let score = looks(lines, size, from);
+      for (const s of smaller(from)) {
+        const l = set(s, false);
+        if (!l || looks(l, s, from) >= score) continue;
+        score = looks(l, s, from);
+        size = s;
+        lines = l;
+      }
+    }
+  }
+
   // In a bubble whose shape is known: the lines follow its rim, each as wide
   // as the bubble is at its height (narrower at the top and the bottom of a
   // round or spiky bubble), and never run over it.
@@ -724,37 +862,52 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
       best = fitToShape(display, b.shape, minSize, measureAt(minSize), opts.target, Boolean(target.noSpaces), cy);
       bestSize = minSize;
     }
+    const fitIn = (shape: NonNullable<Bubble['shape']>, airy = 0, split = false, at = cy) => (s: number) =>
+      fitToShape(display, shape, s, measureAt(s), opts.target, noSpaces, at, airy, split);
     // A long word on a line the bubble is narrow at: the block a little higher
-    // or lower may give it a wider one.
-    if (best && bestSize < Math.min(maxSize, original * scale)) {
-      for (const dy of [-0.35, 0.35, -0.7, 0.7]) {
-        let lo3 = bestSize * 1.03;
-        let hi3 = maxSize;
-        while (hi3 - lo3 > 0.5) {
-          const mid = lo3 === bestSize * 1.03 ? lo3 : (lo3 + hi3) / 2;
-          const f = fitToShape(display, b.shape, mid, measureAt(mid), opts.target, Boolean(target.noSpaces), cy + dy * original);
-          if (!f) {
-            if (mid === lo3) break;
-            hi3 = mid;
-            continue;
-          }
-          best = f;
-          bestSize = mid;
-          lo3 = mid + 0.01;
-        }
+    // or lower may give it a wider one. Off its middle only for clearly bigger
+    // letters.
+    if (best && bestSize < Math.min(maxSize, wanted)) {
+      let score = bestSize;
+      for (const [dy, worth] of [[-0.35, 0.96], [0.35, 0.96], [-0.7, 0.89], [0.7, 0.89]] as const) {
+        const fit = fitIn(b.shape, 0, false, cy + dy * original);
+        const least = (score / worth) * 1.01;
+        const moved = maxSize - least > 0.5 ? fit(least) : null;
+        if (!moved) continue;
+        ({ size: bestSize, value: best } = biggest(least, maxSize, fit) ?? { size: least, value: moved });
+        score = bestSize * worth;
+      }
+    }
+    // Small for its bubble: a little closer to the rim, then its long words
+    // cut by syllables, as French letterers do in narrow bubbles.
+    for (const [below, gain, airy, split] of [[0.85, 1.04, -0.7, false], [0.68, 1.2, -0.4, true]] as const) {
+      if (!best || bestSize >= wanted * below) continue;
+      const more = biggest(bestSize * gain, Math.min(maxSize, wanted), fitIn(b.shape, airy, split));
+      if (more) ({ size: bestSize, value: best } = more);
+    }
+    if (best && shortLines(best.lines) >= 1) {
+      const from = bestSize;
+      let score = looks(best.lines, bestSize, from);
+      for (const s of smaller(from)) {
+        const f = fitIn(b.shape)(s);
+        if (!f || looks(f.lines, s, from) >= score) continue;
+        score = looks(f.lines, s, from);
+        best = f;
+        bestSize = s;
       }
     }
     // The translation much smaller than the original lettering (French runs
-    // longer than English): the bubble is drawn again a little bigger, up to
-    // a quarter, with its outline, and the text takes the room gained.
+    // longer than English): an oval bubble is drawn again a little bigger, up
+    // to a quarter, with its outline, and the text takes the room gained.
     let outline: number[] | undefined;
     // Only when the French would be clearly smaller than the original
     // letters (a bubble drawn again for a few per cent hid its tail and
     // looked redrawn for nothing).
-    const wanted = Math.min(maxSize * 0.8, original * scale * 0.85);
-    if (best && bestSize < wanted && b.seam === undefined && !b.offset && b.shape.whole && b.shape.inset !== undefined && growable(b.shape, b)) {
+    const least = Math.min(maxSize * 0.8, wanted * 0.75);
+    const oval = best && bestSize < least && b.seam === undefined && !b.offset && b.shape.whole && b.shape.inset !== undefined && growable(b.shape, b) ? ovalOf(b.shape) : null;
+    if (best && oval) {
       for (const k of [1.08, 1.16, 1.25]) {
-        const g = grownShape(b.shape, k, page);
+        const g = grownShape(b.shape, oval, k, page);
         let fit: ReturnType<typeof fitToShape> = null;
         let fitSize = 0;
         let lo3 = bestSize;
@@ -772,7 +925,7 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
           best = fit;
           bestSize = fitSize;
           outline = g.outline;
-          if (fitSize >= wanted) break;
+          if (fitSize >= least) break;
         }
       }
     }

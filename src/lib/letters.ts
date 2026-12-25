@@ -206,7 +206,10 @@ function read(on: Uint8Array, w: number, h: number, want: Wanted): Reading | nul
     }
   }
   if (!height) return null;
-  const same = like.filter((m) => m.h >= height * 0.6 && m.h <= height * 1.5).sort((a, b) => a.x - b.x);
+  // (Not the letters of another text: those of two bubbles drawn joined, face
+  // to face, were linked into one line.)
+  const others = (m: Mark) => taken.some((t) => m.x + m.w / 2 >= t.x && m.x + m.w / 2 <= t.x + t.w && m.y + m.h / 2 >= t.y && m.y + m.h / 2 <= t.y + t.h);
+  const same = like.filter((m) => m.h >= height * 0.6 && m.h <= height * 1.5 && !others(m)).sort((a, b) => a.x - b.x);
   // Each letter linked to the next one on its right: the lines, level or tilted.
   const next = new Map<Mark, Mark>();
   const hasPrev = new Set<Mark>();

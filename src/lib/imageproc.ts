@@ -2201,12 +2201,18 @@ function blocksOfMarks(all: Box[], maxH: number, strict = false, minH = 0): Text
   if (strict) marks.sort((a, b) => a.x - b.x);
   // Marks into lines: overlapping heights, small horizontal gap.
   const lines: (Box & { count: number; marks: Box[] })[] = [];
+  const joined = (l: Box, m: Box) => {
+    const overlap = Math.min(l.y + l.h, m.y + m.h) - Math.max(l.y, m.y);
+    const gap = Math.max(m.x - (l.x + l.w), l.x - (m.x + m.w));
+    const tall = Math.max(l.h, m.h);
+    if (overlap < Math.min(l.h, m.h) * 0.4 || gap > tall * 1.4) return false;
+    // Wider apart than words are: only on the very same row. The lines of two
+    // bubbles drawn joined face each other a little higher or lower, and the
+    // last letter of one went to the text of the other.
+    return strict || gap <= tall * 0.8 || Math.abs(l.y - m.y) <= tall * 0.2 || Math.abs(l.y + l.h - m.y - m.h) <= tall * 0.2;
+  };
   for (const m of marks) {
-    const joins = (l: Box) => {
-      const overlap = Math.min(l.y + l.h, m.y + m.h) - Math.max(l.y, m.y);
-      const gap = Math.max(m.x - (l.x + l.w), l.x - (m.x + m.w));
-      return overlap >= Math.min(l.h, m.h) * 0.4 && gap <= Math.max(l.h, m.h) * 1.4;
-    };
+    const joins = (l: Box) => joined(l, m);
     let line = strict ? undefined : lines.find(joins);
     if (strict) {
       // Of the rows it may belong to, the one whose last letter it stands next to.
@@ -2235,9 +2241,28 @@ function blocksOfMarks(all: Box[], maxH: number, strict = false, minH = 0): Text
   if (strict) {
     const sure = lines.filter((l) => isRowOfLetters(l.marks, minH));
     lines.splice(0, lines.length, ...sure);
+  } else {
+    // A row begun twice: a letter a pixel higher than the others was met
+    // before those that link it to the row, and stayed alone.
+    for (let i = 0; i < lines.length; i++) {
+      for (let j = i + 1; j < lines.length; j++) {
+        const [a, b] = [lines[i], lines[j]];
+        if (!joined(a, b)) continue;
+        const x1 = Math.max(a.x + a.w, b.x + b.w);
+        const y1 = Math.max(a.y + a.h, b.y + b.h);
+        a.x = Math.min(a.x, b.x);
+        a.y = Math.min(a.y, b.y);
+        a.w = x1 - a.x;
+        a.h = y1 - a.y;
+        a.count += b.count;
+        a.marks.push(...b.marks);
+        lines.splice(j, 1);
+        j = i;
+      }
+    }
   }
   // Lines into blocks: stacked closely, overlapping horizontally.
-  const blocks: (Box & { count: number; lines: number })[] = [];
+  const blocks: (Box & { count: number; lines: number; tall: number[] })[] = [];
   for (const l of lines.filter((x) => x.count >= 2).sort((a, b) => a.y - b.y)) {
     const block = blocks.find((b) => {
       const gap = l.y - (b.y + b.h);
@@ -2253,7 +2278,37 @@ function blocksOfMarks(all: Box[], maxH: number, strict = false, minH = 0): Text
       block.h = y1 - block.y;
       block.count += l.count;
       block.lines++;
-    } else blocks.push({ ...l, lines: 1 });
+      block.tall.push(l.h);
+    } else blocks.push({ ...l, lines: 1, tall: [l.h] });
+  }
+  if (!strict) {
+    // A letter alone on its row ("I", "?") or a row of dots, right above or
+    // below a text: a line of it. Left out, it stayed in English beside the
+    // translation.
+    const loose = lines.filter((l) => !blocks.some((b) => l.x >= b.x && l.x + l.w <= b.x + b.w && l.y >= b.y && l.y + l.h <= b.y + b.h));
+    for (let round = 0; round < 2; round++) {
+      for (const l of loose) {
+        const mid = l.x + l.w / 2;
+        const near = blocks.find((b) => {
+          if (b.count < 3 || (l.y >= b.y && l.y + l.h <= b.y + b.h) || mid < b.x || mid > b.x + b.w) return false;
+          const letter = [...b.tall].sort((p, q) => p - q)[b.tall.length >> 1];
+          const gap = Math.max(l.y - (b.y + b.h), b.y - (l.y + l.h));
+          const dots = l.count >= 2 && l.count <= 6 && l.h <= letter * 0.4 && l.w <= letter * 3;
+          const alone = l.count === 1 && l.h >= letter * 0.65 && l.h <= letter * 1.4 && l.w <= letter * 1.2;
+          // (Dots lie at the foot of their row: further from the line above it.)
+          return gap >= -letter * 0.2 && ((alone && gap <= letter * 1.1) || (dots && gap <= letter * (l.y > b.y ? 1.7 : 1.1)));
+        });
+        if (!near) continue;
+        const x1 = Math.max(near.x + near.w, l.x + l.w);
+        const y1 = Math.max(near.y + near.h, l.y + l.h);
+        near.x = Math.min(near.x, l.x);
+        near.y = Math.min(near.y, l.y);
+        near.w = x1 - near.x;
+        near.h = y1 - near.y;
+        near.count += l.count;
+        near.lines++;
+      }
+    }
   }
   // A word at least: three marks ("I…" included).
   return blocks.filter((b) => b.count >= 3).map(({ x, y, w, h, count, lines: n }) => ({ x, y, w, h, marks: count, lines: n }));
@@ -2687,6 +2742,59 @@ export function growToLetters(px: Pixels, box: Box, letter: number): Box {
 }
 
 /**
+ * The rows of a letter alone on its line ("I", "A", "?") or of a line of
+ * dots, among the rows `from` to `to` of a text whose letters are `tall`
+ * pixels high. Null when they hold only strokes going on elsewhere (the tail
+ * of the bubble, its rim).
+ */
+function shortLine(px: Pixels, x0: number, x1: number, from: number, to: number, tall: number): [number, number] | null {
+  const { data, width: W, height: H } = px;
+  const dark = (p: number) => luminance(data, p * 4) < 128;
+  const seen = new Set<number>();
+  const letters: Box[] = [];
+  const dots: Box[] = [];
+  for (let y = from; y <= to; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const start = y * W + x;
+      if (seen.has(start) || !dark(start)) continue;
+      // The whole mark, wherever it goes: a tail joins the rim of its bubble.
+      const m = { x0: x, y0: y, x1: x, y1: y, n: 0 };
+      const stack = [start];
+      seen.add(start);
+      while (stack.length > 0) {
+        const p = stack.pop()!;
+        const px0 = p % W;
+        const py0 = (p - px0) / W;
+        m.n++;
+        m.x0 = Math.min(m.x0, px0);
+        m.x1 = Math.max(m.x1, px0);
+        m.y0 = Math.min(m.y0, py0);
+        m.y1 = Math.max(m.y1, py0);
+        if (m.y1 - m.y0 > tall * 1.6 || m.x1 - m.x0 > tall * 1.6) break;
+        for (const [qx, qy] of [[px0 - 1, py0], [px0 + 1, py0], [px0, py0 - 1], [px0, py0 + 1]]) {
+          const q = qy * W + qx;
+          if (qx < 0 || qy < 0 || qx >= W || qy >= H || seen.has(q) || !dark(q)) continue;
+          seen.add(q);
+          stack.push(q);
+        }
+      }
+      const w = m.x1 - m.x0 + 1;
+      const h = m.y1 - m.y0 + 1;
+      const box = { x: m.x0, y: m.y0, w, h };
+      if (h >= tall * 0.65 && h <= tall * 1.4 && w <= tall * 1.2 && m.n >= w * h * 0.3) letters.push(box);
+      else if (h >= 2 && w >= 2 && h <= tall * 0.4 && w <= h * 2.2 && h <= w * 2.2) dots.push(box);
+    }
+  }
+  // Two dots or more in a row; one under a stroke is that of its "!" or "?".
+  const row = dots.filter((d) =>
+    dots.some((o) => o !== d && Math.abs(o.y + o.h / 2 - d.y - d.h / 2) <= Math.max(2, tall * 0.15) && Math.abs(o.x - d.x) <= tall * 1.3) ||
+    letters.some((l) => d.x < l.x + l.w && d.x + d.w > l.x),
+  );
+  const all = [...letters, ...row];
+  return all.length > 0 ? [Math.min(...all.map((b) => b.y)), Math.max(...all.map((b) => b.y + b.h - 1))] : null;
+}
+
+/**
  * A box of lettering without the strokes taken with the letters (the tail
  * of the bubble, the curve of its rim, a line of the drawing): rows at its
  * top or bottom, past a blank row, that cross fewer than four strokes are
@@ -2728,9 +2836,18 @@ export function trimStrokes(px: Pixels, box: Box): Box {
     }
     return from;
   };
-  const y1 = cutFrom(bottom, -1);
-  const y0 = cutFrom(top, 1);
+  let y1 = cutFrom(bottom, -1);
+  let y0 = cutFrom(top, 1);
   if (y0 === top && y1 === bottom) return box;
+  // Not a letter alone on its line ("I") nor a line of dots: they cross as
+  // few strokes, and stayed above the translation.
+  const tall = y1 > y0 ? letterHeight(px, { x: box.x, y: y0, w: box.w, h: y1 - y0 + 1 }) : 0;
+  if (tall) {
+    const above = y0 > top ? shortLine(px, x0, x1, top, y0 - 1, tall) : null;
+    const under = y1 < bottom ? shortLine(px, x0, x1, y1 + 1, bottom, tall) : null;
+    if (above && y0 - above[1] <= tall * 1.3) y0 = above[0];
+    if (under && under[0] - y1 <= tall * 1.8) y1 = under[1];
+  }
   if (y1 <= y0) return box;
   return { x: box.x, y: y0, w: box.w, h: y1 - y0 + 1 };
 }
