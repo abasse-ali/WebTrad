@@ -114,14 +114,21 @@ export function checkNow(): Promise<UpdateStatus> {
 /** For the settings page: switches to the downloaded version now. False while a chapter is being translated. */
 export async function installNow(): Promise<boolean> {
   if (isProcessing()) return false;
-  await applyIfIdle();
+  // Asked for from the settings: no reader is open. (The voice counts as
+  // reading for a few seconds more, and the button then did nothing.)
+  await apply();
   return true;
 }
 
 /** Starts the downloaded version, unless a chapter is being translated or read aloud (the app starts again: the voice stopped as the phone was locked). */
 async function applyIfIdle(): Promise<void> {
+  if (!isProcessing() && !isReadingAloud()) await apply();
+}
+
+/** Starts the downloaded version, when there is one. */
+async function apply(): Promise<void> {
   const ready = read<Ready>(READY_KEY);
-  if (!ready || isProcessing() || isReadingAloud() || !newer(ready.build, __WEB_BUILD__)) return;
+  if (!ready || !newer(ready.build, __WEB_BUILD__)) return;
   write(TO_KEEP_KEY, ready.path);
   write(READY_KEY, undefined);
   logInfo('app', `Passage à la version ${ready.build}`);

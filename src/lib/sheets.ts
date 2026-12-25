@@ -25,8 +25,9 @@ export interface VoiceSheet {
 interface SeriesSheets {
   /** Matches the series' name. */
   series: RegExp;
-  /** The adaptation the voices follow. */
+  /** The adaptation the voices follow, as the AI is told, and as French readers are. */
   reference: string;
+  referenceFr: string;
   characters: VoiceSheet[];
 }
 
@@ -37,6 +38,7 @@ const SHEETS: SeriesSheets[] = [
   {
     series: /overgeared/i,
     reference: 'the Overgeared anime (season 1)',
+    referenceFr: 'l’anime Overgeared (saison 1)',
     characters: [
       {
         names: ['Grid', 'Shin Youngwoo', 'Youngwoo', 'Shin Young-woo'],
@@ -130,6 +132,12 @@ export function ownReference(title: string): string {
 /** What the voices of a series follow: the reader's reference, else the one of its sheets. */
 export function voiceReference(title: string): string | undefined {
   return ownReference(title).trim() || sheetsOf(keyOf(title))?.reference || sheetsOf(title)?.reference;
+}
+
+/** The reference of the sheets of a series, in the reader's language (undefined without sheets). */
+export function sheetReference(title: string, lang: 'fr' | 'en'): string | undefined {
+  const sheets = sheetsOf(keyOf(title)) ?? sheetsOf(title);
+  return lang === 'fr' ? sheets?.referenceFr : sheets?.reference;
 }
 
 /** The reference of a series' voices, as the reader gives it ("" forgets it). */

@@ -25,6 +25,17 @@ function chunks(text: string, maxBytes = 450): string[] {
   return out;
 }
 
+const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+/** Its answers are written for a web page: "J&#39;ai" for "J'ai". */
+export function plain(html: string): string {
+  return html.replace(/&(?:#(\d{1,6})|#x([\da-f]{1,5})|(\w{2,6}));/gi, (all, dec?: string, hex?: string, name?: string) => {
+    if (name) return NAMED[name.toLowerCase()] ?? all;
+    const code = dec ? Number(dec) : parseInt(hex!, 16);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  });
+}
+
 export const myMemoryEngine: TranslationEngine = {
   id: 'mymemory',
   async translate({ texts, source, target, signal }) {
@@ -47,7 +58,7 @@ export const myMemoryEngine: TranslationEngine = {
         if (Number(data.responseStatus) !== 200 || data.quotaFinished) {
           throw new TranslateError(`MyMemory: ${data.responseDetails ?? data.responseStatus}`, 'mymemory', false);
         }
-        translated += (translated ? ' ' : '') + (data.responseData?.translatedText ?? '');
+        translated += (translated ? ' ' : '') + plain(data.responseData?.translatedText ?? '');
       }
       out.push(translated.trim());
     }

@@ -6,7 +6,7 @@ import { CHIRP_VOICES, googleKey, roleVoice, type VoiceRole } from '../lib/googl
 import { SPEAKER_GENDER, nvidiaKey } from '../lib/magpie';
 import { googleVoiceOf, nativeSpeakers, naturalVoices } from '../lib/mix';
 import { getSettings, updateSettings } from '../lib/settings';
-import { ownReference, setVoiceReference, voiceReference } from '../lib/sheets';
+import { ownReference, setVoiceReference, sheetReference } from '../lib/sheets';
 import { decode, playEffect, unlockStage } from '../lib/stage';
 import type { Chapter } from '../lib/types';
 import { loadVoices, speak, stopSpeaking, voicesFor, type VoiceInfo } from '../lib/voices';
@@ -153,7 +153,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
           <span>{t('mix.ref')}</span>
           <input
             value={reference}
-            placeholder={voiceReference(chapter.title) ?? t('mix.ref.placeholder')}
+            placeholder={sheetReference(chapter.title, getSettings().uiLang) ?? t('mix.ref.placeholder')}
             onChange={(e) => setReference(e.target.value)}
             onBlur={() => setVoiceReference(chapter.title, reference)}
           />

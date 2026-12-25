@@ -26,8 +26,13 @@ function engineChain(provider: ProviderId): TranslationEngine[] {
   }
 }
 
-/** Engines that failed for good during this session (e.g. pair unsupported). */
-const disabled = new Set<string>();
+/**
+ * Engines that refused for good (pair unsupported, quota of the day spent),
+ * and until when they are left alone: the app stays open for days, and the
+ * quota is back the next one.
+ */
+const disabled = new Map<string, number>();
+const LEFT_ALONE_MS = 3_600_000;
 const cache = new Map<string, string>();
 
 export interface TranslateResult {
@@ -56,7 +61,7 @@ export async function translateTexts(
     let done = false;
     for (const engine of engineChain(provider)) {
       const pairKey = `${engine.id}|${source}|${target}`;
-      if (disabled.has(pairKey)) continue;
+      if ((disabled.get(pairKey) ?? 0) > Date.now()) continue;
       for (let attempt = 0; ; attempt++) {
         const start = performance.now();
         try {
@@ -81,7 +86,7 @@ export async function translateTexts(
           if (engine.id === 'llm' && /HTTP 429/.test((err as Error).message) && attempt < 3) continue;
           errors.push((err as Error).message);
           logWarn('translate', `${engine.id} a échoué : ${(err as Error).message}`, { de: source, vers: target, ms: since(start) });
-          if (err instanceof TranslateError && !err.retryable) disabled.add(pairKey);
+          if (err instanceof TranslateError && !err.retryable) disabled.set(pairKey, Date.now() + LEFT_ALONE_MS);
           break;
         }
       }

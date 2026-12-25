@@ -1284,8 +1284,14 @@ const dictionaries = { fr, en };
 
 export type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
+/** French punctuation stays with its word: no line starts with ":" or ends with "«". */
+function tight(s: string): string {
+  return s.replace(/ (?=[:;!?»%](?:\s|$|[.,)]))/g, '\u00a0').replace(/« /g, '«\u00a0');
+}
+
 export function translate(lang: 'fr' | 'en', key: MessageKey, vars?: Record<string, string | number>): string {
   let s: string = dictionaries[lang][key] ?? fr[key] ?? key;
+  if (lang === 'fr') s = tight(s);
   // "{n|page|pages}": the first for one (in French, none too), the second for more.
   s = s.replace(/\{(\w+)\|([^|{}]*)\|([^{}]*)\}/g, (_, k: string, one: string, many: string) => {
     const n = Number(vars?.[k]);
