@@ -320,7 +320,7 @@ function SeriesTile({
   return (
     <li className="cover-item">
       <a href={seriesHref(group)} className="cover-link">
-        <span className="cover-art">
+        <span className="cover-art" data-series={group.key}>
           <Cover src={seriesCover(items)} name={name} lazy />
           <span className="cover-tags">
             {newChapter(items) && <span className="tag new">{t('fresh.badge')}</span>}

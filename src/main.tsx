@@ -23,7 +23,7 @@ createRoot(document.getElementById('root')!).render(
   const s = getSettings();
   installLogging({
     version: __WEB_BUILD__ ? `${__APP_BUILD__} (n°${__WEB_BUILD__})` : __APP_BUILD__,
-    plateforme: isNativeApp() ? 'appli iPhone' : 'web',
+    plateforme: isNativeApp() ? 'app iPhone' : 'web',
     appareil: navigator.userAgent.replace(/^Mozilla\/5\.0 \(([^)]*)\).*$/, '$1').slice(0, 80),
     lecture: s.ocrEngine === 'vision' ? 'IA' : 'OCR local',
     traduction: s.provider,

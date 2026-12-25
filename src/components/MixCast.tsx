@@ -61,7 +61,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
   const narrator: Member = cast.find((m) => m.key === NARRATOR) ?? { key: NARRATOR, label: t('reader.voice.narrator'), seen: 0 };
   const members = [narrator, ...cast.filter((m) => m.key !== NARRATOR && !isNarrator(m.label))];
   const nameOf = (m: Member) => (m.key === NARRATOR ? t('reader.voice.narrator') : m.label);
-  const genderLabel = (g?: string) => (g === 'female' ? 'F' : g === 'male' ? 'H' : '?');
+  const genderLabel = (g?: string) => (g === 'female' ? 'F' : g === 'male' ? t('reader.voice.man.short') : '?');
   const hero = heroKey(chapter.title);
   /** Google's voice of a character when it is their group's (not one chosen for them). */
   const groupVoice = (m: Member): string | undefined =>
@@ -167,12 +167,12 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                 const voice = roleVoice(role);
                 const sample: Member = { key: `role:${role}`, label: role === 'hero' ? (members.find((m) => m.key === hero)?.label ?? t('mix.role.hero')) : t(`mix.role.${role}`), seen: 0 };
                 return (
-                  <li key={role} style={{ '--hue': hueOf(role) } as CSSProperties}>
+                  <li key={role} className={role === 'hero' ? 'with-who' : undefined} style={{ '--hue': hueOf(role) } as CSSProperties}>
                     <span className="voice-dot" />
                     <span className="cast-name">{t(`mix.role.${role}`)}</span>
-                    {role === 'hero' ? (
+                    {role === 'hero' && (
                       <select
-                        className="chip"
+                        className="who"
                         value={members.find((m) => m.hero)?.key ?? ''}
                         aria-label={t('mix.role.hero')}
                         onChange={(e) => {
@@ -194,8 +194,6 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                             </option>
                           ))}
                       </select>
-                    ) : (
-                      <span />
                     )}
                     <span className="eleven-voice">
                       <select
@@ -210,7 +208,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                       >
                         {CHIRP_VOICES.map((v) => (
                           <option key={v.name} value={v.name}>
-                            {v.name} · {v.gender === 'female' ? 'F' : 'H'} · {v.style}
+                            {v.name} · {genderLabel(v.gender)} · {v.style}
                           </option>
                         ))}
                       </select>

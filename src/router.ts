@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import type { PageHandoff } from './lib/importers';
 
 export type Route =
@@ -39,9 +40,50 @@ export function parseRoute(hash: string): Route {
   return { name: 'library' };
 }
 
+/** How far a screen is from the tabs of the bar. */
+export function depthOf(route: Route): number {
+  if (route.name === 'reader') return 2;
+  return route.name === 'library' || (route.name === 'settings' && !route.page) ? 0 : 1;
+}
+
+let shown = parseRoute(typeof window === 'undefined' ? '' : window.location.hash);
+
+/**
+ * One screen melts into the other and, between the library and the page of a
+ * manga, its cover flies from one to the other. The reader comes at once.
+ */
+function change(show: () => void): void {
+  const from = shown;
+  const to = (shown = parseRoute(window.location.hash));
+  if (!('startViewTransition' in document) || from.name === 'reader' || to.name === 'reader' || matchMedia('(prefers-reduced-motion: reduce)').matches) return show();
+  const root = document.documentElement;
+  const tile = (key: string) => [...document.querySelectorAll<HTMLElement>('[data-series]')].find((el) => el.dataset.series === key);
+  const flying: HTMLElement[] = [];
+  const fly = (el: HTMLElement | undefined) => {
+    if (!el) return;
+    el.style.setProperty('view-transition-name', 'cover');
+    flying.push(el);
+  };
+  if (from.name === 'library' && to.name === 'series') fly(tile(to.key));
+  root.classList.add('melting');
+  const land = () => {
+    root.classList.remove('melting');
+    for (const el of flying) el.style.removeProperty('view-transition-name');
+  };
+  const melt = document.startViewTransition(() => {
+    flushSync(show);
+    if (from.name === 'series' && to.name === 'library') fly(tile(from.key));
+  });
+  // (Skipped when the app is not on screen, or when another change follows at once.)
+  melt.ready.catch(() => undefined);
+  melt.updateCallbackDone.catch(() => undefined);
+  melt.finished.then(land, land);
+}
+
 function subscribe(cb: () => void) {
-  window.addEventListener('hashchange', cb);
-  return () => window.removeEventListener('hashchange', cb);
+  const onChange = () => change(cb);
+  window.addEventListener('hashchange', onChange);
+  return () => window.removeEventListener('hashchange', onChange);
 }
 
 export function useRoute(): Route {

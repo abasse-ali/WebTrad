@@ -14,6 +14,7 @@ import { AiSettings } from './AiSettings';
 import { BackupPanel } from './BackupPanel';
 import { Icon, type IconName } from './Icon';
 import { LangSelect } from './LangSelect';
+import { Range } from './Range';
 import { VoiceSettings } from './VoiceSettings';
 
 const PROVIDERS: ProviderId[] = ['auto', 'chrome', 'google', 'mymemory', 'llm'];
@@ -48,7 +49,7 @@ const GROUPS: Section[][] = [
     },
   ],
   [
-    { id: 'voice', icon: 'voice', tile: '#ff6b9a, #d92e6f', title: 'settings.voice', value: (s, t) => t(`settings.voice.engine.${s.voiceEngine}`), page: () => <VoiceSettings /> },
+    { id: 'voice', icon: 'voice', tile: '#ff6b9a, #d92e6f', title: 'settings.voice', value: (s, t) => t(`settings.voice.engine.${s.voiceEngine}.short`), page: () => <VoiceSettings /> },
     { id: 'reader', icon: 'book', tile: '#ffb13d, #f0762b', title: 'settings.reader', value: (s, t) => t(`settings.font.${s.font}`), page: () => <ReaderPage /> },
     { id: 'import', icon: 'link', tile: '#35c5a5, #148a7c', title: 'settings.import', page: () => <ImportPage /> },
   ],
@@ -234,7 +235,8 @@ function TranslationPage() {
       <section className="panel">
         <fieldset className="choices">
           <legend>{t('settings.provider')}</legend>
-          {PROVIDERS.map((p) => (
+          {/* (No iPhone has the translator of Chrome and Edge.) */}
+          {PROVIDERS.filter((p) => p !== 'chrome' || s.provider === p || !isNativeApp()).map((p) => (
             <label key={p} className={`choice ${s.provider === p ? 'active' : ''}`}>
               <input type="radio" name="provider" checked={s.provider === p} onChange={() => updateSettings({ provider: p })} />
               <span>
@@ -278,7 +280,7 @@ function TextPage() {
         {s.ocrEngine === 'tesseract' && (
           <label className="field">
             <span>{t('settings.minConfidence', { n: s.minConfidence })}</span>
-            <input type="range" min={10} max={90} step={5} value={s.minConfidence} onChange={(e) => updateSettings({ minConfidence: Number(e.target.value) })} />
+            <Range min={10} max={90} step={5} value={s.minConfidence} onChange={(e) => updateSettings({ minConfidence: Number(e.target.value) })} />
           </label>
         )}
         {s.ocrEngine === 'vision' && (
@@ -366,7 +368,7 @@ function ReaderPage() {
         <h2>{t('settings.export')}</h2>
         <label className="field">
           <span>{t('settings.exportMax', { n: s.exportMaxMB > 0 ? formatBytes(s.exportMaxMB * 1_000_000) : t('settings.exportMax.none') })}</span>
-          <input type="range" min={0} max={200} step={5} value={s.exportMaxMB} onChange={(e) => updateSettings({ exportMaxMB: Number(e.target.value) })} />
+          <Range min={0} max={200} step={5} value={s.exportMaxMB} onChange={(e) => updateSettings({ exportMaxMB: Number(e.target.value) })} />
         </label>
         <p className="muted">{t('settings.exportMax.desc')}</p>
       </section>

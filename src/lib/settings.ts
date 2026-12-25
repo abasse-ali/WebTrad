@@ -53,7 +53,7 @@ export const LLM_PRESETS: LlmPreset[] = [
     needsKey: true,
     boxOrder: 'xyxy',
     note: {
-      fr: 'Clé gratuite (commence par « nvapi- ») sur build.nvidia.com, compte NVIDIA Developer gratuit. Le modèle par défaut lit les images ; « Lister les modèles » montre ceux de votre compte. Dans l’application iPhone, aucun réglage de plus ; sur le site web, NVIDIA peut refuser les appels venant d’un navigateur.',
+      fr: 'Clé gratuite (commence par « nvapi- ») sur build.nvidia.com, compte NVIDIA Developer gratuit. Le modèle par défaut lit les images ; « Lister les modèles » montre ceux de ton compte. Dans l’app iPhone, aucun réglage de plus ; sur le site web, NVIDIA peut refuser les appels venant d’un navigateur.',
       en: 'Free key (starts with “nvapi-”) on build.nvidia.com, free NVIDIA Developer account. The default model reads images; “List models” shows the ones of your account. Works as is in the iPhone app; on the website NVIDIA may refuse calls made from a browser.',
     },
   },
@@ -85,7 +85,7 @@ export const LLM_PRESETS: LlmPreset[] = [
     model: 'qwen2.5:7b',
     needsKey: false,
     note: {
-      fr: 'Lancez Ollama avec OLLAMA_ORIGINS=* pour autoriser le navigateur.',
+      fr: 'Lance Ollama avec OLLAMA_ORIGINS=* pour autoriser le navigateur.',
       en: 'Start Ollama with OLLAMA_ORIGINS=* so the browser may call it.',
     },
   },
@@ -96,7 +96,7 @@ export const LLM_PRESETS: LlmPreset[] = [
     model: 'local-model',
     needsKey: false,
     note: {
-      fr: 'Activez « CORS » dans le serveur local de LM Studio.',
+      fr: 'Active « CORS » dans le serveur local de LM Studio.',
       en: 'Enable “CORS” in LM Studio’s local server.',
     },
   },

@@ -26,6 +26,7 @@ import { Icon } from './Icon';
 import { LangSelect } from './LangSelect';
 import { PageView } from './PageView';
 import { ReadAloud } from './ReadAloud';
+import { Range } from './Range';
 import { Sheet } from './Sheet';
 import { UsageMeter } from './UsageMeter';
 import { unlockSpeech } from '../lib/voices';
@@ -916,8 +917,7 @@ export function Reader({ id }: { id: string }) {
             <button className="icon-btn" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label={t('reader.toTop')} title={t('reader.toTop')}>
               <Icon name="toTop" size={20} />
             </button>
-            <input
-              type="range"
+            <Range
               min={1}
               max={pages.length}
               value={Math.min(current, pages.length - 1) + 1}

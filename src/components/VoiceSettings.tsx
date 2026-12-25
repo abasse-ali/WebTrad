@@ -6,15 +6,15 @@ import { listTtsModels, type Credits, type ElevenModel } from '../lib/eleven';
 import { checkGoogleKey, googleKey, googleLimitReached, googleUsage, MONTH_LIMIT } from '../lib/google';
 import { nvidiaKey } from '../lib/magpie';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
-import { applyVolumes } from '../lib/stage';
 import type { ElevenSettings, VoiceEngine } from '../lib/types';
 import { Icon } from './Icon';
+import { Range } from './Range';
+import { Volumes } from './Volumes';
 
 const ENGINES: VoiceEngine[] = ['mix', 'device', 'nvidia', 'eleven'];
 
 function setEleven(patch: Partial<ElevenSettings>): void {
   updateSettings({ eleven: { ...getSettings().eleven, ...patch } });
-  applyVolumes();
 }
 
 /** Reading aloud: device voices, or ElevenLabs voices with sounds and ambience. */
@@ -58,8 +58,6 @@ export function VoiceSettings() {
       setGoogle({ refused: (err as Error).message.replace(/\.\s*$/, '') });
     }
   };
-
-  const percent = (v: number) => `${Math.round(v * 100)} %`;
 
   const usage = googleUsage().used;
   const eleven = s.voiceEngine === 'eleven' || s.voiceEngine === 'mix';
@@ -208,7 +206,7 @@ export function VoiceSettings() {
             )}
             <label className="field">
               <span>{t('settings.eleven.reserve', { n: e.reserve.toLocaleString(s.uiLang) })}</span>
-              <input type="range" min={0} max={6000} step={250} value={e.reserve} onChange={(ev) => setEleven({ reserve: Number(ev.target.value) })} />
+              <Range min={0} max={6000} step={250} value={e.reserve} onChange={(ev) => setEleven({ reserve: Number(ev.target.value) })} />
             </label>
             <p className="muted">{t('settings.eleven.reserve.hint')}</p>
             <p className="muted">{t('settings.eleven.costs')}</p>
@@ -230,18 +228,7 @@ export function VoiceSettings() {
                 <small className="block muted">{t('settings.eleven.ambience.hint')}</small>
               </span>
             </label>
-            <label className="field">
-              <span>{t('settings.eleven.volume.voice', { v: percent(e.voiceVolume) })}</span>
-              <input type="range" min={0} max={1.5} step={0.05} value={e.voiceVolume} onChange={(ev) => setEleven({ voiceVolume: Number(ev.target.value) })} />
-            </label>
-            <label className="field">
-              <span>{t('settings.eleven.volume.sfx', { v: percent(e.sfxVolume) })}</span>
-              <input type="range" min={0} max={1.5} step={0.05} value={e.sfxVolume} onChange={(ev) => setEleven({ sfxVolume: Number(ev.target.value) })} />
-            </label>
-            <label className="field">
-              <span>{t('settings.eleven.volume.ambience', { v: percent(e.ambienceVolume) })}</span>
-              <input type="range" min={0} max={1} step={0.05} value={e.ambienceVolume} onChange={(ev) => setEleven({ ambienceVolume: Number(ev.target.value) })} />
-            </label>
+            <Volumes />
             <p className="muted">{t('settings.eleven.kept', { n: kept?.count ?? 0, size: formatBytes(kept?.bytes ?? 0) })}</p>
             <button
               className="btn wide"

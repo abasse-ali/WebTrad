@@ -4,6 +4,7 @@ import { decodeImage } from '../lib/image';
 import { drawLayouts, layoutBubble, type LayoutOptions } from '../lib/layout';
 import type { Bubble, Page } from '../lib/types';
 import { Icon } from './Icon';
+import { Range } from './Range';
 import { Sheet } from './Sheet';
 
 interface Props {
@@ -206,14 +207,13 @@ export function BubbleSheet({ draft, page, layoutOptions, busy, t, onChange, onS
               <span>
                 {t('bubble.fontSize')} · {Math.round(scale * 100)} %
               </span>
-              <input type="range" min={0.4} max={2.5} step={0.05} value={scale} onChange={(e) => change({ ...draft, fontScale: Number(e.target.value) })} />
+              <Range min={0.4} max={2.5} step={0.05} value={scale} onChange={(e) => change({ ...draft, fontScale: Number(e.target.value) })} />
             </label>
             <label className="field">
               <span>
                 {t('bubble.rotation')} · {Math.round(draft.rotation ?? 0)}°
               </span>
-              <input
-                type="range"
+              <Range
                 min={-45}
                 max={45}
                 step={1}

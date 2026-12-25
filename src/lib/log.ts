@@ -137,7 +137,7 @@ let installed = false;
 export function installLogging(info: Record<string, string>): void {
   if (installed || typeof window === 'undefined') return;
   installed = true;
-  logInfo('app', 'Démarrage de l’appli', info);
+  logInfo('app', 'Démarrage de l’app', info);
   window.addEventListener('error', (e) => logError('app', `Erreur : ${e.message}`, { source: e.filename?.split('/').pop(), line: e.lineno }));
   window.addEventListener('unhandledrejection', (e) => {
     const reason = e.reason as Error | string | undefined;

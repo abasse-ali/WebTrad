@@ -99,7 +99,7 @@ async function playPageSilence(): Promise<void> {
   if (silence && !silence.paused) return;
   if (!session && !voice && (await otherAudioPlaying())) {
     // Older iOS: the page's sound would take the place of the other one.
-    logInfo('app', 'Son d’une autre appli en cours : la traduction ne le coupe pas');
+    logInfo('app', 'Son d’une autre app en cours : la traduction ne le coupe pas');
     return;
   }
   await silenceElement().play().catch(() => undefined);
@@ -112,9 +112,9 @@ if (typeof document !== 'undefined' && isNativeApp()) {
     if (!processing && !voice) return;
     if (document.hidden) {
       hiddenSince = Date.now();
-      logInfo('app', voice ? 'Appli quittée pendant la lecture à voix haute : la voix continue' : 'Appli quittée pendant une traduction : le travail continue en arrière-plan');
+      logInfo('app', voice ? 'App quittée pendant la lecture à voix haute : la voix continue' : 'App quittée pendant une traduction : le travail continue en arrière-plan');
     } else if (hiddenSince) {
-      logInfo('app', `Retour dans l’appli après ${Math.round((Date.now() - hiddenSince) / 1000)} s en arrière-plan`);
+      logInfo('app', `Retour dans l’app après ${Math.round((Date.now() - hiddenSince) / 1000)} s en arrière-plan`);
       hiddenSince = 0;
       void playPageSilence();
     }

@@ -128,12 +128,12 @@ export function quotaSpentSince(base: string): number {
 
 export function fatalReason(status: number, body: string): string | undefined {
   if (status === 429 && /per[-_ ]day|daily/i.test(body))
-    return `${DAILY_QUOTA} chez ce fournisseur : reprenez demain, ou choisissez un autre fournisseur (par exemple NVIDIA) dans Réglages.`;
+    return `${DAILY_QUOTA} chez ce fournisseur : reprends demain, ou choisis un autre fournisseur (par exemple NVIDIA) dans Réglages.`;
   if (status === 401 || (status === 403 && !/region/i.test(body)))
-    return 'Clé API absente ou refusée par le fournisseur : vérifiez-la dans Réglages.';
-  if (status === 403) return 'Ce modèle n’est pas disponible dans votre région : choisissez-en un autre dans Réglages.';
+    return 'Clé API absente ou refusée par le fournisseur : vérifie-la dans Réglages.';
+  if (status === 403) return 'Ce modèle n’est pas disponible dans ta région : choisis-en un autre dans Réglages.';
   if ((status === 404 && /model|unavailable|not found|no endpoints/i.test(body)) || status === 410)
-    return 'Ce modèle n’est plus disponible (ou plus gratuit) : choisissez-en un autre dans Réglages.';
+    return 'Ce modèle n’est plus disponible (ou plus gratuit) : choisis-en un autre dans Réglages.';
   return undefined;
 }
 

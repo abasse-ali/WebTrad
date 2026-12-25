@@ -86,7 +86,7 @@ async function check(): Promise<UpdateStatus> {
   if (!newer(build, current)) return already && newer(already.build, __WEB_BUILD__) ? 'ready' : 'none';
   const binary = read<number>(BINARY_KEY) ?? 1;
   if ((info.native ?? 1) > binary) {
-    logInfo('app', `Version ${build} disponible : elle demande de réinstaller l’appli (Sideloadly), elle ne peut pas se mettre à jour seule`);
+    logInfo('app', `Version ${build} disponible : elle demande une nouvelle version de l’app elle-même, elle ne peut pas se mettre à jour seule`);
     return 'reinstall';
   }
   const zipRes = await CapacitorHttp.get({ url: `${RELEASE}/web.zip`, responseType: 'arraybuffer', connectTimeout: 20_000, readTimeout: 120_000 });
@@ -102,7 +102,7 @@ async function check(): Promise<UpdateStatus> {
   const { uri } = await Filesystem.getUri({ path: dir, directory: Directory.Library });
   const path = decodeURIComponent(uri.replace(/^file:\/\//, ''));
   write(READY_KEY, { build, path } satisfies Ready);
-  logInfo('app', `Nouvelle version ${build} téléchargée : elle s’installera dès qu’aucun chapitre ne sera en cours (appli en arrière-plan) ou au prochain démarrage`);
+  logInfo('app', `Nouvelle version ${build} téléchargée : elle s’installera dès qu’aucun chapitre ne sera en cours (app en arrière-plan) ou au prochain démarrage`);
   return 'ready';
 }
 

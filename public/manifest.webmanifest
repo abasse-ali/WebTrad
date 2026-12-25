@@ -1,7 +1,7 @@
 {
   "name": "WebTrad – traducteur de webtoons et mangas",
   "short_name": "WebTrad",
-  "description": "Traduisez gratuitement webtoons, manhwa, manhua et mangas, directement dans votre navigateur.",
+  "description": "Webtoons, manhwa, manhua et mangas traduits gratuitement dans ta langue.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

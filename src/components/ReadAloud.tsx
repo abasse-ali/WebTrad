@@ -48,6 +48,7 @@ import {
 } from '../lib/voices';
 import { hueOf } from './Cover';
 import { Icon } from './Icon';
+import { Range } from './Range';
 import { Sheet } from './Sheet';
 import { VoiceOptions } from './VoiceOptions';
 
@@ -1050,7 +1051,7 @@ function CastDialog({
     const sample = t('reader.voice.sample', { name: label });
     void speak(sample, chapter.targetLang, pick, getSettings().voiceRate, new AbortController().signal);
   };
-  const genderLabel = (g?: string) => (g === 'female' ? 'F' : g === 'male' ? 'H' : '?');
+  const genderLabel = (g?: string) => (g === 'female' ? 'F' : g === 'male' ? t('reader.voice.man.short') : '?');
   const members = cast.filter((m) => !isNarrator(m.label));
   return (
     <Sheet
@@ -1105,8 +1106,7 @@ function CastDialog({
                 </option>
               ))}
             </select>
-            <input
-              type="range"
+            <Range
               min={0.6}
               max={1.5}
               step={0.05}

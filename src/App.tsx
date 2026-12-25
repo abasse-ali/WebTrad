@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useT } from './i18n';
 import { useSettings } from './lib/settings';
-import { useRoute } from './router';
+import { depthOf, useRoute } from './router';
 import { AddSheet, type AddTab } from './components/AddSheet';
 import { Icon } from './components/Icon';
 import { Library } from './components/Library';
@@ -23,8 +23,6 @@ export function App() {
     document.documentElement.lang = uiLang;
   }, [uiLang]);
 
-  // Every screen starts at its top, another chapter included (the reader
-  // then moves to the place where that chapter was left).
   const screen =
     route.name === 'reader'
       ? `reader:${route.id}`
@@ -33,9 +31,24 @@ export function App() {
         : route.name === 'settings'
           ? `settings:${route.page ?? ''}`
           : route.name;
+  // Every screen starts at its top, another chapter included (the reader then
+  // moves to the place where that chapter was left). Gone back to, or found
+  // again by its tab, a screen is where it was left.
+  const depth = depthOf(route);
+  const shown = useRef({ screen, depth });
+  const left = useRef(new Map<string, number>());
   useEffect(() => {
-    window.scrollTo(0, 0);
+    const note = () => left.current.set(shown.current.screen, window.scrollY);
+    window.addEventListener('scroll', note, { passive: true });
+    return () => window.removeEventListener('scroll', note);
+  }, []);
+  useLayoutEffect(() => {
+    const back = depth < shown.current.depth || (depth === 0 && shown.current.depth === 0);
+    shown.current = { screen, depth };
+    window.scrollTo(0, back ? (left.current.get(screen) ?? 0) : 0);
     setAdding(null);
+    // (The depth goes with the screen.)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen]);
 
   if (route.name === 'reader') {
@@ -69,7 +82,14 @@ export function App() {
       <div className="dock">
         <nav className="dock-tabs" aria-label="WebTrad">
           {tabs.map((x) => (
-            <a key={x.id} href={x.href} className={tab === x.id ? 'active' : ''} aria-current={tab === x.id ? 'page' : undefined}>
+            <a
+              key={x.id}
+              href={x.href}
+              className={tab === x.id ? 'active' : ''}
+              aria-current={tab === x.id ? 'page' : undefined}
+              // The tab already on screen: back to the top, as in every iPhone app.
+              onClick={() => screen.replace(/:$/, '') === x.id && window.scrollTo({ top: 0, behavior: 'smooth' })}
+            >
               <Icon name={x.icon} size={24} />
               <span>{x.label}</span>
             </a>

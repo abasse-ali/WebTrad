@@ -255,10 +255,6 @@ p {
   max-width: 100%;
 }
 
-.btn:hover:not(:disabled) {
-  background: var(--fill-2);
-}
-
 .btn:active:not(:disabled),
 .chip:active {
   transform: scale(0.965);
@@ -288,11 +284,6 @@ p {
     0 10px 24px -12px rgb(112 56 240 / 0.75);
 }
 
-.btn.primary:hover:not(:disabled) {
-  background: var(--grad);
-  filter: brightness(1.07);
-}
-
 .btn.primary:disabled {
   box-shadow: none;
 }
@@ -300,10 +291,6 @@ p {
 .btn.ghost {
   background: transparent;
   color: var(--accent);
-}
-
-.btn.ghost:hover:not(:disabled) {
-  background: var(--accent-soft);
 }
 
 .btn.outline {
@@ -347,10 +334,6 @@ p {
   transition:
     transform 0.25s var(--spring),
     background 0.18s ease;
-}
-
-.icon-btn:hover:not(:disabled) {
-  background: var(--fill);
 }
 
 .icon-btn:disabled {
@@ -446,12 +429,57 @@ select optgroup {
   color: var(--text);
 }
 
+/* A slider: a track filled up to a white capsule (--at: where it is, 0 to 1). */
 input[type='range'] {
-  min-height: 34px;
+  --track: linear-gradient(90deg, #6a45ff, #a44bf2) 0 / calc(var(--at, 0) * (100% - 38px) + 19px) 100% no-repeat, var(--fill-2);
+  appearance: none;
+  -webkit-appearance: none;
+  min-height: 36px;
   padding: 0;
+  border-radius: 999px;
   background: transparent;
   box-shadow: none;
-  accent-color: light-dark(#6a4bff, #a08fff);
+  cursor: pointer;
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 7px;
+  border-radius: 7px;
+  background: var(--track);
+}
+
+input[type='range']::-moz-range-track {
+  height: 7px;
+  border-radius: 7px;
+  background: var(--track);
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 38px;
+  height: 25px;
+  margin-top: -9px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 2px 9px rgb(20 8 60 / 0.3), 0 0 0 0.5px rgb(20 8 60 / 0.1);
+  transition: transform 0.2s var(--spring);
+}
+
+input[type='range']::-moz-range-thumb {
+  width: 38px;
+  height: 25px;
+  border: none;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 2px 9px rgb(20 8 60 / 0.3), 0 0 0 0.5px rgb(20 8 60 / 0.1);
+}
+
+input[type='range']:active::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+
+input[type='range']:focus {
+  box-shadow: none;
 }
 
 input[type='checkbox'],
@@ -538,6 +566,12 @@ textarea {
 
 .field-row .field-label {
   margin: 0;
+}
+
+.field-row b {
+  color: var(--text);
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
 }
 
 /* On / off: what it does on the left, a switch on the right. */
@@ -662,7 +696,7 @@ svg.spin {
 }
 
 .segmented button {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 38px;
   border: none;
@@ -929,6 +963,31 @@ svg.spin {
   padding: calc(12px + env(safe-area-inset-top)) calc(18px + env(safe-area-inset-right)) calc(var(--dock-h) + var(--dock-gap) + 44px)
     calc(18px + env(safe-area-inset-left));
   animation: rise 0.45s var(--slide);
+}
+
+/* From one screen to another (router.ts): they melt, and a cover flies. */
+.melting .content {
+  animation: none;
+}
+
+.series-cover {
+  view-transition-name: cover;
+}
+
+::view-transition-group(cover) {
+  animation-duration: 0.46s;
+  animation-timing-function: var(--slide);
+}
+
+::view-transition-old(cover),
+::view-transition-new(cover) {
+  height: 100%;
+  object-fit: cover;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.26s;
 }
 
 /* The tabs, and the "+" beside them: they float at the bottom, under the thumb. */
@@ -1332,7 +1391,6 @@ svg.spin {
   color: var(--accent);
 }
 
-.sheet-item:hover:not(:disabled),
 .sheet-item:active:not(:disabled) {
   background: var(--fill);
 }
@@ -1374,13 +1432,17 @@ svg.spin {
   bottom: calc(var(--dock-h) + var(--dock-gap) + 16px);
 }
 
+.reader ~ .quick-status {
+  bottom: calc(146px + env(safe-area-inset-bottom));
+}
+
 /* "Download the rest": above the quick import banner, both can show at once. */
 .app .batch-status {
   bottom: calc(var(--dock-h) + var(--dock-gap) + 96px);
 }
 
-.batch-status {
-  bottom: calc(96px + env(safe-area-inset-bottom));
+.reader ~ .batch-status {
+  bottom: calc(226px + env(safe-area-inset-bottom));
 }
 
 @media (min-width: 761px) {
@@ -1746,16 +1808,16 @@ svg.spin {
 
 .start-art {
   position: relative;
-  height: 232px;
-  margin: 6px 0 22px;
+  height: 212px;
+  margin: 2px 0 14px;
 }
 
 .art-card {
   position: absolute;
-  top: 30px;
+  top: 28px;
   left: 50%;
-  width: 132px;
-  height: 178px;
+  width: 122px;
+  height: 164px;
   border-radius: 28px;
   box-shadow: 0 26px 46px -22px rgb(50 20 130 / 0.6), inset 0 0 0 0.5px rgb(255 255 255 / 0.5), inset 1px 1px 1px rgb(255 255 255 / 0.7);
   display: grid;
@@ -1763,7 +1825,7 @@ svg.spin {
 }
 
 .art-card.left {
-  margin-left: -164px;
+  margin-left: -152px;
   --turn: -13deg;
   transform: rotate(var(--turn));
   background: linear-gradient(160deg, #ffc9a8, #ff7f8f 60%, #d93f86);
@@ -1771,7 +1833,7 @@ svg.spin {
 }
 
 .art-card.right {
-  margin-left: 32px;
+  margin-left: 30px;
   --turn: 13deg;
   transform: rotate(var(--turn));
   background: linear-gradient(160deg, #bdeaff, #6fb0ff 60%, #4467e0);
@@ -1781,9 +1843,9 @@ svg.spin {
 .art-card.middle {
   z-index: 1;
   top: 4px;
-  width: 146px;
-  height: 200px;
-  margin-left: -73px;
+  width: 136px;
+  height: 186px;
+  margin-left: -68px;
   background: linear-gradient(165deg, #8d6bff, #6a3df5 48%, #c23fc4);
   animation: float 6s ease-in-out -1s infinite;
 }
@@ -1828,7 +1890,7 @@ svg.spin {
 }
 
 .start > p.muted {
-  margin: 0 0 24px;
+  margin: 0 0 20px;
 }
 
 .start-options {
@@ -1843,7 +1905,7 @@ svg.spin {
   align-items: center;
   gap: 16px;
   width: 100%;
-  padding: 17px 18px;
+  padding: 14px 18px 14px 15px;
   border: none;
   border-radius: 30px;
   background: var(--card);
@@ -2082,13 +2144,21 @@ svg.spin {
 }
 
 .cover-preview {
-  width: 112px;
+  position: relative;
+  width: 116px;
   aspect-ratio: 3 / 4;
   flex: none;
-  border-radius: 20px;
+  border-radius: 22px;
+  overflow: hidden;
+  background: var(--fill);
+  container-type: inline-size;
+}
+
+.cover-preview img {
+  width: 100%;
+  height: 100%;
   object-fit: cover;
   object-position: top;
-  background: var(--fill);
 }
 
 .cover-actions {
@@ -2378,7 +2448,6 @@ svg.spin {
   color: var(--accent);
 }
 
-.dropzone:hover,
 .dropzone.dragging {
   background: var(--accent-soft);
 }
@@ -2583,8 +2652,12 @@ svg.spin {
 }
 
 .panel p.muted {
-  margin: 0 0 16px;
+  margin-bottom: 16px;
   font-size: 0.92rem;
+}
+
+.panel p.muted:not(.usage-line, .bar + *) {
+  margin-top: 0;
 }
 
 .panel p.muted:last-child {
@@ -2609,6 +2682,7 @@ svg.spin {
   gap: 14px;
 }
 
+.usage-line,
 .quota {
   margin-top: 18px;
 }
@@ -2628,8 +2702,8 @@ svg.spin {
   margin-top: 18px;
 }
 
-.panel .bar + .btn {
-  margin-top: 18px;
+.panel > .bar + * {
+  margin-top: 14px;
 }
 
 .model-check > p {
@@ -2759,6 +2833,7 @@ svg.spin {
 }
 
 .log-data dt {
+  flex: none;
   font-weight: 620;
 }
 
@@ -2902,10 +2977,6 @@ svg.spin {
   border-image-width: 0 0 3px;
   transform-origin: left;
   transition: transform 0.4s ease;
-}
-
-.menu-wrap {
-  position: relative;
 }
 
 .menu {
@@ -3260,6 +3331,7 @@ svg.spin {
 
 .chapter-end-actions {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 11px;
   margin-bottom: 26px;
 }
@@ -3276,6 +3348,10 @@ svg.spin {
 
 .chapter-end-actions .btn.big .stack {
   flex: 1;
+}
+
+.chapter-end-actions .stack small {
+  white-space: normal;
 }
 
 .next-up {
@@ -3311,6 +3387,12 @@ svg.spin {
 .end-links {
   display: flex;
   gap: 11px;
+}
+
+.end-links .btn {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 14px;
 }
 
 .next-up .stack {
@@ -3879,15 +3961,19 @@ svg.spin {
   min-width: 42px;
 }
 
-.cast-list select.chip {
-  width: auto;
-  max-width: 11em;
-  padding-right: 34px;
-  background-position: right 7px center;
-}
-
 .cast-list select {
   grid-area: voice;
+}
+
+.cast-list .with-who {
+  grid-template-areas:
+    'dot name name'
+    'who who who'
+    'voice voice actions';
+}
+
+.cast-list select.who {
+  grid-area: who;
 }
 
 .cast-list input[type='range'] {
@@ -3955,7 +4041,28 @@ svg.spin {
   right: 2px;
 }
 
-/* ---------- small screens, and those who want less movement ---------- */
+/* ---------- a mouse, small screens, and those who want less movement ---------- */
+
+/* Not on a touch screen: what is touched there would stay lit. */
+@media (hover: hover) {
+  .btn:hover:not(:disabled, .primary, .ghost, .outline) {
+    background: var(--fill-2);
+  }
+
+  .btn.primary:hover:not(:disabled) {
+    filter: brightness(1.07);
+  }
+
+  .btn.ghost:hover:not(:disabled),
+  .dropzone:hover {
+    background: var(--accent-soft);
+  }
+
+  .icon-btn:hover:not(:disabled, .on, .main),
+  .sheet-item:hover:not(:disabled) {
+    background: var(--fill);
+  }
+}
 
 @media (max-width: 640px) {
   .two,

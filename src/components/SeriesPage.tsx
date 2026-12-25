@@ -188,10 +188,12 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
           <button
             className="sheet-item danger"
             onClick={async () => {
-              if (await removeChapters(group.items, t('library.confirmDeleteSeries', { title: group.name, count: group.items.length }))) navigate('/');
+              const many = group.items.length > 1;
+              const question = many ? t('library.confirmDeleteSeries', { title: group.name, count: group.items.length }) : t('library.confirmDelete', { title: group.items[0].title });
+              if (await removeChapters(group.items, question)) navigate('/');
             }}
           >
-            <Icon name="trash" size={21} /> {t('library.deleteSeries')}
+            <Icon name="trash" size={21} /> {group.items.length > 1 ? t('library.deleteSeries') : t('common.delete')}
           </button>
         </ActionSheet>
       )}
