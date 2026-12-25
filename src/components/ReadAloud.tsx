@@ -372,6 +372,9 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
         const p = pageAt(i);
         if (!p || p.status !== 'done' || (i > index && (needsText(p, chapter) || (staged && needsDirection(p))))) return;
         if (fx.sfx) for (const cue of p.direction?.sounds ?? []) void soundAudio('sfx', cue.sound);
+        // The music of a fight to come, ready as it begins.
+        const wanted = fx.ambience ? pageAmbience(p.direction) : undefined;
+        if (wanted && wanted !== 'none') void ambienceSound(wanted).catch(() => undefined);
         const lines = readable(p.bubbles, chapter.layout).slice(i === index ? from : 0);
         for (const b of lines.slice(0, left)) {
           left--;
