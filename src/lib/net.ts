@@ -7,6 +7,7 @@
 import { decodeImage } from './image';
 import { readImageFile } from './imagefile';
 import { logInfo, logWarn } from './log';
+import { pause } from './wait';
 
 /**
  * Builds the proxied address. The template may contain `{url}` and
@@ -96,21 +97,7 @@ const DIRECT_TIMEOUT = 15_000;
 const IMAGE_TIMEOUT = 40_000;
 const RELAY_TIMEOUT = 60_000;
 
-/** Waits, or rejects as soon as the caller cancels. */
-export function pause(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const stop = () => {
-      clearTimeout(timer);
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', stop);
-      resolve();
-    }, ms);
-    if (signal?.aborted) return stop();
-    signal?.addEventListener('abort', stop, { once: true });
-  });
-}
+export { pause };
 
 /**
  * Asks each route in turn, until `take` accepts an answer. `take` reads the

@@ -1,6 +1,7 @@
 import { countRequest } from '../usage';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { englishName } from '../languages';
+import { genderOfLabel, isNobody, tellsStory } from '../labels';
 import { mendCutWords, tidyTranslation } from '../text';
 import { logError, logInfo, logWarn, since } from '../log';
 import { LLM_PRESETS, getSettings } from '../settings';
@@ -892,9 +893,11 @@ export function speakerOf(item: { speaker?: unknown; gender?: unknown; kind?: un
   const g = String(item.gender ?? '').toLowerCase();
   const k = String(item.kind ?? item.type ?? '').toLowerCase();
   const speaker = typeof item.speaker === 'string' ? item.speaker.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+  // "unknown", "inconnu", "???", "unidentified man": no one, but the last one's gender.
+  const nobody = isNobody(speaker);
   return {
-    speaker: speaker && !/^(unknown|none|n\/a|\?+)$/i.test(speaker) ? speaker : undefined,
-    gender: /^(m|male|man|homme|masculin)/.test(g) ? 'male' : /^(f|female|woman|femme|féminin)/.test(g) ? 'female' : undefined,
+    speaker: nobody ? undefined : speaker,
+    gender: /^(m|male|man|homme|masculin)/.test(g) ? 'male' : /^(f|female|woman|femme|féminin)/.test(g) ? 'female' : nobody ? genderOfLabel(speaker) : undefined,
     kind: /^thought/.test(k) ? 'thought' : /^narrat/.test(k) ? 'narration' : /^(sign|screen|label|text)/.test(k) ? 'sign' : /^dialog|^speech/.test(k) ? 'dialogue' : undefined,
   };
 }
@@ -929,7 +932,7 @@ export function chorusOf(item: { speaker?: unknown; together?: unknown }): strin
     if (typeof raw !== 'string') continue;
     const label = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
     const low = label.toLowerCase();
-    if (!label || low === main || /^(narrator|narration|narrateur|sign|text|caption|system|unknown|none)$/.test(low)) continue;
+    if (!label || low === main || tellsStory(label) || isNobody(label)) continue;
     if (!out.some((o) => o.toLowerCase() === low)) out.push(label);
   }
   return out.length > 0 ? out.slice(0, 4) : undefined;

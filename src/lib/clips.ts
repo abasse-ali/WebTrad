@@ -74,6 +74,11 @@ export function putClip(key: string, kind: ClipKind, bytes: Uint8Array, type = '
   }).catch(() => undefined);
 }
 
+/** Forgets one kept sound (it could not be read: it is made again). */
+export function dropClip(key: string): Promise<void> {
+  return again(async () => (await db()).delete('clips', key)).catch(() => undefined);
+}
+
 /** Sounds kept since the app was opened (the first one has the room looked at). */
 let added = 0;
 

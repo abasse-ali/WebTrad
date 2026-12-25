@@ -12,23 +12,41 @@ import { visionEnabled } from './pipeline';
 import { tailsOf, type Tail } from './tails';
 import { identifySpeakers } from './translate/llm';
 import type { Around, Bubble, Chapter, Page } from './types';
+import { aborted, share, type Shared } from './wait';
 
 /** Longest side of a strip sent to the AI. */
 const MAX_SIDE = 1536;
 /** Rows of the images before and after a page shown with it to the AI, in widths. */
 const CONTEXT = 0.6;
 
-/** Bubbles read aloud: translated, shown, the end of a cut bubble left out (read with its start). */
+/**
+ * Bubbles read aloud, in reading order: translated, shown, the end of a cut
+ * bubble left out (read with its start).
+ *
+ * The next one is the highest left, or one beside it that hardly starts
+ * lower and comes first across (from the left; from the right in a manga).
+ * A bubble beginning well above another is read before it, even when they
+ * are side by side for a part of their height: a tall bubble on the right
+ * was said after the small one to its lower left that answers it.
+ */
 export function readable(bubbles: Bubble[], layout?: Chapter['layout']): Bubble[] {
-  return bubbles
-    .filter((b) => !b.hidden && b.seam !== 'prev' && /[\p{L}\p{N}]/u.test(b.translation))
-    .sort((a, b) => {
-      // Reading order: top to bottom; side by side (same height), left first
-      // (right first in a manga).
-      const overlap = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
-      if (overlap > Math.min(a.h, b.h) * 0.5) return layout === 'manga' ? b.x - a.x : a.x - b.x;
-      return a.y - b.y;
-    });
+  const left = bubbles.filter((b) => !b.hidden && b.seam !== 'prev' && /[\p{L}\p{N}]/u.test(b.translation));
+  // Read by rows of panels: a larger step down is still the same row.
+  const near = layout === 'manga' || layout === 'comic' ? 0.6 : 0.35;
+  const out: Bubble[] = [];
+  while (left.length > 0) {
+    const top = left.reduce((a, b) => (b.y < a.y ? b : a));
+    let first = top;
+    for (const b of left) {
+      if (b === top || b.y - top.y > near * Math.min(b.h, top.h)) continue;
+      const across = Math.min(b.x + b.w, top.x + top.w) - Math.max(b.x, top.x);
+      if (across > 0.3 * Math.min(b.w, top.w)) continue;
+      if (layout === 'manga' ? b.x > first.x : b.x < first.x) first = b;
+    }
+    left.splice(left.indexOf(first), 1);
+    out.push(first);
+  }
+  return out;
 }
 
 /** The bubble at a point of the page (its own pixels), `slack` around it included: the smallest one there, -1 when none. */
@@ -55,17 +73,17 @@ export function needsSpeakers(page: Page): boolean {
   return visionEnabled() && unknown(page).length > 0;
 }
 
-const pending = new Map<string, Promise<Page>>();
+const pending = new Map<string, Shared<Page>>();
 
-/** The page with the speaker of each text, asked to the AI when missing (once at a time per page). */
+/** The page with the speaker of each text, asked to the AI when missing (once at a time per page, for all those waiting for it). */
 export function ensureSpeakers(page: Page, chapter: Chapter, signal?: AbortSignal, around: Around = {}): Promise<Page> {
   if (!needsSpeakers(page)) return Promise.resolve(page);
-  let job = pending.get(page.id);
-  if (!job) {
-    job = identifyPage(page, chapter, signal, around).finally(() => pending.delete(page.id));
-    pending.set(page.id, job);
-  }
-  return job;
+  return share(pending, page.id, async (stop) => {
+    // Asked ahead, while the page before was said: the copy in hand may not show it yet.
+    const fresh = await getPage(page.id);
+    if (fresh?.status === 'done' && !needsSpeakers(fresh)) return fresh;
+    return identifyPage(page, chapter, stop, around);
+  }).wait(signal);
 }
 
 /**
@@ -206,7 +224,7 @@ async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | 
   const found = new Map<string, Pick<Bubble, 'speaker' | 'gender' | 'kind' | 'chorus'> & { sameAs?: string; sfx?: boolean }>();
   const before = linesBefore(around.prev, chapter.layout);
   for (const strip of await numberedStrips(page, todo, around)) {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (signal?.aborted) throw aborted();
     const texts = strip.items.map((b, i) => ({ id: i + 1, text: b.original || b.translation }));
     try {
       const answer = await identifySpeakers(strip.image, texts, { characters: charactersFor(chapter.title), before }, signal);

@@ -169,11 +169,13 @@ export function prosody(text: string, kind: Bubble['kind'], pick: Pick): Pick {
  * windows ("[NIV. 250]", taken for an acting note by ElevenLabs), a footnote's star,
  * a tilde, a site's address lettered over the bubble. The short forms of
  * games are written out in `lang`, and the words of the reader's list for the
- * series of `title` are said as they asked (pronounce.ts).
+ * series of `title` are said as they asked (pronounce.ts). Hearts, stars,
+ * notes and arrows go too: they were said by their name ("cœur noir").
  */
 export function spokenText(text: string, lang = '', title?: string): string {
   let t = withoutSites(text)
-    .replace(/[*~]/g, '')
+    .replace(/[*~※•·‣▪]/g, '')
+    .replace(/(?!°)[\p{So}\p{Sk}\u2190-\u21ff\ufe0f\u200d]/gu, ' ')
     .replace(/[\]】}|]\s*(?=[\p{L}\p{N}])/gu, ', ')
     .replace(/[«»“”"<>‹›〈〉⟨⟩《》【】[\]{}|_#]/g, ' ')
     .replace(/(?:\s*,)+/g, ',')
@@ -191,10 +193,22 @@ export function spokenText(text: string, lang = '', title?: string): string {
   return withSays(t, title);
 }
 
-/** Says one line; resolves when it is said (or cut short by `signal`). */
-export function speak(text: string, lang: string, pick: Pick, rateScale: number, signal: AbortSignal): Promise<void> {
+/**
+ * Says one line; resolves when it is said (or cut short by `signal`). Cut
+ * short by something else (the voice before it stopped a little late, the
+ * system took the sound for a moment), it is said once more: the line was
+ * passed over in silence.
+ */
+export async function speak(text: string, lang: string, pick: Pick, rateScale: number, signal: AbortSignal): Promise<void> {
+  if ((await sayOnce(text, lang, pick, rateScale, signal)) || signal.aborted) return;
+  await new Promise((r) => setTimeout(r, 250));
+  await sayOnce(text, lang, pick, rateScale, signal);
+}
+
+/** Whether the line was said (false: the system cut it at its start). */
+function sayOnce(text: string, lang: string, pick: Pick, rateScale: number, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
-    if (!speechAvailable() || signal.aborted || !text) return resolve();
+    if (!speechAvailable() || signal.aborted || !text) return resolve(true);
     const u = new SpeechSynthesisUtterance(text);
     u.lang = pick.voice?.lang ?? lang;
     if (pick.voice) u.voice = pick.voice;
@@ -202,21 +216,23 @@ export function speak(text: string, lang: string, pick: Pick, rateScale: number,
     u.rate = Math.min(2, Math.max(0.5, pick.rate * rateScale));
     u.volume = pick.volume;
     let done = false;
-    const finish = () => {
+    const from = Date.now();
+    const finish = (said: boolean) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       signal.removeEventListener('abort', stop);
-      resolve();
+      resolve(said);
     };
     const stop = () => {
       speechSynthesis.cancel();
-      finish();
+      finish(true);
     };
     // Some systems never say the end of a line: a generous time limit.
-    const timer = setTimeout(finish, 4000 + (text.length * 160) / u.rate);
-    u.onend = finish;
-    u.onerror = finish;
+    const timer = setTimeout(() => finish(true), 4000 + (text.length * 160) / u.rate);
+    u.onend = () => finish(true);
+    // Cut before it was half said, by something else than the reader.
+    u.onerror = (e) => finish(!/interrupted|canceled/.test(e.error ?? '') || Date.now() - from > (text.length * 35) / u.rate);
     signal.addEventListener('abort', stop, { once: true });
     // Kept reachable until it is said (some browsers drop it otherwise).
     (speak as unknown as { last?: SpeechSynthesisUtterance }).last = u;

@@ -17,6 +17,7 @@ import { knownCharacters, voiceReference } from './sheets';
 import { linesBefore, numberedStrips, readable } from './speakers';
 import { SAME_AS_RULE, VOICE_RULES, chat, chorusOf, parseJsonAnswer, speakerOf } from './translate/llm';
 import type { Around, Bubble, Chapter, Page, PageDirection, SoundCue } from './types';
+import { aborted, pause, share, type Shared } from './wait';
 
 /**
  * Raised when the direction asked changes: pages are directed again.
@@ -83,8 +84,7 @@ async function twice<T>(job: () => Promise<T>, signal?: AbortSignal): Promise<T>
     return await job();
   } catch (err) {
     if ((err as Error).name === 'AbortError') throw err;
-    await new Promise((r) => setTimeout(r, 1500));
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    await pause(1500, signal);
     return job();
   }
 }
@@ -95,17 +95,17 @@ function aiConfigured(): boolean {
   return llm.baseUrl.trim() !== '' && llm.model.trim() !== '' && (llm.apiKey.trim() !== '' || /localhost|127\.0\.0\.1/.test(llm.baseUrl));
 }
 
-const pending = new Map<string, Promise<Page>>();
+const pending = new Map<string, Shared<Page>>();
 
-/** The page with its direction, asked when missing (once at a time per page). */
+/** The page with its direction, asked when missing (once at a time per page, for all those waiting for it). */
 export function ensureDirection(page: Page, chapter: Chapter, signal?: AbortSignal, around: Around = {}): Promise<Page> {
   if (!needsDirection(page)) return Promise.resolve(page);
-  let job = pending.get(page.id);
-  if (!job) {
-    job = directPage(page, chapter, signal, around).finally(() => pending.delete(page.id));
-    pending.set(page.id, job);
-  }
-  return job;
+  return share(pending, page.id, async (stop) => {
+    // Directed ahead, while the page before was said: the copy in hand may not show it yet.
+    const fresh = await getPage(page.id);
+    if (fresh?.status === 'done' && !needsDirection(fresh)) return fresh;
+    return directPage(page, chapter, stop, around);
+  }).wait(signal);
 }
 
 interface Answer {
@@ -286,7 +286,7 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
       if (visionEnabled()) {
         const strips = await numberedStrips(page, items, around);
         for (const [i, strip] of strips.entries()) {
-          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          if (signal?.aborted) throw aborted();
           const nextFirst = strips[i + 1]?.items[0]?.id ?? '';
           // Further down the page: the lines of the strip above, with who the AI said says them.
           const said = (b: Bubble): Bubble => {

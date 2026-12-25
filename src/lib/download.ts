@@ -10,6 +10,7 @@ import { logInfo, logWarn } from './log';
 import { checkedImage, fetchImage, ImportError, pause, type ImageGot } from './net';
 import { fileName, numberedPages } from './pick';
 import { downloadNatively, isNativeApp, readFile } from './plugin';
+import { stoppable } from './wait';
 
 export interface ImportedImage {
   name: string;
@@ -91,6 +92,7 @@ export async function downloadPages(candidates: Candidate[], { proxy, signal, on
   const byPhone = async (list: Slot[]) => {
     for (const referer of new Set(list.map((s) => s.referer))) {
       const group = list.filter((s) => s.referer === referer);
+      // The phone's download cannot be stopped: its answer is no longer waited for.
       const files = await stoppable(downloadNatively(group.map((s) => s.url), referer, (n) => report(n)), signal);
       for (const f of files) {
         signal?.throwIfAborted();
@@ -225,15 +227,4 @@ async function furtherPages(slots: Slot[], width: number, ask: (urls: string[]) 
     if ((err as Error).name === 'AbortError') throw err;
   }
   return found;
-}
-
-/** The phone's download cannot be stopped: its answer is no longer waited for. */
-function stoppable<T>(job: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return job;
-  return new Promise<T>((resolve, reject) => {
-    const stop = () => reject(new DOMException('Aborted', 'AbortError'));
-    if (signal.aborted) return stop();
-    signal.addEventListener('abort', stop, { once: true });
-    job.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
-  });
 }

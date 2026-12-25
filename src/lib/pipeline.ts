@@ -25,6 +25,7 @@ import { charactersFor, rememberSpeakers } from './cast';
 import { alignToBubbles } from './align';
 import { AUTO, normaliseSourceCode, sameLanguage, sourceLanguage } from './languages';
 import type { Around, Bubble, Chapter, Page } from './types';
+import { stoppable } from './wait';
 
 // --- job state store ----------------------------------------------------------
 
@@ -2448,13 +2449,7 @@ export function ensureText(page: Page, chapter: Chapter, lang: string, around: A
       .finally(() => reading.delete(page.id));
     reading.set(page.id, job);
   }
-  if (!signal) return job;
-  return new Promise<Page>((resolve, reject) => {
-    const stop = () => reject(new DOMException('Aborted', 'AbortError'));
-    if (signal.aborted) return stop();
-    signal.addEventListener('abort', stop, { once: true });
-    job.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
-  });
+  return stoppable(job, signal);
 }
 
 async function readText(page: Page, lang: string, around: Around): Promise<Page> {

@@ -63,6 +63,14 @@ function follow(): void {
 
 /** Ambience level while a line is said, relative to its own. */
 const DUCK = 0.45;
+/** It comes back up only when nothing more is said for a while: between two lines it swelled and fell each time. */
+const DUCK_RELEASE_MS = 900;
+let ducked = false;
+let release: ReturnType<typeof setTimeout> | undefined;
+
+function ambienceLevel(): number {
+  return getSettings().eleven.ambienceVolume * (ducked ? DUCK : 1);
+}
 
 export function stageAvailable(): boolean {
   return typeof window !== 'undefined' && ('AudioContext' in window || 'webkitAudioContext' in window);
@@ -112,7 +120,7 @@ export function applyVolumes(): void {
   const s = getSettings().eleven;
   voiceBus.gain.value = s.voiceVolume;
   sfxBus.gain.value = s.sfxVolume;
-  ambienceBus.gain.value = s.ambienceVolume;
+  ambienceBus.gain.value = ambienceLevel();
 }
 
 /** Decoded audio of some bytes (kept by key: a sound used again is not decoded again). */
@@ -164,11 +172,21 @@ function play(buffer: AudioBuffer, bus: GainNode, gain = 1): AudioBufferSourceNo
 }
 
 function duck(on: boolean): void {
-  if (!ctx || !ambience) return;
+  if (!ctx) return;
+  clearTimeout(release);
+  if (!on) {
+    release = setTimeout(() => level(false), DUCK_RELEASE_MS);
+    return;
+  }
+  level(true);
+}
+
+function level(down: boolean): void {
+  if (!ctx) return;
+  ducked = down;
   const now = ctx.currentTime;
-  const level = getSettings().eleven.ambienceVolume * (on ? DUCK : 1);
   ambienceBus.gain.cancelScheduledValues(now);
-  ambienceBus.gain.setTargetAtTime(level, now, on ? 0.08 : 0.35);
+  ambienceBus.gain.setTargetAtTime(ambienceLevel(), now, down ? 0.08 : 0.5);
 }
 
 /** Says a line (faster or slower with `rate`, its pitch kept); resolves when it is said, or at once when `signal` stops it. */
