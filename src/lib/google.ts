@@ -208,6 +208,27 @@ async function post(url: string, body: unknown, signal?: AbortSignal): Promise<{
   return { status: res.status, text: await res.text() };
 }
 
+/**
+ * Is the key accepted for the voices? Asks for their list, which uses none
+ * of the month's characters. Rejects with what Google answers when it is
+ * not (a key of another project, the service not enabled there…).
+ */
+export async function checkGoogleKey(key = googleKey()): Promise<void> {
+  const url = `${BASE}/voices?languageCode=fr-FR&key=${encodeURIComponent(key)}`;
+  let status: number;
+  let text: string;
+  if (Capacitor.isNativePlatform()) {
+    const res = await CapacitorHttp.request({ url, method: 'GET', responseType: 'text', connectTimeout: 20_000, readTimeout: 20_000 });
+    status = res.status;
+    text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+  } else {
+    const res = await fetch(url);
+    status = res.status;
+    text = await res.text();
+  }
+  if (status >= 300) throw errorOf(status, text);
+}
+
 /** Speaking rates refused by the voice (then it is asked without one). */
 let paceRefused = false;
 

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { genderOfLabel, heroKey, rememberSpeakers, updateMember } from '../src/lib/cast';
-import { DEFAULT_ROLES, GoogleError, googleSpeech, paceOf } from '../src/lib/google';
+import { DEFAULT_ROLES, GoogleError, checkGoogleKey, googleSpeech, googleUsage, paceOf } from '../src/lib/google';
 import { googleVoiceOf, mixProvider, mixChoice } from '../src/lib/mix';
 import { updateSettings } from '../src/lib/settings';
 import { knownCharacters } from '../src/lib/sheets';
@@ -106,6 +106,19 @@ describe('Google’s voices', () => {
     expect(asked?.body.audioConfig.speakingRate).toBeGreaterThan(1);
     expect(paceOf('[sad]', 1)).toBeLessThan(1);
     expect(paceOf(undefined, 1)).toBe(1);
+  });
+
+  it('tests a key without using any of the free characters', async () => {
+    let asked = '';
+    vi.stubGlobal('fetch', async (url: string) => {
+      asked = url;
+      return { status: 200, text: async () => '{"voices":[]}' };
+    });
+    await checkGoogleKey('KEY');
+    expect(asked).toContain('/voices?languageCode=fr-FR&key=KEY');
+    vi.stubGlobal('fetch', async () => ({ status: 403, text: async () => '{"error":{"message":"Permission denied on the service"}}' }));
+    await expect(checkGoogleKey('KEY')).rejects.toMatchObject({ code: 'auth', message: expect.stringContaining('Permission denied on the service') });
+    expect(googleUsage().used).toBe(0);
   });
 
   it('says when the key is refused', async () => {

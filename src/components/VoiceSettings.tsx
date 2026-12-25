@@ -3,7 +3,7 @@ import { formatBytes, useT } from '../i18n';
 import { clearClips, clipsSize } from '../lib/clips';
 import { accountCredits, forgetAccountVoices } from '../lib/dub';
 import { listTtsModels, type Credits, type ElevenModel } from '../lib/eleven';
-import { googleKey, googleLimitReached, googleUsage, MONTH_LIMIT } from '../lib/google';
+import { checkGoogleKey, googleKey, googleLimitReached, googleUsage, MONTH_LIMIT } from '../lib/google';
 import { nvidiaKey } from '../lib/magpie';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { applyVolumes } from '../lib/stage';
@@ -24,6 +24,8 @@ export function VoiceSettings() {
   const [models, setModels] = useState<ElevenModel[] | null>(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The last test of the Google key: going on, accepted, or what Google answered. */
+  const [google, setGoogle] = useState<{ busy?: boolean; refused?: string } | null>(null);
   const [kept, setKept] = useState<{ count: number; bytes: number } | null>(null);
 
   useEffect(() => {
@@ -42,6 +44,16 @@ export function VoiceSettings() {
       setError((err as Error).message);
     } finally {
       setChecking(false);
+    }
+  };
+
+  const checkGoogle = async () => {
+    setGoogle({ busy: true });
+    try {
+      await checkGoogleKey();
+      setGoogle({});
+    } catch (err) {
+      setGoogle({ refused: (err as Error).message.replace(/\.\s*$/, '') });
     }
   };
 
@@ -84,10 +96,31 @@ export function VoiceSettings() {
               autoComplete="off"
               spellCheck={false}
               placeholder="AIza…"
-              onChange={(ev) => updateSettings({ google: { ...(s.google ?? {}), apiKey: ev.target.value } })}
+              onChange={(ev) => {
+                setGoogle(null);
+                updateSettings({ google: { ...(s.google ?? {}), apiKey: ev.target.value } });
+              }}
             />
           </label>
           <p className="muted small">{t('settings.google.hint')}</p>
+          <p className="muted small">
+            1.{' '}
+            <a href="https://console.cloud.google.com/apis/library/texttospeech.googleapis.com" target="_blank" rel="noreferrer">
+              {t('settings.google.step.enable')}
+            </a>{' '}
+            · 2.{' '}
+            <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer">
+              {t('settings.google.step.key')}
+            </a>{' '}
+            {t('settings.google.step.same')}
+          </p>
+          <div className="row gap">
+            <button className="btn small" onClick={() => void checkGoogle()} disabled={!googleKey() || google?.busy}>
+              {google?.busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="check" size={14} />} {t('settings.google.check')}
+            </button>
+            {google && !google.busy && google.refused === undefined && <span className="muted small">{t('settings.google.check.ok')}</span>}
+          </div>
+          {google?.refused !== undefined && <p className="error small">{t('settings.google.check.no', { error: google.refused })}</p>}
           {googleKey() !== '' && (
             <p className="muted small">
               {t(googleLimitReached() ? 'settings.google.usage.full' : 'settings.google.usage', {
