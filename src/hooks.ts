@@ -30,8 +30,11 @@ function useDbQuery<T>(load: () => Promise<T>, chapterId: string | null, deps: u
   return value;
 }
 
+/** The library as last read: a screen gone back to has its list at once, and is found where it was left. */
+let known: Chapter[] | undefined;
+
 export function useChapters(): Chapter[] | undefined {
-  return useDbQuery(listChapters, null, []);
+  return useDbQuery(async () => (known = await listChapters()), null, []) ?? known;
 }
 
 /** `pages` with the fresh copies of some of them in their place (the others keep their identity: they are not drawn again). */

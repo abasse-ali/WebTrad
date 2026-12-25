@@ -8,8 +8,9 @@ import { coverWithBrowser, isNativeApp } from '../lib/native';
 import { browserLabels } from '../lib/quick';
 import { getSettings } from '../lib/settings';
 import type { Chapter } from '../lib/types';
+import { Cover } from './Cover';
 import { Icon } from './Icon';
-import { Modal } from './Reader';
+import { Sheet } from './Sheet';
 
 /** Finds the artwork named by the chapter page the series was imported from. */
 async function coverFromSite(pageUrl: string, t: ReturnType<typeof useT>): Promise<Blob | undefined> {
@@ -39,7 +40,7 @@ export function CoverDialog({ chapters, name, onClose }: { chapters: Chapter[]; 
       setError(t('cover.notFound'));
       return;
     }
-    await setSeriesCover(chapters, await makeCover(blob));
+    await setSeriesCover(chapters, await makeCover(blob, 480));
     logInfo('app', `Image de « ${name} » changée (${how})`);
     onClose();
   };
@@ -56,12 +57,14 @@ export function CoverDialog({ chapters, name, onClose }: { chapters: Chapter[]; 
   };
 
   return (
-    <Modal title={t('cover.title', { name })} onClose={onClose}>
+    <Sheet title={t('cover.title')} subtitle={name} onClose={onClose}>
       <div className="cover-dialog">
-        {current ? <img className="cover-preview" src={current} alt="" /> : <div className="cover-preview" />}
+        <span className="cover-preview">
+          <Cover src={current} name={name} />
+        </span>
         <div className="cover-actions">
           <label className={`btn primary ${busy ? 'disabled' : ''}`}>
-            <Icon name="image" size={16} /> {t('cover.pick')}
+            <Icon name="image" size={19} /> {t('cover.pick')}
             <input
               type="file"
               accept="image/*"
@@ -76,11 +79,11 @@ export function CoverDialog({ chapters, name, onClose }: { chapters: Chapter[]; 
           </label>
           {origin && (
             <button className="btn" disabled={busy} onClick={() => run(async () => apply(await coverFromSite(origin, t), 'site'))}>
-              <Icon name="globe" size={16} /> {busy ? t('cover.searching') : t('cover.site')}
+              {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="globe" size={19} />} {busy ? t('cover.searching') : t('cover.site')}
             </button>
           )}
           <button
-            className="btn ghost"
+            className="btn"
             disabled={busy}
             onClick={() =>
               run(async () => {
@@ -89,17 +92,15 @@ export function CoverDialog({ chapters, name, onClose }: { chapters: Chapter[]; 
               })
             }
           >
-            <Icon name="refresh" size={16} /> {t('cover.reset')}
+            <Icon name="refresh" size={19} /> {t('cover.reset')}
           </button>
         </div>
       </div>
-      {error && <p className="error small">{error}</p>}
-      <div className="sheet-actions">
-        <span className="spacer" />
-        <button className="btn ghost" onClick={onClose}>
-          {t('common.close')}
-        </button>
-      </div>
-    </Modal>
+      {error && (
+        <p className="notice error" role="alert">
+          {error}
+        </p>
+      )}
+    </Sheet>
   );
 }

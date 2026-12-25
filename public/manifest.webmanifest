@@ -1,12 +1,12 @@
 {
   "name": "WebTrad – traducteur de webtoons et mangas",
   "short_name": "WebTrad",
-  "description": "Traduisez gratuitement webtoons, manhwa, manhua et mangas, directement dans votre navigateur.",
+  "description": "Webtoons, manhwa, manhua et mangas traduits gratuitement dans ta langue.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#0f0e14",
-  "theme_color": "#6d4aff",
+  "background_color": "#000000",
+  "theme_color": "#007aff",
   "icons": [
     { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" },
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },

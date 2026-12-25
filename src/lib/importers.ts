@@ -386,7 +386,7 @@ export async function createChapter(input: {
     pageIds: pages.map((p) => p.id),
     cover: await makeThumbnail(pages[0].blob).catch(() => undefined),
     // The series artwork: from the site, else the one already chosen for its other chapters.
-    seriesCover: input.coverBlob ? await makeCover(input.coverBlob).catch(() => undefined) : undefined,
+    seriesCover: input.coverBlob ? await makeCover(input.coverBlob, 480).catch(() => undefined) : undefined,
     origin: input.origin,
     nextUrl: input.nextUrl,
     layout: input.layout,

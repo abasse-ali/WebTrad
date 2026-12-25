@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useT, type MessageKey } from '../i18n';
+import { useT } from '../i18n';
 import { downloadBlob } from '../lib/exporter';
 import { clearLog, formatData, formatTime, logAsText, useLog, type LogCategory, type LogLevel } from '../lib/log';
 import { Icon } from './Icon';
@@ -44,36 +44,38 @@ export function LogPage() {
   const levelClass: Record<LogLevel, string> = { info: '', warn: 'warn', error: 'error' };
 
   return (
-    <div className="settings log-page">
-      <a className="link small" href="#/settings">
-        ← {t('nav.settings')}
-      </a>
+    <div className="settings settings-page">
+      <div className="screen-bar">
+        <a className="round-btn" href="#/settings" aria-label={t('settings.title')}>
+          <Icon name="back" size={22} />
+        </a>
+        <div className="glass-group">
+          <button className="icon-btn" onClick={() => void copy()} disabled={shown.length === 0} aria-label={copied ? t('block.copied') : t('log.copy')} title={copied ? t('block.copied') : t('log.copy')}>
+            <Icon name={copied ? 'check' : 'copy'} size={20} />
+          </button>
+          <button className="icon-btn" onClick={save} disabled={shown.length === 0} aria-label={t('log.save')} title={t('log.save')}>
+            <Icon name="download" size={20} />
+          </button>
+          <button className="icon-btn" onClick={clear} disabled={entries.length === 0} aria-label={t('log.clear')} title={t('log.clear')}>
+            <Icon name="trash" size={20} />
+          </button>
+        </div>
+      </div>
       <h1>{t('log.title')}</h1>
       <p className="muted small">{t('log.intro')}</p>
       <div className="log-tools">
         <select value={cat} onChange={(e) => setCat(e.target.value as LogCategory | 'all')} aria-label={t('log.category')}>
           {CATEGORIES.map((c) => (
             <option key={c} value={c}>
-              {t(`log.cat.${c}` as MessageKey)}
+              {t(`log.cat.${c}`)}
             </option>
           ))}
         </select>
-        <input type="search" value={query} placeholder={t('log.search')} onChange={(e) => setQuery(e.target.value)} />
+        <input type="search" value={query} placeholder={t('log.search')} aria-label={t('log.search')} onChange={(e) => setQuery(e.target.value)} />
         <label className="check">
           <input type="checkbox" checked={errorsOnly} onChange={(e) => setErrorsOnly(e.target.checked)} />
           <span>{t('log.errorsOnly')}</span>
         </label>
-      </div>
-      <div className="row gap">
-        <button className="btn small" onClick={() => void copy()} disabled={shown.length === 0}>
-          <Icon name={copied ? 'check' : 'link'} size={14} /> {copied ? t('bookmark.copied') : t('log.copy')}
-        </button>
-        <button className="btn small" onClick={save} disabled={shown.length === 0}>
-          <Icon name="download" size={14} /> {t('log.save')}
-        </button>
-        <button className="btn small ghost danger" onClick={clear} disabled={entries.length === 0}>
-          <Icon name="trash" size={14} /> {t('log.clear')}
-        </button>
       </div>
       <p className="muted small">{t('log.count', { n: shown.length, total: entries.length })}</p>
       <ol className="log-list">
@@ -81,7 +83,7 @@ export function LogPage() {
           <li key={`${e.t}-${i}`} className={levelClass[e.level]}>
             <div className="log-head">
               <time>{formatTime(e.t).slice(5)}</time>
-              <span className="log-cat">{t(`log.cat.${e.cat}` as MessageKey)}</span>
+              <span className="log-cat">{t(`log.cat.${e.cat}`)}</span>
             </div>
             <div className="log-msg">{e.msg}</div>
             {e.data && Object.keys(e.data).length > 0 && (

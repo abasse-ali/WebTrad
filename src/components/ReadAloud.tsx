@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import type { MessageKey } from '../i18n';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
 import { castOf, isNarrator, resetVoices, roleOf, updateMember } from '../lib/cast';
 import { logInfo } from '../lib/log';
@@ -33,7 +32,9 @@ import { navigate } from '../router';
 import { ElevenCast } from './ElevenCast';
 import type { Bubble, Chapter, Page } from '../lib/types';
 import {
+  RATES,
   loadVoices,
+  nearestRate,
   prosody,
   speak,
   speakerOfBubble,
@@ -45,11 +46,14 @@ import {
   voicesFor,
   type VoiceInfo,
 } from '../lib/voices';
+import { initial } from './Cover';
 import { Icon } from './Icon';
+import { Range } from './Range';
+import { Sheet } from './Sheet';
 import { VoiceOptions } from './VoiceOptions';
 
-/** Rates of the voices offered by the − and + buttons. */
-const RATES = [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6];
+/** The panel folds into a small pill this long after it was last touched, while the voice reads (ms). */
+const FOLD_MS = 4000;
 /** Silence between two bubbles (ms). */
 const GAP_MS = 280;
 /** How long a page without text stays at the reading place before the next one. */
@@ -84,13 +88,6 @@ type Server = 'eleven' | 'magpie' | 'google';
 
 type Position = { page: number; item: number };
 
-/** A colour of its own for each character (the chip in the bar, the frame on the page). */
-function hueOf(key: string): number {
-  let h = 0;
-  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) % 360;
-  return h;
-}
-
 /**
  * Reading aloud: the bubbles are said in reading order, each with the voice
  * of its character, the page following the voice and the bubble said
@@ -111,6 +108,22 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
   const closeOptions = useCallback(() => setOptionsOpen(false), []);
   const sleep = useSleep();
   const [notice, setNotice] = useState<string | null>(null);
+  /** How far in the chapter the voice is, 0–1. */
+  const [progress, setProgress] = useState(0);
+  // While it reads, the panel leaves the artwork alone: a pill, until it is touched.
+  const [folded, setFolded] = useState(false);
+  const [touches, setTouches] = useState(0);
+  const panel = useRef<HTMLDivElement>(null);
+  const held = state === 'pause' || castOpen || optionsOpen;
+  useEffect(() => {
+    setFolded(false);
+    if (held) return;
+    const timer = window.setTimeout(() => {
+      // (Not under the fingers of someone using the keyboard.)
+      if (!panel.current?.querySelector(':focus-visible')) setFolded(true);
+    }, FOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [held, touches]);
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
   // The chapter and texts change while reading (pages saved, characters
@@ -862,11 +875,13 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
     if (!now) return;
     const { lines, length } = buttons.current.timeline();
     const line = lines.find((l) => l.id === now.bubble.id);
-    if (line) playingAt(line.at, length, rate);
+    if (!line) return;
+    playingAt(line.at, length, rate);
+    setProgress(length > 0 ? line.at / length : 0);
   }, [now, rate]);
 
-  const rateIndex = RATES.reduce((best, r, i) => (Math.abs(r - rate) < Math.abs(RATES[best] - rate) ? i : best), 3);
-  const changeRate = (by: number) => updateSettings({ voiceRate: RATES[Math.min(RATES.length - 1, Math.max(0, rateIndex + by))] });
+  const speed = nearestRate(rate);
+  const nextSpeed = () => updateSettings({ voiceRate: RATES[(RATES.indexOf(speed) + 1) % RATES.length] });
 
   /** The name a character is shown under (a description named later shows the name). */
   const nameOf = (label: string) => castOf(chapter.title).find((m) => m.key === roleOf(chapter.title, { speaker: label }).key)?.label ?? label;
@@ -883,71 +898,105 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
     : null;
   // A bubble with several tails: everyone saying it.
   const who = now && one ? [one, ...(now.bubble.chorus ?? []).map(nameOf)].join(' & ') : one;
-  const hue = now ? hueOf(now.key) : 0;
+
+  const label = who ?? t('reader.voice.on');
 
   if (!speechAvailable()) {
     return (
-      <div className="auto-bar voice-bar" role="group">
-        <span className="voice-who">{t('reader.voice.none')}</span>
-        <button className="icon-btn" onClick={onClose} aria-label={t('reader.voice.close')}>
-          <Icon name="close" size={18} />
-        </button>
+      <div className="voice-panel">
+        <div className="voice-card glass" role="group" aria-label={t('reader.voice.on')}>
+          <div className="voice-now">
+            <span className="voice-line">
+              <strong>{t('reader.voice.none')}</strong>
+            </span>
+            <button className="icon-btn" onClick={onClose} aria-label={t('reader.voice.close')}>
+              <Icon name="close" size={20} />
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
 
+  const reading = state === 'play';
+  /** Who speaks: the first letter of their name, a book for the narrator. */
+  const face = (
+    <span className="voice-face" aria-hidden="true">
+      {reading && status ? (
+        <span className="spinner" />
+      ) : !now || now.key === '' ? (
+        <Icon name="book" size={folded ? 19 : 24} />
+      ) : now.key.startsWith('?') ? (
+        <Icon name="chat" size={folded ? 19 : 24} />
+      ) : (
+        initial(label)
+      )}
+    </span>
+  );
+  const playLabel = reading ? t('reader.auto.pause') : t('reader.voice.play');
+
   return (
     <>
-      {now && state === 'play' && <div ref={mark} className="voice-mark" style={{ '--hue': hue } as CSSProperties} aria-hidden="true" />}
-      <div className="voice-panel">
+      {now && reading && <div ref={mark} className="voice-mark" aria-hidden="true" />}
+      <div className="voice-panel" ref={panel} onPointerDown={() => setTouches((n) => n + 1)}>
         {notice && (
           <button className="voice-notice" onClick={() => setNotice(null)} title={t('common.close')}>
             {notice}
           </button>
         )}
-        {(status || who) && (
-          <button className="voice-who" style={{ '--hue': hue } as CSSProperties} onClick={() => setCastOpen(true)} title={t('reader.voice.cast.title')}>
-            {status ?? (
-              <>
-                <span className="voice-dot" /> {who}
-              </>
-            )}
-          </button>
+        {folded ? (
+          <div className="voice-pill glass playing" role="group" aria-label={t('reader.voice.on')}>
+            {face}
+            <button className="voice-line" onClick={() => setTouches((n) => n + 1)} aria-label={`${label} · ${t('reader.voice.show')}`}>
+              <strong>{label}</strong>
+              {status && <span>{status}</span>}
+            </button>
+            <button className="icon-btn voice-toggle" onClick={toggle} aria-label={playLabel} title={playLabel}>
+              <Icon name="pause" size={22} />
+            </button>
+          </div>
+        ) : (
+          <div className={`voice-card glass ${reading ? 'playing' : ''}`} role="group" aria-label={t('reader.voice.on')}>
+            <div className="voice-now">
+              {face}
+              <button className="voice-line" onClick={() => setCastOpen(true)} title={t('reader.voice.cast.title')}>
+                <strong>{label}</strong>
+                <span>{status ?? now?.bubble.translation.replace(/\s+/g, ' ').trim()}</span>
+              </button>
+              <button className="icon-btn" onClick={() => setCastOpen(true)} aria-label={t('reader.voice.cast.title')} title={t('reader.voice.cast.title')}>
+                <Icon name="users" size={20} />
+              </button>
+              <button className="icon-btn" onClick={onClose} aria-label={t('reader.voice.close')} title={t('reader.voice.close')}>
+                <Icon name="close" size={20} />
+              </button>
+            </div>
+            <span className="bar" aria-hidden="true">
+              <span style={{ transform: `scaleX(${progress})` }} />
+            </span>
+            <div className="voice-keys">
+              <button className="chip" onClick={nextSpeed} aria-label={t('reader.voice.speed', { rate: speed.toLocaleString(settings.uiLang) })} title={t('voice.options.speed')}>
+                ×{speed.toLocaleString(settings.uiLang)}
+              </button>
+              <button className="icon-btn" onClick={() => step(-1)} aria-label={t('reader.voice.prev')} title={t('reader.voice.prev')}>
+                <Icon name="previous" size={27} />
+              </button>
+              <button className="play-disc voice-toggle" onClick={toggle} aria-label={playLabel} title={playLabel}>
+                <Icon name={reading ? 'pause' : 'play'} size={29} />
+              </button>
+              <button className="icon-btn" onClick={() => step(1)} aria-label={t('reader.voice.next')} title={t('reader.voice.next')}>
+                <Icon name="next" size={27} />
+              </button>
+              <button
+                className={`icon-btn ${sleep ? 'on' : ''}`}
+                onClick={() => setOptionsOpen(true)}
+                aria-label={t('voice.options')}
+                title={sleep ? `${t('voice.options')} · ${t('voice.options.sleep')}` : t('voice.options')}
+              >
+                <Icon name="sliders" size={20} />
+              </button>
+            </div>
+          </div>
         )}
-        <div className={`auto-bar voice-bar ${state === 'play' ? 'playing' : ''}`} role="group" aria-label={t('reader.voice.on')}>
-          <button className="icon-btn" onClick={() => changeRate(-1)} disabled={rateIndex <= 0} aria-label={t('reader.auto.slower')} title={t('reader.auto.slower')}>
-            <Icon name="minus" size={18} />
-          </button>
-          <span className="auto-speed" aria-label={t('reader.voice.speed', { rate: RATES[rateIndex] })}>
-            ×{RATES[rateIndex]}
-          </span>
-          <button className="icon-btn" onClick={() => changeRate(1)} disabled={rateIndex >= RATES.length - 1} aria-label={t('reader.auto.faster')} title={t('reader.auto.faster')}>
-            <Icon name="plus" size={18} />
-          </button>
-          <button className="icon-btn" onClick={() => step(-1)} aria-label={t('reader.voice.prev')} title={t('reader.voice.prev')}>
-            <Icon name="back" size={18} />
-          </button>
-          <button className="icon-btn main" onClick={toggle} aria-label={state === 'play' ? t('reader.auto.pause') : t('reader.voice.play')} title={state === 'play' ? t('reader.auto.pause') : t('reader.voice.play')}>
-            <Icon name={state === 'play' ? 'pause' : 'play'} size={18} />
-          </button>
-          <button className="icon-btn" onClick={() => step(1)} aria-label={t('reader.voice.next')} title={t('reader.voice.next')}>
-            <Icon name="forward" size={18} />
-          </button>
-          <button className="icon-btn" onClick={() => setCastOpen(true)} aria-label={t('reader.voice.cast.title')} title={t('reader.voice.cast.title')}>
-            <Icon name="users" size={18} />
-          </button>
-          <button
-            className={`icon-btn ${sleep ? 'on' : ''}`}
-            onClick={() => setOptionsOpen(true)}
-            aria-label={t('voice.options')}
-            title={sleep ? `${t('voice.options')} · ${t('voice.options.sleep')}` : t('voice.options')}
-          >
-            <Icon name="sliders" size={18} />
-          </button>
-          <button className="icon-btn" onClick={onClose} aria-label={t('reader.voice.close')} title={t('reader.voice.close')}>
-            <Icon name="close" size={18} />
-          </button>
-        </div>
       </div>
       {optionsOpen && <VoiceOptions chapter={chapter} onClose={closeOptions} />}
       {castOpen &&
@@ -963,7 +1012,6 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
             voices={voices.current}
             onClose={() => setCastOpen(false)}
             onPause={() => setState('pause')}
-            t={t}
           />
         ))}
     </>
@@ -976,23 +1024,22 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
  */
 function CastDialog({
   chapter,
-  voices: initial,
+  voices: given,
   onClose,
   onPause,
-  t,
 }: {
   chapter: Chapter;
   voices: VoiceInfo[];
   onClose: () => void;
   onPause: () => void;
-  t: (key: MessageKey, vars?: Record<string, string | number>) => string;
 }) {
-  const [voices, setVoices] = useState(initial);
+  const t = useT();
+  const [voices, setVoices] = useState(given);
   const [cast, setCast] = useState(() => castOf(chapter.title));
   const refresh = () => setCast(castOf(chapter.title));
   useEffect(() => {
     onPause();
-    if (initial.length === 0) void loadVoices().then((all) => setVoices(voicesFor(all, chapter.targetLang)));
+    if (given.length === 0) void loadVoices().then((all) => setVoices(voicesFor(all, chapter.targetLang)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const hear = (key: string, gender: 'male' | 'female' | undefined, label: string) => {
@@ -1003,87 +1050,81 @@ function CastDialog({
     const sample = t('reader.voice.sample', { name: label });
     void speak(sample, chapter.targetLang, pick, getSettings().voiceRate, new AbortController().signal);
   };
-  const genderLabel = (g?: string) => (g === 'female' ? 'F' : g === 'male' ? 'H' : '?');
+  const genderLabel = (g?: string) => (g === 'female' ? 'F' : g === 'male' ? t('reader.voice.man.short') : '?');
+  const members = cast.filter((m) => !isNarrator(m.label));
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal cast-dialog" role="dialog" aria-modal="true" aria-label={t('reader.voice.cast.title')} onClick={(e) => e.stopPropagation()}>
-        <h2>{t('reader.voice.cast.title')}</h2>
-        {cast.length === 0 ? (
-          <p className="muted">{t('reader.voice.cast.empty')}</p>
-        ) : (
-          <ul className="cast-list">
-            {cast
-              .filter((m) => !isNarrator(m.label))
-              .map((m) => (
-                <li key={m.key} style={{ '--hue': hueOf(m.key) } as CSSProperties}>
-                  <span className="voice-dot" />
-                  <span className="cast-name" title={m.label}>
-                    {m.label}
-                  </span>
-                  <button
-                    className="chip"
-                    title={t('reader.voice.cast.gender')}
-                    onClick={() => {
-                      const next = m.gender === 'female' ? 'male' : m.gender === 'male' ? undefined : 'female';
-                      updateMember(chapter.title, m.key, { gender: next, voice: undefined, pitch: undefined });
-                      refresh();
-                    }}
-                  >
-                    {genderLabel(m.gender)}
-                  </button>
-                  <select
-                    value={m.voice ?? ''}
-                    aria-label={t('reader.voice.cast.voice')}
-                    onChange={(e) => {
-                      updateMember(chapter.title, m.key, { voice: e.target.value || undefined, pitch: m.pitch ?? 1 });
-                      refresh();
-                    }}
-                  >
-                    <option value="">{t('reader.voice.cast.auto')}</option>
-                    {voices.map((v) => (
-                      <option key={v.voice.name} value={v.voice.name}>
-                        {v.voice.name.replace(/\s*\(.*\)\s*$/, '')}
-                        {v.gender ? ` (${genderLabel(v.gender)})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="range"
-                    min={0.6}
-                    max={1.5}
-                    step={0.05}
-                    value={m.pitch ?? 1}
-                    aria-label={t('reader.voice.cast.pitch')}
-                    onChange={(e) => {
-                      updateMember(chapter.title, m.key, { pitch: Number(e.target.value), voice: m.voice ?? voiceForSpeaker(chapter.title, m.key, m.gender, voices).voice?.name });
-                      refresh();
-                    }}
-                  />
-                  <button className="icon-btn" onClick={() => hear(m.key, m.gender, m.label)} aria-label={t('reader.voice.cast.hear')} title={t('reader.voice.cast.hear')}>
-                    <Icon name="voice" size={16} />
-                  </button>
-                </li>
-              ))}
-          </ul>
-        )}
-        <p className="muted small">{t('reader.voice.cast.hint')}</p>
-        <div className="sheet-actions">
+    <Sheet
+      title={t('reader.voice.cast.title')}
+      onClose={onClose}
+      actions={
+        members.length > 0 && (
           <button
-            className="btn ghost"
+            className="btn"
             onClick={() => {
               resetVoices(chapter.title);
               refresh();
             }}
           >
-            <Icon name="refresh" size={16} /> {t('reader.voice.cast.reset')}
+            <Icon name="refresh" size={19} /> {t('reader.voice.cast.reset')}
           </button>
-          <span className="spacer" />
-          <button className="btn primary" onClick={onClose}>
-            {t('common.close')}
-          </button>
-        </div>
-      </div>
-    </div>
+        )
+      }
+    >
+      {members.length === 0 && <p className="muted">{t('reader.voice.cast.empty')}</p>}
+      <ul className="cast-list">
+        {members.map((m) => (
+          <li key={m.key}>
+            <span className="voice-dot" aria-hidden="true">
+              {initial(m.label)}
+            </span>
+            <span className="cast-name" title={m.label}>
+              {m.label}
+            </span>
+            <button
+              className="chip"
+              title={t('reader.voice.cast.gender')}
+              onClick={() => {
+                const next = m.gender === 'female' ? 'male' : m.gender === 'male' ? undefined : 'female';
+                updateMember(chapter.title, m.key, { gender: next, voice: undefined, pitch: undefined });
+                refresh();
+              }}
+            >
+              {genderLabel(m.gender)}
+            </button>
+            <select
+              value={m.voice ?? ''}
+              aria-label={t('reader.voice.cast.voice')}
+              onChange={(e) => {
+                updateMember(chapter.title, m.key, { voice: e.target.value || undefined, pitch: m.pitch ?? 1 });
+                refresh();
+              }}
+            >
+              <option value="">{t('reader.voice.cast.auto')}</option>
+              {voices.map((v) => (
+                <option key={v.voice.name} value={v.voice.name}>
+                  {v.voice.name.replace(/\s*\(.*\)\s*$/, '')}
+                  {v.gender ? ` (${genderLabel(v.gender)})` : ''}
+                </option>
+              ))}
+            </select>
+            <Range
+              min={0.6}
+              max={1.5}
+              step={0.05}
+              value={m.pitch ?? 1}
+              aria-label={t('reader.voice.cast.pitch')}
+              onChange={(e) => {
+                updateMember(chapter.title, m.key, { pitch: Number(e.target.value), voice: m.voice ?? voiceForSpeaker(chapter.title, m.key, m.gender, voices).voice?.name });
+                refresh();
+              }}
+            />
+            <button className="icon-btn" onClick={() => hear(m.key, m.gender, m.label)} aria-label={t('reader.voice.cast.hear')} title={t('reader.voice.cast.hear')}>
+              <Icon name="voice" size={18} />
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="muted small">{t('reader.voice.cast.hint')}</p>
+    </Sheet>
   );
 }
-

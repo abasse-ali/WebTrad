@@ -6,12 +6,13 @@ import { nativeSpeakers } from '../lib/mix';
 import { saysOf, setSays, type Say } from '../lib/pronounce';
 import { seriesOf } from '../lib/series';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
-import { applyVolumes, decode, playEffect, unlockStage } from '../lib/stage';
-import type { Chapter, ElevenSettings } from '../lib/types';
+import { decode, playEffect, unlockStage } from '../lib/stage';
+import type { Chapter } from '../lib/types';
 import { setSleep, sleepIn, useSleep } from '../lib/voicerun';
-import { loadVoices, speak, stopSpeaking, unlockSpeech, voicesFor } from '../lib/voices';
-import { Modal } from './AddSheet';
+import { RATES, loadVoices, nearestRate, speak, stopSpeaking, unlockSpeech, voicesFor } from '../lib/voices';
 import { Icon } from './Icon';
+import { Sheet } from './Sheet';
+import { Volumes } from './Volumes';
 
 /** Minutes offered by the sleep timer. */
 const MINUTES = [15, 30, 60];
@@ -37,12 +38,6 @@ export function VoiceOptions({ chapter, onClose }: { chapter: Chapter; onClose: 
     const timer = window.setInterval(() => tick((n) => n + 1), 10_000);
     return () => window.clearInterval(timer);
   }, [sleep]);
-
-  const setEleven = (patch: Partial<ElevenSettings>) => {
-    updateSettings({ eleven: { ...getSettings().eleven, ...patch } });
-    applyVolumes();
-  };
-  const percent = (v: number) => `${Math.round(v * 100)} %`;
 
   /** Kept as it is typed; an empty line is always there to add another word. */
   const change = (i: number, patch: Partial<Say>) => {
@@ -86,16 +81,19 @@ export function VoiceOptions({ chapter, onClose }: { chapter: Chapter; onClose: 
     }
   };
 
+  const speed = nearestRate(s.voiceRate);
   const chosen = sleep === null ? 0 : sleep === 'chapter' ? -1 : sleep.minutes;
   const left = sleep && sleep !== 'chapter' ? Math.max(1, Math.ceil((sleep.until - Date.now()) / 60_000)) : 0;
 
   return (
-    <Modal label={t('voice.options')} onClose={onClose} className="voice-options">
-      <div className="modal-head">
-        <h2>{t('voice.options')}</h2>
-        <button className="round-btn" onClick={onClose} aria-label={t('common.close')}>
-          <Icon name="close" size={20} />
-        </button>
+    <Sheet title={t('voice.options')} onClose={onClose} className="voice-options">
+      <p className="field-label">{t('voice.options.speed')}</p>
+      <div className="chip-row speed-chips" role="group" aria-label={t('voice.options.speed')}>
+        {RATES.map((r) => (
+          <button key={r} className={`chip ${r === speed ? 'active' : ''}`} aria-pressed={r === speed} onClick={() => updateSettings({ voiceRate: r })}>
+            ×{r.toLocaleString(s.uiLang)}
+          </button>
+        ))}
       </div>
 
       <label className="check">
@@ -107,7 +105,7 @@ export function VoiceOptions({ chapter, onClose }: { chapter: Chapter; onClose: 
       </label>
 
       <p className="field-label">{t('voice.options.sleep')}</p>
-      <div className="sleep-chips" role="group" aria-label={t('voice.options.sleep')}>
+      <div className="chip-row sleep-chips" role="group" aria-label={t('voice.options.sleep')}>
         <button className={`chip ${chosen === 0 ? 'active' : ''}`} aria-pressed={chosen === 0} onClick={() => setSleep(null)}>
           {t('voice.options.sleep.off')}
         </button>
@@ -125,18 +123,7 @@ export function VoiceOptions({ chapter, onClose }: { chapter: Chapter; onClose: 
       {s.voiceEngine !== 'device' && (
         <>
           <p className="field-label">{t('voice.options.volumes')}</p>
-          <label className="field">
-            <span>{t('settings.eleven.volume.voice', { v: percent(s.eleven.voiceVolume) })}</span>
-            <input type="range" min={0} max={1.5} step={0.05} value={s.eleven.voiceVolume} onChange={(e) => setEleven({ voiceVolume: Number(e.target.value) })} />
-          </label>
-          <label className="field">
-            <span>{t('settings.eleven.volume.sfx', { v: percent(s.eleven.sfxVolume) })}</span>
-            <input type="range" min={0} max={1.5} step={0.05} value={s.eleven.sfxVolume} onChange={(e) => setEleven({ sfxVolume: Number(e.target.value) })} />
-          </label>
-          <label className="field">
-            <span>{t('settings.eleven.volume.ambience', { v: percent(s.eleven.ambienceVolume) })}</span>
-            <input type="range" min={0} max={1} step={0.05} value={s.eleven.ambienceVolume} onChange={(e) => setEleven({ ambienceVolume: Number(e.target.value) })} />
-          </label>
+          <Volumes />
         </>
       )}
 
@@ -172,12 +159,12 @@ export function VoiceOptions({ chapter, onClose }: { chapter: Chapter; onClose: 
           </li>
         ))}
       </ul>
-      {error && <p className="error small">{error}</p>}
+      {error && <p className="notice error">{error}</p>}
 
-      <p className="info-box small">
-        <Icon name="voice" size={18} />
+      <p className="info-box">
+        <Icon name="info" size={20} />
         <span>{t('voice.options.tap')}</span>
       </p>
-    </Modal>
+    </Sheet>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState } from 'react';
 import { useT } from '../i18n';
 import { NARRATOR, castOf, heroKey, isNarrator, resetVoices, updateMember, type CastMember } from '../lib/cast';
 import { elevenKey, googleSample, magpieSample, sampleAudio, voiceOf } from '../lib/dub';
@@ -6,12 +6,14 @@ import { CHIRP_VOICES, googleKey, roleVoice, type VoiceRole } from '../lib/googl
 import { SPEAKER_GENDER, nvidiaKey } from '../lib/magpie';
 import { googleVoiceOf, nativeSpeakers, naturalVoices } from '../lib/mix';
 import { getSettings, updateSettings } from '../lib/settings';
-import { ownReference, setVoiceReference, voiceReference } from '../lib/sheets';
+import { ownReference, setVoiceReference, sheetReference } from '../lib/sheets';
 import { decode, playEffect, unlockStage } from '../lib/stage';
 import type { Chapter } from '../lib/types';
 import { loadVoices, speak, stopSpeaking, voicesFor, type VoiceInfo } from '../lib/voices';
+import { initial } from './Cover';
 import { VoicePicker } from './ElevenCast';
 import { Icon } from './Icon';
+import { Sheet } from './Sheet';
 
 type Member = CastMember & { key: string };
 
@@ -19,12 +21,6 @@ type Member = CastMember & { key: string };
 type Heard = { via: 'eleven'; id?: string } | { via: 'magpie'; speaker: string } | { via: 'device'; voice: string; pitch?: number } | { via: 'google'; voice: string };
 
 const ROLES: VoiceRole[] = ['hero', 'women', 'men'];
-
-function hueOf(key: string): number {
-  let h = 0;
-  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) % 360;
-  return h;
-}
 
 /**
  * The characters of the series and where their voices come from, with the
@@ -65,7 +61,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
   const narrator: Member = cast.find((m) => m.key === NARRATOR) ?? { key: NARRATOR, label: t('reader.voice.narrator'), seen: 0 };
   const members = [narrator, ...cast.filter((m) => m.key !== NARRATOR && !isNarrator(m.label))];
   const nameOf = (m: Member) => (m.key === NARRATOR ? t('reader.voice.narrator') : m.label);
-  const genderLabel = (g?: string) => (g === 'female' ? 'F' : g === 'male' ? 'H' : '?');
+  const genderLabel = (g?: string) => (g === 'female' ? 'F' : g === 'male' ? t('reader.voice.man.short') : '?');
   const hero = heroKey(chapter.title);
   /** Google's voice of a character when it is their group's (not one chosen for them). */
   const groupVoice = (m: Member): string | undefined =>
@@ -137,14 +133,27 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
   };
 
   return (
-    <div className="modal-backdrop" onClick={close}>
-      <div className="modal cast-dialog" role="dialog" aria-modal="true" aria-label={t('reader.voice.cast.title')} onClick={(e) => e.stopPropagation()}>
-        <h2>{t('reader.voice.cast.title')}</h2>
+    <>
+      <Sheet
+        title={t('reader.voice.cast.title')}
+        onClose={close}
+        actions={
+          <button
+            className="btn"
+            onClick={() => {
+              resetVoices(chapter.title);
+              refresh();
+            }}
+          >
+            <Icon name="refresh" size={19} /> {t('reader.voice.cast.reset')}
+          </button>
+        }
+      >
         <label className="field">
           <span>{t('mix.ref')}</span>
           <input
             value={reference}
-            placeholder={voiceReference(chapter.title) ?? t('mix.ref.placeholder')}
+            placeholder={sheetReference(chapter.title, getSettings().uiLang) ?? t('mix.ref.placeholder')}
             onChange={(e) => setReference(e.target.value)}
             onBlur={() => setVoiceReference(chapter.title, reference)}
           />
@@ -158,13 +167,14 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                 const voice = roleVoice(role);
                 const sample: Member = { key: `role:${role}`, label: role === 'hero' ? (members.find((m) => m.key === hero)?.label ?? t('mix.role.hero')) : t(`mix.role.${role}`), seen: 0 };
                 return (
-                  <li key={role} style={{ '--hue': hueOf(role) } as CSSProperties}>
-                    <span className="voice-dot" />
+                  <li key={role} className={role === 'hero' ? 'with-who' : undefined}>
+                    <span className="voice-dot" aria-hidden="true">
+                      {initial(t(`mix.role.${role}`))}
+                    </span>
                     <span className="cast-name">{t(`mix.role.${role}`)}</span>
-                    {role === 'hero' ? (
+                    {role === 'hero' && (
                       <select
-                        className="chip"
-                        style={{ width: 'auto', maxWidth: '10em' }}
+                        className="who"
                         value={members.find((m) => m.hero)?.key ?? ''}
                         aria-label={t('mix.role.hero')}
                         onChange={(e) => {
@@ -176,7 +186,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                       >
                         <option value="">
                           {t('mix.hero.auto')}
-                          {hero && !members.some((m) => m.hero) ? ` (${members.find((m) => m.key === hero)?.label ?? hero})` : ''}
+                          {hero && !members.some((m) => m.hero) ? ` (${members.find((m) => m.key === hero)?.label ?? hero.replace(/^./u, (c) => c.toLocaleUpperCase())})` : ''}
                         </option>
                         {members
                           .filter((m) => m.key !== NARRATOR)
@@ -186,8 +196,6 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                             </option>
                           ))}
                       </select>
-                    ) : (
-                      <span />
                     )}
                     <span className="eleven-voice">
                       <select
@@ -202,7 +210,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                       >
                         {CHIRP_VOICES.map((v) => (
                           <option key={v.name} value={v.name}>
-                            {v.name} · {v.gender === 'female' ? 'F' : 'H'} · {v.style}
+                            {v.name} · {genderLabel(v.gender)} · {v.style}
                           </option>
                         ))}
                       </select>
@@ -215,7 +223,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                         aria-label={t('reader.voice.cast.hear')}
                         title={t('reader.voice.cast.hear')}
                       >
-                        {busy === `role:${role}` ? <span className="spinner" aria-hidden="true" /> : <Icon name="voice" size={16} />}
+                        {busy === `role:${role}` ? <span className="spinner" aria-hidden="true" /> : <Icon name="voice" size={18} />}
                       </button>
                     </span>
                   </li>
@@ -227,13 +235,15 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
         ) : (
           <p className="muted small">{t('mix.roles.noKey')}</p>
         )}
-        <h3>{t('reader.voice.cast.title')}</h3>
+        <h3>{t('mix.everyone')}</h3>
         <ul className="cast-list eleven-cast">
           {members.map((m) => {
             const now = current(m);
             return (
-              <li key={m.key} style={{ '--hue': hueOf(m.key) } as CSSProperties}>
-                <span className="voice-dot" />
+              <li key={m.key}>
+                <span className="voice-dot" aria-hidden="true">
+                  {m.key === NARRATOR ? <Icon name="book" size={18} /> : initial(m.label)}
+                </span>
                 <span className="cast-name" title={m.label}>
                   {nameOf(m)}
                   {m.voiceDesc && <small className="muted cast-desc">{m.voiceDesc}</small>}
@@ -268,7 +278,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                     aria-label={t('reader.voice.cast.hear')}
                     title={t('reader.voice.cast.hear')}
                   >
-                    {busy === m.key ? <span className="spinner" aria-hidden="true" /> : <Icon name="voice" size={16} />}
+                    {busy === m.key ? <span className="spinner" aria-hidden="true" /> : <Icon name="voice" size={18} />}
                   </button>
                 </span>
               </li>
@@ -276,33 +286,12 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
           })}
         </ul>
         {members.length === 1 && <p className="muted small">{t('reader.voice.cast.empty')}</p>}
-        {error && !picking && <p className="error small">{error}</p>}
+        {error && !picking && <p className="notice error">{error}</p>}
         <p className="muted small">{t('mix.cast.hint')}</p>
-        <div className="sheet-actions">
-          <button
-            className="btn ghost"
-            onClick={() => {
-              resetVoices(chapter.title);
-              refresh();
-            }}
-          >
-            <Icon name="refresh" size={16} /> {t('reader.voice.cast.reset')}
-          </button>
-          <span className="spacer" />
-          <button className="btn primary" onClick={close}>
-            {t('common.close')}
-          </button>
-        </div>
-      </div>
+      </Sheet>
 
       {picking && !elevenOpen && (
-        <div className="modal-backdrop" onClick={(e) => {
-            e.stopPropagation();
-            setPicking(null);
-          }}>
-          <div className="modal cast-dialog voice-picker" role="dialog" aria-modal="true" aria-label={t('eleven.pick.title', { name: nameOf(picking) })} onClick={(e) => e.stopPropagation()}>
-            <h2>{t('eleven.pick.title', { name: nameOf(picking) })}</h2>
-            {picking.voiceDesc && <p className="muted small">{picking.voiceDesc}</p>}
+        <Sheet title={t('eleven.pick.title', { name: nameOf(picking) })} subtitle={picking.voiceDesc} onClose={() => setPicking(null)}>
             {googleKey() !== '' && (
               <>
                 <h3>{t('mix.pick.google')}</h3>
@@ -318,7 +307,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                           </small>
                         </span>
                         <button className="icon-btn" disabled={busy !== null} onClick={() => void hear(`google:${v.name}`, picking, { via: 'google', voice: v.name })} aria-label={t('reader.voice.cast.hear')}>
-                          {busy === `google:${v.name}` ? <span className="spinner" aria-hidden="true" /> : <Icon name="play" size={16} />}
+                          {busy === `google:${v.name}` ? <span className="spinner" aria-hidden="true" /> : <Icon name="play" size={18} />}
                         </button>
                         <button className="btn small primary" onClick={() => choose(picking, { via: 'google', google: v.name })}>
                           {t('eleven.choose')}
@@ -332,7 +321,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
               <>
                 <h3>ElevenLabs</h3>
                 <p className="muted small">{t('mix.pick.elevenHint')}</p>
-                <button className="btn small primary" onClick={() => setElevenOpen(true)}>
+                <button className="btn wide" onClick={() => setElevenOpen(true)}>
                   {t('mix.pick.eleven')}
                 </button>
               </>
@@ -348,7 +337,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                         <small>{SPEAKER_GENDER[s] === 'female' ? t('reader.voice.woman') : t('reader.voice.man')}</small>
                       </span>
                       <button className="icon-btn" disabled={busy !== null} onClick={() => void hear(`magpie:${s}`, picking, { via: 'magpie', speaker: s })} aria-label={t('reader.voice.cast.hear')}>
-                        {busy === `magpie:${s}` ? <span className="spinner" aria-hidden="true" /> : <Icon name="play" size={16} />}
+                        {busy === `magpie:${s}` ? <span className="spinner" aria-hidden="true" /> : <Icon name="play" size={18} />}
                       </button>
                       <button className="btn small primary" onClick={() => choose(picking, { via: 'magpie', magpie: { speaker: s, chosen: true } })}>
                         {t('eleven.choose')}
@@ -367,7 +356,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                     <small>{v.gender === 'female' ? t('reader.voice.woman') : v.gender === 'male' ? t('reader.voice.man') : ''}</small>
                   </span>
                   <button className="icon-btn" disabled={busy !== null} onClick={() => void hear(`device:${v.voice.name}`, picking, { via: 'device', voice: v.voice.name })} aria-label={t('reader.voice.cast.hear')}>
-                    {busy === `device:${v.voice.name}` ? <span className="spinner" aria-hidden="true" /> : <Icon name="play" size={16} />}
+                    {busy === `device:${v.voice.name}` ? <span className="spinner" aria-hidden="true" /> : <Icon name="play" size={18} />}
                   </button>
                   <button className="btn small primary" onClick={() => choose(picking, { via: 'device', voice: v.voice.name, pitch: 1 })}>
                     {t('eleven.choose')}
@@ -376,26 +365,17 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
               ))}
             </ul>
             {device.length === 0 && <p className="muted small">{t('mix.pick.noDevice')}</p>}
-            {error && <p className="error small">{error}</p>}
-            <div className="sheet-actions">
-              <span className="spacer" />
-              <button className="btn" onClick={() => setPicking(null)}>
-                {t('common.close')}
-              </button>
-            </div>
-          </div>
-        </div>
+            {error && <p className="notice error">{error}</p>}
+        </Sheet>
       )}
       {picking && elevenOpen && (
-        <div onClick={(e) => e.stopPropagation()}>
-          <VoicePicker
-            chapter={chapter}
-            member={picking}
-            onClose={() => setElevenOpen(false)}
-            onChosen={(voice) => choose(picking, { via: 'eleven', eleven: { ...voice, chosen: true } })}
-          />
-        </div>
+        <VoicePicker
+          chapter={chapter}
+          member={picking}
+          onClose={() => setElevenOpen(false)}
+          onChosen={(voice) => choose(picking, { via: 'eleven', eleven: { ...voice, chosen: true } })}
+        />
       )}
-    </div>
+    </>
   );
 }

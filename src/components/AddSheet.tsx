@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useT } from '../i18n';
 import { createChapter, filesToImages, guessTitle, type ImportedImage } from '../lib/importers';
 import { isNativeApp, readClipboard } from '../lib/native';
@@ -8,10 +8,17 @@ import { getSettings, updateSettings } from '../lib/settings';
 import { warmUpTranslator } from '../lib/translate';
 import type { ComicLayout } from '../lib/types';
 import { navigate } from '../router';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 import { LangSelect } from './LangSelect';
+import { Sheet } from './Sheet';
 
 export type AddTab = 'url' | 'images' | 'file';
+
+const SOURCES: { id: AddTab; icon: IconName }[] = [
+  { id: 'url', icon: 'link' },
+  { id: 'images', icon: 'image' },
+  { id: 'file', icon: 'folder' },
+];
 
 const LAYOUT_KEY = 'webtrad.lastLayout';
 
@@ -24,49 +31,19 @@ function lastLayout(): ComicLayout | null {
   }
 }
 
-/** A dimmed screen with a card on it: closed by its cross or by a tap outside. */
-export function Modal({ label, onClose, children, className = '' }: { label: string; onClose: () => void; children: React.ReactNode; className?: string }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    // The page behind does not scroll under the finger.
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [onClose]);
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className={`modal-card ${className}`} role="dialog" aria-modal="true" aria-label={label} onClick={(e) => e.stopPropagation()}>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function ModalHead({ title, subtitle, onClose }: { title: string; subtitle?: string; onClose: () => void }) {
-  const t = useT();
-  return (
-    <div className="modal-head">
-      <div>
-        <h2>{title}</h2>
-        {subtitle && <p className="muted">{subtitle}</p>}
-      </div>
-      <button className="round-btn" onClick={onClose} aria-label={t('common.close')}>
-        <Icon name="close" size={20} />
-      </button>
-    </div>
-  );
-}
-
 /** Where to find a chapter to translate, and how to bring it here. */
 export function HelpSheet({ onClose }: { onClose: () => void }) {
   const t = useT();
   return (
-    <Modal label={t('add.help.title')} onClose={onClose}>
-      <ModalHead title={t('add.help.title')} onClose={onClose} />
+    <Sheet
+      title={t('add.help.title')}
+      onClose={onClose}
+      actions={
+        <button className="btn primary big" onClick={onClose}>
+          {t('add.help.ok')}
+        </button>
+      }
+    >
       <ol className="help-steps">
         {(['add.help.1', 'add.help.2', 'add.help.3'] as const).map((k, i) => (
           <li key={k}>
@@ -76,10 +53,7 @@ export function HelpSheet({ onClose }: { onClose: () => void }) {
         ))}
       </ol>
       <p className="muted small">{t('add.help.note')}</p>
-      <button className="btn primary big wide" onClick={onClose}>
-        {t('common.close')}
-      </button>
-    </Modal>
+    </Sheet>
   );
 }
 
@@ -131,6 +105,15 @@ export function AddSheet({ initialTab = 'url', onClose }: { initialTab?: AddTab;
   const link = url.trim().match(/https?:\/\/\S+/i)?.[0];
 
   const ready = tab === 'url' ? Boolean(link) : images.length > 0;
+
+  const changeTab = (next: AddTab) => {
+    if (next === tab) return;
+    setTab(next);
+    setError(null);
+    // The pages of an archive and loose images are two ways to make the chapter, not one.
+    setImages([]);
+    setFileName('');
+  };
 
   const pick = async (files: File[], archive: boolean) => {
     if (files.length === 0) return;
@@ -197,11 +180,29 @@ export function AddSheet({ initialTab = 'url', onClose }: { initialTab?: AddTab;
 
   if (help) return <HelpSheet onClose={() => setHelp(false)} />;
 
+  const problem = error && (
+    <p className="notice error" role="alert">
+      {error}
+    </p>
+  );
+
   if (step === 2)
     return (
-      <Modal label={t('add.layout.title')} onClose={onClose}>
-        <ModalHead title={t('add.layout.title')} subtitle={t('add.layout.subtitle')} onClose={onClose} />
-        <p className="field-label">{t('add.layout.label')}</p>
+      <Sheet
+        title={t('add.layout.title')}
+        subtitle={t('add.layout.subtitle')}
+        onClose={onClose}
+        actions={
+          <>
+            <button className="round-btn step-back" onClick={() => setStep(1)} disabled={busy} aria-label={t('add.back')}>
+              <Icon name="back" size={22} />
+            </button>
+            <button className="btn primary big" disabled={!layout || busy} onClick={() => void start()}>
+              {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="translate" size={20} />} {t('add.start')}
+            </button>
+          </>
+        }
+      >
         <div className="layout-list" role="radiogroup" aria-label={t('add.layout.label')}>
           {(['webtoon', 'manga', 'comic'] as const).map((l) => (
             <button key={l} role="radio" aria-checked={layout === l} className={`layout-option ${layout === l ? 'active' : ''}`} onClick={() => setLayout(l)}>
@@ -215,27 +216,24 @@ export function AddSheet({ initialTab = 'url', onClose }: { initialTab?: AddTab;
             </button>
           ))}
         </div>
-        {error && (
-          <p className="notice error" role="alert">
-            {error}
-          </p>
-        )}
-        <button className="btn primary big wide" disabled={!layout || busy} onClick={() => void start()}>
-          {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="sparkles" size={18} />} {t('add.start')}
-        </button>
-        <button className="btn big wide" onClick={() => setStep(1)} disabled={busy}>
-          {t('add.back')}
-        </button>
-      </Modal>
+        {problem}
+      </Sheet>
     );
 
   return (
-    <Modal label={t('add.title')} onClose={onClose}>
-      <ModalHead title={t('add.title')} subtitle={t('add.subtitle')} onClose={onClose} />
-      <div className="segmented wide" role="tablist">
-        {(['url', 'images', 'file'] as const).map((x) => (
-          <button key={x} role="tab" aria-selected={tab === x} className={tab === x ? 'active' : ''} onClick={() => (setTab(x), setError(null))}>
-            {t(`add.tab.${x}`)}
+    <Sheet
+      title={t('add.title')}
+      onClose={onClose}
+      actions={
+        <button className="btn primary big" disabled={!ready || busy} onClick={() => setStep(2)}>
+          {busy && <span className="spinner" aria-hidden="true" />} {t('add.continue')}
+        </button>
+      }
+    >
+      <div className="sources" role="tablist">
+        {SOURCES.map((x) => (
+          <button key={x.id} role="tab" aria-selected={tab === x.id} className={`source ${tab === x.id ? 'active' : ''}`} onClick={() => changeTab(x.id)}>
+            <Icon name={x.icon} size={25} /> {t(`add.tab.${x.id}`)}
           </button>
         ))}
       </div>
@@ -270,10 +268,11 @@ export function AddSheet({ initialTab = 'url', onClose }: { initialTab?: AddTab;
 
       {tab === 'images' && (
         <div className="field">
-          <button className="btn primary big wide" onClick={() => imageInput.current?.click()} disabled={busy}>
-            <Icon name="image" size={18} /> {t('add.pickImages')}
+          <button className="picker" onClick={() => imageInput.current?.click()} disabled={busy}>
+            <Icon name="image" size={28} />
+            <strong>{t('add.pickImages')}</strong>
+            <small>{t('add.imagesCount', { n: images.length })}</small>
           </button>
-          <span className="muted small">{t('add.imagesCount', { n: images.length })}</span>
           <input
             ref={imageInput}
             type="file"
@@ -290,14 +289,11 @@ export function AddSheet({ initialTab = 'url', onClose }: { initialTab?: AddTab;
 
       {tab === 'file' && (
         <div className="field">
-          <p className="info-box">
-            <Icon name="library" size={18} />
-            <span>{t('add.fileNote')}</span>
-          </p>
-          <button className="btn primary big wide" onClick={() => fileInput.current?.click()} disabled={busy}>
-            <Icon name="folder" size={18} /> {fileName || t('add.pickFile')}
+          <button className="picker" onClick={() => fileInput.current?.click()} disabled={busy}>
+            <Icon name="folder" size={28} />
+            <strong>{fileName || t('add.pickFile')}</strong>
+            <small>{images.length > 0 ? t('add.imagesCount', { n: images.length }) : t('add.fileNote')}</small>
           </button>
-          {images.length > 0 && <span className="muted small">{t('add.imagesCount', { n: images.length })}</span>}
           <input
             ref={fileInput}
             type="file"
@@ -312,26 +308,17 @@ export function AddSheet({ initialTab = 'url', onClose }: { initialTab?: AddTab;
       )}
 
       <label className="field">
-        <span className="field-label">{t('add.name')}</span>
+        <span>{t('add.name')}</span>
         <input value={name} maxLength={120} placeholder={t('add.namePlaceholder')} onChange={(e) => setName(e.target.value)} />
       </label>
       <label className="field">
-        <span className="field-label">{t('add.target')}</span>
+        <span>{t('add.target')}</span>
         <LangSelect kind="target" value={target} onChange={setTarget} />
       </label>
-
-      {busy && <p className="muted small" role="status">{t('common.loading')}</p>}
-      {error && (
-        <p className="notice error" role="alert">
-          {error}
-        </p>
-      )}
-      <button className="btn primary big wide" disabled={!ready || busy} onClick={() => setStep(2)}>
-        {t('add.continue')}
-      </button>
-      <a className="link-btn center" href="#/new" onClick={onClose}>
+      {problem}
+      <a className="link-btn all-ways" href="#/new" onClick={onClose}>
         {t('add.advanced')}
       </a>
-    </Modal>
+    </Sheet>
   );
 }

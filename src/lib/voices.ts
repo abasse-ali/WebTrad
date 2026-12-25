@@ -11,6 +11,12 @@ import type { Bubble } from './types';
 
 export type Gender = 'male' | 'female';
 
+/** The speeds of the voices offered to the reader. */
+export const RATES = [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6];
+
+/** The speed offered that is the closest to the one kept. */
+export const nearestRate = (rate: number): number => RATES.reduce((best, r) => (Math.abs(r - rate) < Math.abs(best - rate) ? r : best), 1);
+
 export interface VoiceInfo {
   voice: SpeechSynthesisVoice;
   gender?: Gender;

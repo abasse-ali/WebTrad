@@ -6,7 +6,7 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   ios: {
     // Reading is done in a dark reader: avoid a white flash at launch.
-    backgroundColor: '#0f0e14',
+    backgroundColor: '#000000',
     contentInset: 'never',
   },
 };
