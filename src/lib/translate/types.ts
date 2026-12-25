@@ -5,6 +5,8 @@ export interface TranslateRequest {
   signal?: AbortSignal;
   /** Who says each text, when known: words agree with them in the translation. */
   who?: ({ speaker?: string; gender?: string } | undefined)[];
+  /** The last lines before these, with their translation (used by the AI only). */
+  context?: string;
 }
 
 export interface TranslationEngine {

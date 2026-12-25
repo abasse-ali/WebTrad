@@ -7,6 +7,7 @@ import { logError, logInfo, logWarn, since } from '../log';
 import { LLM_PRESETS, getSettings } from '../settings';
 import type { LlmSettings } from '../types';
 import { aborted, pause, stoppable } from '../wait';
+import { noteGone, noteImageAnswer, noteImageFailure } from './outage';
 import { TranslateError, type TranslationEngine } from './types';
 
 /**
@@ -62,6 +63,19 @@ function baseOf(llm: LlmSettings): string {
   return llm.baseUrl.trim().replace(/\/+$/, '');
 }
 
+function hostOf(llm: LlmSettings): string {
+  try {
+    return new URL(baseOf(llm)).host;
+  } catch {
+    return baseOf(llm);
+  }
+}
+
+/** A model at its provider, as its limits and its outages are kept: "integrate.api.nvidia.com|nvidia/nemotron…". */
+export function modelKey(llm: LlmSettings): string {
+  return `${hostOf(llm)}|${llm.model.trim()}`;
+}
+
 /** Refusals for too many requests in a row, per provider. */
 const limitedStreak = new Map<string, number>();
 let lastLimited = 0;
@@ -105,6 +119,22 @@ export function isContentRefusal(text: string): boolean {
   return /content[ _-]?(safety|filter|policy|moderation)|safety (screening|system|filter)|moderation|flagged|inappropriate content|prohibited content/i.test(text);
 }
 
+/** Start of the message of an image nobody reads now: the provider is out (outage.ts), and no other model of the account stands in. */
+export const IMAGES_OUT = 'L’IA ne lit pas les images en ce moment';
+
+/** Whether an error says that no model reads images now: the device reads them instead. */
+export function isImagesOut(err: unknown): boolean {
+  return err instanceof TranslateError && err.message.startsWith(IMAGES_OUT);
+}
+
+/** Start of the message of a model the provider no longer has. */
+export const MODEL_GONE = 'Ce modèle n’est plus disponible';
+
+/** Whether an error says that the provider no longer has the model. */
+export function isModelGone(err: unknown): boolean {
+  return err instanceof TranslateError && err.message.startsWith(MODEL_GONE);
+}
+
 /** Start of the message of a request refused because the day's free quota is spent. */
 export const DAILY_QUOTA = 'Quota gratuit du jour épuisé';
 
@@ -133,7 +163,7 @@ export function fatalReason(status: number, body: string): string | undefined {
     return 'Clé API absente ou refusée par le fournisseur : vérifie-la dans Réglages.';
   if (status === 403) return 'Ce modèle n’est pas disponible dans ta région : choisis-en un autre dans Réglages.';
   if ((status === 404 && /model|unavailable|not found|no endpoints/i.test(body)) || status === 410)
-    return 'Ce modèle n’est plus disponible (ou plus gratuit) : choisis-en un autre dans Réglages.';
+    return `${MODEL_GONE} (ou plus gratuit) : choisis-en un autre dans Réglages.`;
   return undefined;
 }
 
@@ -288,13 +318,7 @@ const REQUEST_DEADLINE_MS = 90_000;
 
 async function request(llm: LlmSettings, method: 'GET' | 'POST', path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
   let res: RawResponse;
-  const host = (() => {
-    try {
-      return new URL(baseOf(llm)).host;
-    } catch {
-      return baseOf(llm);
-    }
-  })();
+  const host = hostOf(llm);
   const model = (body as { model?: string } | undefined)?.model;
   // NVIDIA counts its limit per model: the proofreading model's requests
   // (and its refusals) no longer slow the reading of the pages, which waited
@@ -335,6 +359,7 @@ async function request(llm: LlmSettings, method: 'GET' | 'POST', path: string, b
       throw err;
     }
     logError('ia', `${method} ${path} injoignable : ${(err as Error).message}`, { fournisseur: host, modèle: model, ms: since(start) });
+    if (images > 0 && /no complete answer/.test((err as Error).message)) noteImageFailure(pace, true);
     const hint = Capacitor.isNativePlatform()
       ? 'Check the URL and the network.'
       : 'Check the URL. If the provider refuses calls from web pages (CORS, e.g. NVIDIA), use the iPhone app.';
@@ -345,6 +370,7 @@ async function request(llm: LlmSettings, method: 'GET' | 'POST', path: string, b
   const fatal = fatalReason(res.status, res.text);
   if (fatal?.startsWith(DAILY_QUOTA)) noteQuotaSpent(baseOf(llm));
   if (fatal) {
+    if (model && fatal.startsWith(MODEL_GONE)) noteGone(pace);
     logError('ia', `${method} ${path} → HTTP ${res.status} : ${fatal}`, meta);
     throw new TranslateError(`${fatal} (HTTP ${res.status})`, 'llm', false, true);
   }
@@ -370,13 +396,15 @@ async function request(llm: LlmSettings, method: 'GET' | 'POST', path: string, b
   if (res.status < 200 || res.status >= 300) {
     logError('ia', `${method} ${path} → HTTP ${res.status} : ${res.text.slice(0, 160)}`, meta);
     // An image the provider's content filter refuses: asking again changes nothing.
-    // Not when the filter itself is down for a moment ("content safety screening is
-    // temporarily unavailable", HTTP 503): that is asked again, like any outage.
+    // Not when the filter itself is down ("content safety screening is temporarily
+    // unavailable", HTTP 503): that is an outage, no image goes through it.
+    if (images > 0 && res.status >= 500) noteImageFailure(pace, isContentRefusal(res.text));
     if (res.status < 500 && isContentRefusal(res.text)) throw new TranslateError(`${CONTENT_REFUSED} (HTTP ${res.status})`, 'llm', false);
     throw new TranslateError(`AI endpoint HTTP ${res.status} ${res.text.slice(0, 300)}`, 'llm', res.status === 429 || res.status >= 500);
   }
   limitedStreak.delete(pace);
   if (path === '/chat/completions') noteAccepted(pace, sentAt);
+  if (images > 0) noteImageAnswer(pace);
   if (/^\s*(data:|event:|:)/.test(res.text)) {
     const parsed = parseStream(res.text);
     // Thinking models write their reasoning first: long, slow, and unused.
@@ -431,9 +459,13 @@ export interface ModelInfo {
   free?: boolean;
 }
 
-/** Names of models that read images, as providers publish them. */
+/**
+ * Names of models that read images, as providers publish them. (NVIDIA's
+ * cards of the end of 2026: Qwen 4, MiniMax M3, Step 5, Inkling 2 and
+ * Nemotron Omni take images, and nothing in their names said so here.)
+ */
 const VISION_NAME =
-  /(\bvl\b|-vl|vl-|vision|multimodal|qwen3\.5|qwen3-vl|qwen2\.5-vl|llama-4|gemma-3|pixtral|mistral-(large|medium|small)-3|kimi-k2\.5|kimi-vl|llava|paligemma|neva|kosmos|fuyu|cosmos-reason|nemotron.*vl|gemini|glm-4\.\dv|internvl|minicpm-v|phi-4-multimodal)/i;
+  /(\bvl\b|-vl|vl-|vision|multimodal|\bomni\b|qwen3\.[5-9]|qwen[4-9]|qwen3-vl|qwen2\.5-vl|llama-[4-9]|gemma-[3-9]|pixtral|mistral-(large|medium|small)-[3-9]|kimi-k(2\.[5-9]|[3-9])|kimi-vl|minimax-m[3-9]|\bstep-[5-9]|inkling|llava|paligemma|neva|kosmos|fuyu|cosmos-reason|nemotron.*vl|gemini|glm-\d(\.\d)?v|internvl|minicpm-v|phi-4-multimodal)/i;
 /** Models that are not chat models at all (embeddings, safety filters, rerankers…). */
 const NOT_CHAT = /(embed|rerank|retriev|guard|safety|reward|moderation|whisper|tts|asr|parakeet|canary|nv-clip|dinov|ocdrnet|nemoretriever|paddleocr|parse|detector|grounding-dino|deplot|sdxl|flux|stable-diffusion|cosmos-predict|audio)/i;
 
@@ -495,6 +527,23 @@ export function forgetProofModel(): void {
   }
 }
 
+/** Text models that gave no answer at all, and when: another one is chosen for the hours that follow. */
+const silentSince = new Map<string, number>();
+const SILENT_MS = 6 * 3_600_000;
+
+/**
+ * A text model let its request hang: 90 s lost, and as much again with the
+ * next passage, which asked the same one.
+ */
+export function noteSilent(model: string, now = Date.now()): void {
+  silentSince.set(model, now);
+  forgetProofModel();
+}
+
+export function isSilent(model: string, now = Date.now()): boolean {
+  return now - (silentSince.get(model) ?? -Infinity) < SILENT_MS;
+}
+
 /**
  * The model that proofreads for this provider when none is set: chosen
  * among the account's models (kept three days). Undefined when the list
@@ -504,11 +553,11 @@ export async function proofModelFor(llm: LlmSettings, gone: Set<string> = new Se
   if (llm.preset !== 'nvidia') return undefined;
   try {
     const kept = JSON.parse(localStorage.getItem(PROOF_KEY) ?? 'null') as { base: string; model: string; at: number } | null;
-    if (kept && kept.base === baseOf(llm) && Date.now() - kept.at < 3 * 86_400_000 && !gone.has(kept.model)) return kept.model;
+    if (kept && kept.base === baseOf(llm) && Date.now() - kept.at < 3 * 86_400_000 && !gone.has(kept.model) && !isSilent(kept.model)) return kept.model;
   } catch {
     /* chosen again */
   }
-  const ids = (await listModels(llm)).map((m) => m.id).filter((id) => !NOT_PROOF.test(id) && !gone.has(id));
+  const ids = (await listModels(llm)).map((m) => m.id).filter((id) => !NOT_PROOF.test(id) && !gone.has(id) && !isSilent(id));
   for (const pattern of PROOF_MODELS) {
     // The newest of a family ("v3.2" after "v3.1").
     const id = ids.filter((m) => pattern.test(m)).sort().pop();
@@ -523,49 +572,14 @@ export async function proofModelFor(llm: LlmSettings, gone: Set<string> = new Se
   return undefined;
 }
 
-/** A 200×70 image reading "HELLO", to check that a model really reads images. */
-const HELLO_IMAGE = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAABGCAAAAACsiYTqAAACN0lEQVR42mP8zzA8ABPDqEdGPTLqkVGPjHpk1COjHhn1yKhHRj0y6pFRj4x6ZNQjox4Z9QidPRLAyMjIyMj4Bi4gwMjIyMiogyKLBApwaMMrzMDAwPB2VY65sgCbuJZH65F/FHqEZeDC8EH3vB8MDAwMDK9eXd/JoFoazzY0k9Y8zWk/kLi308zvDkmPZCf/QBO5YHJ4CHqkYxqm2IfA+wPgkdf/4WAC6boPV0OzaOahNz8eLTaDZv6gf0MtRqohLhY6Ps1WmF025gTUXxdWDjGPHILkBsY1JhA+Y0s0hNEyxDyyEUIFO8JFeiFl77W7Q8sjeyFUEkJE3AdFhqoeEYVX3R/xysqQbOnfS5AEZY0kZgOhzg2pGHkLmV2S5kMS04QWhkPKI9B2lwCymACK1NBq/TJi4fwfUh4RhtbkyGLvoVmPBh5B1N38eGWfkO4RSPA//YwkdgNCiQypGGGBdG3+HUUSOwKhDIdWHnGBtuSRIngzisxQ8Yg/hFpzCC5S/IuBgYGBQUNlaHnEHlIV/g+G1n//GxZDGDVDrfXbCsnubyxyjr7/9WSZVSNEWDeSfCP/YwJ/7KWWNoosEuDGK4FdGGszV+j2f7LBQFWI1WmYYnxrVRiGWtJiYJg5gx1NRPeMw5AcRUm/ms6BxFWeflqVorpp4JpayjNa9hw68/rtd0EhOVt7a2YKG26j67VGPTLqkVGPjHpk1COjHhn1yKhHRj0y6pFRj4x6ZNQjox4Z9cioR4gAAFvf+KMHO9kOAAAAAElFTkSuQmCC';
-
-export interface ModelCheck {
-  model: string;
-  ok: boolean;
-  /** Answer time in milliseconds. */
-  ms: number;
-  error?: string;
-}
-
-/** Asks `model` to read a small image: does it answer, read it right, and how fast. */
-export async function checkVisionModel(llm: LlmSettings, model: string, timeoutMs = 60_000): Promise<ModelCheck> {
-  const start = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const answer = await Promise.race([
-      chat(
-        { ...llm, model },
-        [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: 'What word is written in this image? Answer with the word only.' },
-              { type: 'image_url', image_url: { url: HELLO_IMAGE } },
-            ],
-          },
-        ],
-        controller.signal,
-      ),
-      new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(new Error('timeout')), { once: true })),
-    ]);
-    const ok = /hello/i.test(answer);
-    return { model, ok, ms: Date.now() - start, error: ok ? undefined : `« ${answer.trim().slice(0, 40)} »` };
-  } catch (err) {
-    return { model, ok: false, ms: Date.now() - start, error: (err as Error).message.slice(0, 120) };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
+/** Models (not providers: another one may take it) that refused the option below. */
 const thinkingOptionRefused = new Set<string>();
+/** Models that think all the same: their thoughts count in the length of an answer. */
+const thinkers = new Set<string>();
+/** Room left for the thoughts of those, in tokens. */
+const THOUGHTS = 3000;
+/** Those that can only be asked to think less, as NVIDIA's cards tell. */
+const THINKS_ANYWAY = /minimax|inkling|\bstep-\d/i;
 
 /**
  * Turns off the "thinking" of reasoning models (NVIDIA's Nemotron and
@@ -574,8 +588,9 @@ const thinkingOptionRefused = new Set<string>();
  */
 export function noThinking(llm: LlmSettings): Record<string, unknown> {
   const base = baseOf(llm);
-  if (thinkingOptionRefused.has(base)) return {};
-  if (/nvidia\.com/i.test(base)) return { chat_template_kwargs: { enable_thinking: false, thinking: false } };
+  if (thinkingOptionRefused.has(modelKey(llm))) return {};
+  if (/nvidia\.com/i.test(base))
+    return { chat_template_kwargs: { enable_thinking: false, thinking: false, ...(THINKS_ANYWAY.test(llm.model) ? { reasoning_effort: 'low' } : {}) } };
   if (/openrouter\.ai/i.test(base)) return { reasoning: { enabled: false } };
   return {};
 }
@@ -585,7 +600,7 @@ export async function chat(llm: LlmSettings, messages: ChatMessage[], signal?: A
   // A cap on the answer: free models sometimes repeat one line forever (the
   // same "LET'S GO!" fifteen times, 196 made-up texts, 900 KB in 90 s). The
   // answer is cut there; its complete items are kept (see salvageItems).
-  const limit = maxTokens ? { max_tokens: maxTokens } : {};
+  const limit = maxTokens ? { max_tokens: maxTokens + (thinkers.has(modelKey(llm)) ? THOUGHTS : 0) } : {};
   const data = (await request(
     llm,
     'POST',
@@ -601,9 +616,10 @@ export async function chat(llm: LlmSettings, messages: ChatMessage[], signal?: A
     // took a minute again.
     if (!/HTTP 4(00|22)/.test(err.message) || err.message.startsWith(CONTENT_REFUSED) || !Object.keys(noThinking(llm)).length) throw err;
     const answer = await request(llm, 'POST', '/chat/completions', { model: llm.model.trim(), temperature: 0.2, messages, stream: true, ...limit }, signal);
-    thinkingOptionRefused.add(baseOf(llm));
+    thinkingOptionRefused.add(modelKey(llm));
     return answer;
-  })) as { choices?: { message?: { content?: string | { text?: string }[] } }[] };
+  })) as { choices?: { message?: { content?: string | { text?: string }[]; reasoning_content?: string } }[]; reasoning?: number };
+  if (data.reasoning || data.choices?.[0]?.message?.reasoning_content) thinkers.add(modelKey(llm));
   const content = data.choices?.[0]?.message?.content;
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) return content.map((p) => p.text ?? '').join('');
@@ -655,8 +671,8 @@ export function escapeInnerQuotes(body: string): string {
   );
 }
 
-/** The well-formed objects that carry a "translation" in a damaged JSON answer. */
-export function salvageItems(body: string): unknown[] {
+/** The well-formed objects of a damaged JSON answer that carry one of the `keys` (a list of items cut short, or repeated without end). */
+export function salvageItems(body: string, keys = /"(translation|text)"\s*:/): unknown[] {
   const out: unknown[] = [];
   const stack: number[] = [];
   let inString = false;
@@ -672,7 +688,7 @@ export function salvageItems(body: string): unknown[] {
     else if (ch === '}' && stack.length > 0) {
       const from = stack.pop()!;
       const chunk = body.slice(from, i + 1);
-      if (!/"(translation|text)"\s*:/.test(chunk)) continue;
+      if (!keys.test(chunk)) continue;
       try {
         const item = JSON.parse(chunk) as { bubbles?: unknown };
         // An item, not the whole answer (which would have been parsed already).
@@ -685,20 +701,36 @@ export function salvageItems(body: string): unknown[] {
   return out;
 }
 
+/** The list `name` of an answer, or a bare list; of an answer cut short, its complete items (those holding one of the `keys`). */
+export function listOf(answer: string, name: string, keys: RegExp): unknown[] {
+  try {
+    const parsed = parseJsonAnswer<Record<string, unknown> | unknown[]>(answer);
+    const list = Array.isArray(parsed) ? parsed : parsed[name];
+    if (Array.isArray(list)) return list;
+  } catch {
+    /* its items below */
+  }
+  const items = salvageItems(answer, keys);
+  if (items.length === 0) throw new TranslateError('AI answer is not valid JSON', 'llm');
+  return items;
+}
+
 const SYSTEM_TRANSLATE = `You are an expert translator of manga, manhwa, manhua, webtoons and comics.
 You receive the text of the speech bubbles of one page, in reading order. The text comes from OCR and may contain recognition errors: infer the intended words. Lettering cuts words at the end of a line with a hyphen: two pieces such as "CON- FESSED" or "WEL- COME" are one word (confessed, welcome); a real compound word (part-time) or stuttering (I-I…) is not a cut.
 When a bubble tells who says it ("speaker", "gender"), agree words with that person's gender where the target language marks it (in French, a woman says "je suis prête").
+"story_so_far", when given, holds the last bubbles before these (original → translation): use it for the context, the names, the form of address and the tone, and do not give its lines back.
 Translate every bubble naturally, the way a professional scanlation team would: short, spoken, faithful to tone and character voice. A sentence often runs over several bubbles: read them together so the translation flows in order. Translate the meaning, not word for word; rude stays rude, polite stays polite; keep the same form of address between the same characters. Keep names consistent, adapt interjections, do not add notes or explanations.
 Answer with JSON only: {"translations":[{"id":<id>,"text":"<translation>"}]} with exactly one entry per input id.`;
 
 export function llmEngine(llm: LlmSettings = getSettings().llm): TranslationEngine {
   return {
     id: 'llm',
-    async translate({ texts, source, target, signal, who }) {
+    async translate({ texts, source, target, signal, who, context }) {
       if (texts.length === 0) return [];
       const payload = {
         source_language: englishName(source),
         target_language: englishName(target),
+        ...(context ? { story_so_far: context } : {}),
         bubbles: texts.map((text, i) => ({
           id: i + 1,
           ...(who?.[i]?.speaker ? { speaker: who[i]!.speaker } : {}),
@@ -1007,6 +1039,16 @@ function boxOrderOf(llm: LlmSettings): 'yxyx' | 'xyxy' {
  */
 export const VISION_MAX_TOKENS = 4000;
 
+/**
+ * Longest answer for an image where about `texts` bubbles and blocks of
+ * letters were seen. A model that repeats itself goes on up to the cap: 66 s
+ * for a passage of two lines, under the cap of a full page. Never under
+ * twenty texts' worth: some are seen by the AI only.
+ */
+export function answerCap(texts: number | undefined, most: number): number {
+  return texts === undefined ? most : Math.min(most, Math.max(2000, 1200 + texts * 220));
+}
+
 export async function visionTranslate(
   imageDataUrl: string,
   source: string,
@@ -1019,6 +1061,8 @@ export async function visionTranslate(
   context?: string,
   /** How the comic is read, when it is not a webtoon ("manga": right to left). */
   layout?: 'webtoon' | 'manga' | 'comic',
+  /** Bubbles and blocks of letters seen on it (see answerCap). */
+  texts?: number,
 ): Promise<{ bubbles: VisionBubble[]; sourceLanguage?: string }> {
   const order = boxOrderOf(llm);
   const answer = await chat(
@@ -1049,7 +1093,7 @@ export async function visionTranslate(
     ],
     signal,
     // Passages twice as tall hold up to twice the texts.
-    getSettings().longPassages ? VISION_MAX_TOKENS * 1.5 : VISION_MAX_TOKENS,
+    answerCap(texts, getSettings().longPassages ? VISION_MAX_TOKENS * 1.5 : VISION_MAX_TOKENS),
   );
   const parsed = parseJsonAnswer<{ bubbles?: unknown[]; source_language?: string } | unknown[]>(answer);
   const list = Array.isArray(parsed) ? parsed : (parsed.bubbles ?? []);
@@ -1124,14 +1168,15 @@ Answer with JSON only: {"items":[{"id":<number>,"speaker":"...","together":[],"s
       },
     ],
     signal,
+    Math.min(3000, 300 + texts.length * 120),
   );
-  const parsed = parseJsonAnswer<{ items?: unknown[] } | unknown[]>(answer);
-  const list = Array.isArray(parsed) ? parsed : (parsed.items ?? []);
+  const list = listOf(answer, 'items', /"speaker"\s*:/);
   const out = new Map<number, Pick<VisionBubble, 'speaker' | 'gender' | 'kind' | 'sfx'> & { sameAs?: string; chorus?: string[] }>();
   for (const raw of list) {
     const item = raw as { id?: unknown; speaker?: unknown; gender?: unknown; kind?: unknown; same_as?: unknown; together?: unknown };
     const id = Number(item.id);
-    if (!Number.isFinite(id)) continue;
+    // (Repeated by a model going round in circles: the first time is the right one.)
+    if (!Number.isFinite(id) || out.has(id)) continue;
     const sameAs = typeof item.same_as === 'string' ? item.same_as.trim().slice(0, 60) : '';
     const chorus = chorusOf(item);
     const sfx = /^(sfx|sound|effect|onomat)/i.test(String(item.kind ?? ''));

@@ -228,6 +228,9 @@ Dans *Réglages → Moteur de traduction → IA*, choisissez un fournisseur comp
   des modèles qui lisent les images (mode OCR par IA, onomatopées comprises) ; « Lister les modèles » montre ceux de
   votre compte. Dans l’application iPhone, les appels passent par le réseau de l’iPhone ; sur le site web, NVIDIA
   peut refuser les appels venant d’un navigateur (CORS) ;
+  Quand NVIDIA ne lit plus les images (panne, modèle retiré), l’appli essaie d’elle-même les autres modèles gratuits
+  du compte ; si aucun ne répond, l’appareil lit les textes et l’IA les traduit. Les pages lues ainsi peuvent être
+  relues plus tard : menu ⋯ › « Relire avec l’IA ».
 - **OpenRouter** – clé gratuite sur [openrouter.ai](https://openrouter.ai/keys) ; « Lister les modèles » ne montre que
   les modèles gratuits, ceux qui lisent les images servant à l’OCR par IA ;
 - **Groq** ;

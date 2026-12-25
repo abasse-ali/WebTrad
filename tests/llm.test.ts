@@ -97,22 +97,6 @@ describe('streamed answers', () => {
   });
 });
 
-describe('checkVisionModel', () => {
-  it('says whether a model reads the test image', async () => {
-    const { checkVisionModel } = await import('../src/lib/translate/llm');
-    vi.stubGlobal('fetch', answerText('HELLO'));
-    expect(await checkVisionModel(nvidia, 'good/vl')).toMatchObject({ model: 'good/vl', ok: true });
-    vi.stubGlobal('fetch', answerText('I cannot see images'));
-    expect(await checkVisionModel(nvidia, 'blind/model')).toMatchObject({ ok: false });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('not found', { status: 404 })));
-    expect((await checkVisionModel(nvidia, 'gone/model')).error).toMatch(/404/);
-  });
-});
-
-function answerText(text: string) {
-  return vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: text } }] }), { status: 200 }));
-}
-
 describe('rate limits and sound effects', () => {
   it('waits until the reset time given by OpenRouter', async () => {
     const { rateLimitWait } = await import('../src/lib/translate/llm');

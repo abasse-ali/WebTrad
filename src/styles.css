@@ -2471,6 +2471,30 @@ li + li > .choice::before {
   margin: 10px 0 0;
 }
 
+.model-failed {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.model-failed li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 2px;
+}
+
+.model-failed span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-failed small {
+  flex: none;
+}
+
 .backup-series {
   list-style: none;
   max-height: 32vh;
@@ -2836,6 +2860,18 @@ li + li > .choice::before {
   gap: 4px;
   color: var(--warn);
   text-align: left;
+}
+
+/* What goes on besides the progress (images down at the provider): a line of its own. */
+.status-note {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+/* What was done, nothing gone wrong. */
+.notice-inline.plain {
+  color: inherit;
 }
 
 .notice-inline .icon-btn {
