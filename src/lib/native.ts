@@ -1,61 +1,16 @@
 /**
- * Bridge to the iPhone app (Capacitor). In the web version none of this runs:
- * `isNativeApp()` is false and the plugins are never called.
+ * What the iPhone app does for the page beyond the web: its own browser, the
+ * share sheet, the text recogniser, the volume buttons (see plugin.ts).
  */
-import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import { imageSize } from './image';
+import type { PluginListenerHandle } from '@capacitor/core';
+import { downloadPages } from './download';
+import { cleanTitle, fullerList, ImportError, pickChapterImages, usableCover, type UrlImportResult } from './importers';
 import { logInfo } from './log';
-import { cleanTitle, ImportError, pickChapterImages, usableCover, type ImportedImage, type UrlImportResult } from './importers';
+import { urlsInScripts } from './pick';
+import { downloadNatively, isNativeApp, nativeHas, readFile, WebTradBrowser, type BrowserPage, type NativeLine } from './plugin';
+import { getSettings } from './settings';
 
-interface BrowserPage {
-  cancelled?: boolean;
-  images?: string[];
-  title?: string;
-  page?: string;
-  next?: string;
-  /** Series artwork named by the page (og:image). */
-  cover?: string;
-  /** Opened out of sight: the page loaded but shows no chapter (the one after the last). */
-  empty?: boolean;
-}
-
-/** A line read by the iPhone's text recogniser; boxes in pixels: [x0, y0, x1, y1]. */
-export interface NativeLine {
-  text: string;
-  /** 0 to 1 (in practice 0.3, 0.5 or 1). */
-  confidence: number;
-  box: number[];
-  /** Height of the line itself (its box is higher when it is tilted). */
-  height: number;
-  /** Degrees, clockwise. */
-  angle: number;
-  words: { text: string; box: number[] }[];
-}
-
-interface WebTradBrowserPlugin {
-  open(options: { url?: string; labels: Record<string, string>; auto?: boolean; background?: boolean }): Promise<BrowserPage>;
-  download(options: { urls: string[]; referer?: string }): Promise<{ files: { url: string; path: string }[]; failed: number }>;
-  readClipboard(): Promise<{ text: string }>;
-  keepAlive(options: { on: boolean }): Promise<void>;
-  otherAudio(): Promise<{ playing: boolean }>;
-  readText(options: { image: string; languages: string[] }): Promise<{ lines: NativeLine[] }>;
-  volumeButtons(options: { on: boolean }): Promise<void>;
-  addListener(event: 'progress', listener: (e: { done: number; total: number }) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'volumeButton', listener: (e: { direction: 'up' | 'down' }) => void): Promise<PluginListenerHandle>;
-}
-
-const WebTradBrowser = registerPlugin<WebTradBrowserPlugin>('WebTradBrowser');
-
-export function isNativeApp(): boolean {
-  return Capacitor.isNativePlatform();
-}
-
-/** Does the installed app have this method? (Its native code is older than the page after an update without a computer.) */
-function nativeHas(method: string): boolean {
-  if (!isNativeApp()) return false;
-  const headers = (Capacitor as unknown as { PluginHeaders?: { name: string; methods: { name: string }[] }[] }).PluginHeaders;
-  return Boolean(headers?.find((h) => h.name === 'WebTradBrowser')?.methods.some((m) => m.name === method));
-}
+export { isNativeApp, type NativeLine } from './plugin';
 
 /** The iPhone app reads text with the system's own recogniser (TextReader.swift): better than the web's, and nothing to download. */
 export function canReadText(): boolean {
@@ -72,6 +27,13 @@ export interface BrowserImport extends UrlImportResult {
   page?: string;
 }
 
+/** The pages of the chapter among what the browser found: the images shown, or the list in the scripts of the page when it is longer. */
+function pagesFound(found: BrowserPage): string[] {
+  const shown = pickChapterImages(found.images ?? []);
+  if (!found.scripts || !found.page) return shown;
+  return fullerList(shown, pickChapterImages(urlsInScripts(`<script>${found.scripts}</script>`, found.page)));
+}
+
 /**
  * Opens the in-app browser; when the reader taps "Get pages", the images of
  * the page are downloaded with the browser's session. Null when closed.
@@ -85,6 +47,7 @@ export async function importFromBrowser(
   onProgress?: (done: number, total: number) => void,
   auto = false,
   background = false,
+  signal?: AbortSignal,
 ): Promise<BrowserImport | null> {
   const found = await WebTradBrowser.open({ url, labels, auto, background });
   if (found.empty) {
@@ -96,43 +59,35 @@ export async function importFromBrowser(
     return null;
   }
   logInfo('import', `Navigateur intégré : ${found.images.length} image(s) sur la page`, { page: found.page, auto });
-  const urls = pickChapterImages(found.images);
-  // The series artwork comes with the pages, with the same session (Cloudflare…).
-  const cover = found.cover && !urls.includes(found.cover) ? found.cover : undefined;
+  const urls = pagesFound(found);
   onProgress?.(0, urls.length);
-  const listener = await WebTradBrowser.addListener('progress', (e) => onProgress?.(e.done, e.total));
-  let files: { url: string; path: string }[];
-  try {
-    ({ files } = await WebTradBrowser.download({ urls: cover ? [...urls, cover] : urls, referer: found.page }));
-  } finally {
-    await listener.remove();
-  }
-  const images: ImportedImage[] = [];
-  let coverBlob: Blob | undefined;
-  for (const [i, file] of files.entries()) {
-    try {
-      if (cover && file.url === cover) {
-        const blob = await (await fetch(Capacitor.convertFileSrc(file.path))).blob();
-        if (await usableCover(blob)) coverBlob = blob;
-        continue;
-      }
-      const blob = await (await fetch(Capacitor.convertFileSrc(file.path))).blob();
-      const { width, height } = await imageSize(blob);
-      if (width < 300 || height < 300) continue; // icons, ads, avatars
-      const name = decodeURIComponent(new URL(file.url).pathname.split('/').pop() || 'image');
-      images.push({ name: `${String(i + 1).padStart(3, '0')}-${name}`, blob });
-    } catch {
-      /* unreadable image: skipped */
-    }
-  }
-  return { images, title: cleanTitle(found.title ?? ''), nextUrl: found.next || undefined, page: found.page, coverBlob };
+  const { images, missing } = await downloadPages(
+    urls.map((address) => ({ url: address, fromPage: true, referer: found.page })),
+    { proxy: getSettings().corsProxy, signal, onProgress },
+  );
+  // The series artwork, with the same session (Cloudflare…).
+  const coverBlob = found.cover && !urls.includes(found.cover) ? await coverOf(found.cover, found.page).catch(() => undefined) : undefined;
+  return { images, missing, title: cleanTitle(found.title ?? ''), nextUrl: found.next || undefined, page: found.page, coverBlob };
+}
+
+/** An image downloaded by the phone, when it looks like the artwork of a series. */
+async function coverOf(url: string, referer?: string): Promise<Blob | undefined> {
+  const [file] = await downloadNatively([url], referer);
+  const blob = file && (await readFile(file.path));
+  return blob && (await usableCover(blob)) ? blob : undefined;
+}
+
+/** The addresses of the pages of a chapter, its page opened out of sight; null when there is no chapter on it. */
+export async function pagesWithBrowser(url: string, labels: Record<string, string>): Promise<{ images: string[]; page?: string } | null> {
+  const found = await WebTradBrowser.open({ url, labels, auto: true, background: true });
+  return found.empty || found.cancelled || !found.images?.length ? null : { images: pagesFound(found), page: found.page };
 }
 
 /** iPhone app: a page opened out of sight only to see what it is (nothing downloaded); null when there is no chapter on it. */
 export async function peekWithBrowser(url: string, labels: Record<string, string>): Promise<{ title: string; next?: string; images: number } | null> {
   const found = await WebTradBrowser.open({ url, labels, auto: true, background: true });
   if (found.empty || found.cancelled) return null;
-  return { title: cleanTitle(found.title ?? ''), next: found.next || undefined, images: pickChapterImages(found.images ?? []).length };
+  return { title: cleanTitle(found.title ?? ''), next: found.next || undefined, images: pagesFound(found).length };
 }
 
 /** iPhone app: files are handed to the share sheet (save to Files, send…). */
@@ -172,10 +127,7 @@ export async function shareFiles(files: { blob: Blob; name: string }[]): Promise
 export async function coverWithBrowser(url: string, labels: Record<string, string>): Promise<Blob | undefined> {
   const found = await WebTradBrowser.open({ url, labels, auto: true });
   if (found.cancelled || !found.cover) return undefined;
-  const { files } = await WebTradBrowser.download({ urls: [found.cover], referer: found.page });
-  if (files.length === 0) return undefined;
-  const blob = await (await fetch(Capacitor.convertFileSrc(files[0].path))).blob();
-  return (await usableCover(blob)) ? blob : undefined;
+  return coverOf(found.cover, found.page);
 }
 
 /**

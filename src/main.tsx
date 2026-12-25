@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import '@fontsource/comic-neue/700.css';
 import './styles.css';
 import { App } from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { listChapters } from './lib/db';
 import { resumeInterrupted } from './lib/pipeline';
 import { installLogging } from './lib/log';
@@ -12,7 +13,9 @@ import { startUpdates } from './lib/update';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );
 

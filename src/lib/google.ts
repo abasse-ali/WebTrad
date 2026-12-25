@@ -7,13 +7,18 @@
  */
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { getSettings } from './settings';
+import { pause } from './wait';
 
 const BASE = 'https://texttospeech.googleapis.com/v1';
 
 export class GoogleError extends Error {
   constructor(
     message: string,
-    /** auth: key refused or API not enabled; quota: Google's limit; limit: the month's free characters are used up (never paid); other. */
+    /**
+     * auth: key refused or API not enabled; quota: too many requests in a
+     * minute; limit: the month's free characters are used up (never paid);
+     * other: no network, Google out of order.
+     */
     public code: 'auth' | 'quota' | 'limit' | 'other',
     public status = 0,
   ) {
@@ -232,9 +237,50 @@ export async function checkGoogleKey(key = googleKey()): Promise<void> {
 /** Speaking rates refused by the voice (then it is asked without one). */
 let paceRefused = false;
 
-/** One line said by a Chirp 3: HD voice, as MP3 bytes. */
+/** Too many requests: Google's voices rest a minute (twice as long each time it is refused again), then speak again. */
+let restUntil = 0;
+let rests = 0;
+const REST_MS = 60_000;
+const REST_MAX_MS = 600_000;
+
+export function googleResting(now = Date.now()): boolean {
+  return now < restUntil;
+}
+
+/** Waits before asking again for a line that failed (a cut in the network, Google busy). */
+const AGAIN_MS = [800, 2500];
+
+/**
+ * One line said by a Chirp 3: HD voice, as MP3 bytes. A request that fails
+ * is made again (each counted among the month's characters): one lost
+ * answer had the line said by another voice, and one "too many requests"
+ * took Google's voices away for the rest of the chapter.
+ */
 export async function googleSpeech(text: string, voice: string, lang: string, pace = 1, key = googleKey(), signal?: AbortSignal): Promise<Uint8Array> {
   if (!key) throw new GoogleError('Pas de clé Google', 'auth');
+  for (let tries = 0; ; tries++) {
+    try {
+      const bytes = await synthesizeOnce(text, voice, lang, pace, key, signal);
+      rests = 0;
+      return bytes;
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+      const error = err instanceof GoogleError ? err : new GoogleError(`Google injoignable : ${(err as Error).message}`, 'other');
+      const again = error.code === 'quota' || (error.code === 'other' && (error.status === 0 || error.status === 408 || error.status >= 500 || error.status === 200));
+      if (again && tries < AGAIN_MS.length) {
+        await pause(AGAIN_MS[tries], signal);
+        continue;
+      }
+      if (error.code === 'quota') {
+        restUntil = Date.now() + Math.min(REST_MAX_MS, REST_MS * 2 ** rests);
+        rests++;
+      }
+      throw error;
+    }
+  }
+}
+
+async function synthesizeOnce(text: string, voice: string, lang: string, pace: number, key: string, signal?: AbortSignal): Promise<Uint8Array> {
   const url = `${BASE}/text:synthesize?key=${encodeURIComponent(key)}`;
   const body = (withPace: boolean) => ({
     input: { text },

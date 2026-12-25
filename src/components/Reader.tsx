@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatBytes, useT, type MessageKey } from '../i18n';
 import { useChapter, useDismiss } from '../hooks';
+import { completeChapter, completeOnOpen, forgetMissing, gapsIn, useCompletion } from '../lib/complete';
 import { deleteChapter, getPage, listChapters, patchChapter, patchPage, uid } from '../lib/db';
 import { downloadBlob, exportChapter, fontsReady, renderPage, safeName, type ExportFormat, type ExportMode } from '../lib/exporter';
 import { isNativeApp, volumeButtonsTurnPages } from '../lib/native';
 import { clearLayoutCache, type LayoutOptions } from '../lib/layout';
-import { decodeImage } from '../lib/image';
+import { covered, placeText, readBox, translateAgain } from '../lib/byhand';
 import { isImageUrl } from '../lib/importers';
-import { ocrRegion } from '../lib/ocr';
-import { cancelChapter, startChapter, stopChapter, translateBubbles, useJob } from '../lib/pipeline';
+import { cancelChapter, startChapter, stopChapter, useJob } from '../lib/pipeline';
 import { clearPosition, loadPosition, savePosition, setLastRead, type ReadingPosition } from '../lib/progress';
+import { shownAt, twinChanges } from '../lib/seams';
 import { guessNextUrl, neighbours, seriesOf } from '../lib/series';
 import { quickImport } from '../lib/quick';
 import { batchRunning, downloadRest, nextUrlOf, useBatch } from '../lib/batch';
@@ -75,6 +76,16 @@ export function Reader({ id }: { id: string }) {
     setVoiceOn(true);
   };
   const [siblings, setSiblings] = useState<{ previous?: Chapter; next?: Chapter }>({});
+  // Pages that did not come when the chapter was downloaded: asked for again when it is opened.
+  const completion = useCompletion(id);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (opened.current || !chapter || !pages?.length) return;
+    opened.current = true;
+    completeOnOpen(chapter, pages).catch(() => undefined);
+  }, [chapter, pages]);
+  const missing = chapter?.missing;
+  const gaps = useMemo(() => gapsIn(pages ?? [], missing), [pages, missing]);
   const [notice, setNotice] = useState<string | null>(null);
   const [fontsOk, setFontsOk] = useState(false);
   const urls = useRef(new Map<string, string>());
@@ -168,7 +179,10 @@ export function Reader({ id }: { id: string }) {
     const track = () => {
       frame = 0;
       const pos = measure();
-      if (pos) setCurrent(pos.page);
+      if (!pos) return;
+      setCurrent(pos.page);
+      const page = latest.current.pages?.[pos.page];
+      place.current = page ? { id: page.id, offset: pos.offset } : null;
     };
     const onScroll = () => {
       const y = window.scrollY;
@@ -200,6 +214,17 @@ export function Reader({ id }: { id: string }) {
       cancelAnimationFrame(frame);
     };
   }, [id, measure]);
+
+  // Missing pages found again and put above what is being read: it stays where it is.
+  const place = useRef<{ id: string; offset: number } | null>(null);
+  const pageIds = pages?.map((p) => p.id).join();
+  useLayoutEffect(() => {
+    const at = place.current;
+    const page = at && pages?.find((p) => p.id === at.id);
+    if (!at || !page || !restored.current) return;
+    scrollToPosition({ page: page.index, offset: at.offset });
+    setCurrent(page.index);
+  }, [pageIds, scrollToPosition]);
 
   // Changing the layout (compare mode halves every page) must not lose the place.
   const keepPlace = useRef<ReadingPosition | null>(null);
@@ -301,6 +326,12 @@ export function Reader({ id }: { id: string }) {
     const page = await getPage(pageId);
     if (page) await patchPage(pageId, { bubbles: update(page.bubbles) });
   };
+  /** Saves a changed text (deleted: `after` null), and its other part on the page around when a page break cuts it. */
+  const saveBubble = async (pageId: string, before: Bubble, after: Bubble | null) => {
+    await savePageBubbles(pageId, (bubbles) => (after ? bubbles.map((b) => (b.id === before.id ? after : b)) : bubbles.filter((b) => b.id !== before.id)));
+    for (const c of twinChanges(latest.current.pages ?? [], pageId, before, after)) await savePageBubbles(c.pageId, c.update);
+  };
+  const bubbleOf = (pageId: string, bubbleId: string) => latest.current.pages?.find((p) => p.id === pageId)?.bubbles.find((b) => b.id === bubbleId);
 
   const onSelect = useCallback((pageId: string, bubbleId: string) => {
     const page = latest.current.pages?.find((p) => p.id === pageId);
@@ -310,30 +341,31 @@ export function Reader({ id }: { id: string }) {
     setDraft({ ...bubble });
   }, []);
 
-  const onGeometry = useCallback((pageId: string, bubbleId: string, box: Box, resized: boolean) => {
-    void savePageBubbles(pageId, (bubbles) =>
-      bubbles.map((b) => {
-        if (b.id !== bubbleId) return b;
-        const dx = box.x - b.x;
-        const dy = box.y - b.y;
-        const area = resized || !b.area ? undefined : { ...b.area, x: b.area.x + dx, y: b.area.y + dy };
-        // The repaired artwork belongs to the old place.
-        return { ...b, ...box, area, patch: undefined, patchBox: undefined };
+  const onGeometry = useCallback(async (pageId: string, bubbleId: string, box: Box, resized: boolean) => {
+    const chapter = latest.current.chapter;
+    const page = await getPage(pageId);
+    const b = page?.bubbles.find((x) => x.id === bubbleId);
+    if (!page || !b || !chapter) return;
+    // The translation goes where the box is put; what was erased stays so.
+    const from = shownAt(b);
+    const moved: Bubble = resized
+      ? { ...b, ...box, area: { ...box }, shape: undefined, room: undefined, offset: undefined }
+      : { ...b, offset: { x: (b.offset?.x ?? 0) + box.x - from.x, y: (b.offset?.y ?? 0) + box.y - from.y } };
+    await saveBubble(pageId, b, moved);
+    // Put on other letters than its own (a box the AI misplaced, or too
+    // small): those are taken off, and their look read.
+    if (b.seam || (!resized && covered(b, box) > 0.35)) return;
+    const placed = await placeText(page, b, box, chapter).catch(() => null);
+    if (!placed) return;
+    const { patch, patchBox, fill } = placed;
+    await savePageBubbles(pageId, (bubbles) =>
+      bubbles.map((x) => {
+        // (Changed again meanwhile: left as it is.)
+        if (x.id !== b.id || JSON.stringify([shownAt(x), x.translation]) !== JSON.stringify([shownAt(moved), moved.translation])) return x;
+        return resized ? { ...x, patch, patchBox, fill } : placed;
       }),
     );
   }, []);
-
-  const readBox = async (pageId: string, box: Box) => {
-    const page = await getPage(pageId);
-    const chapter = latest.current.chapter;
-    if (!page || !chapter) return null;
-    const bitmap = await decodeImage(page.blob);
-    try {
-      return await ocrRegion(bitmap, box, chapter.sourceLang, settings.minConfidence);
-    } finally {
-      bitmap.close();
-    }
-  };
 
   const onCreate = useCallback(
     async (pageId: string, box: Box) => {
@@ -344,27 +376,30 @@ export function Reader({ id }: { id: string }) {
       await savePageBubbles(pageId, (bubbles) => [...bubbles, bubble]);
       setBusyIds((ids) => [...ids, bubble.id]);
       setNotice(t('reader.reading'));
-      let next: Bubble = { ...bubble };
+      let made: Bubble[] = [];
       try {
-        const res = await readBox(pageId, box);
-        if (res) {
-          next = { ...next, original: res.text, confidence: Math.round(res.confidence), vertical: res.vertical, fill: res.fill, fontSize: res.fontSize, color: res.color, rotation: res.rotation };
-          const translated = await translateBubbles([next], chapter);
-          next = translated.bubbles[0];
-        } else {
-          next = { ...next, fill: next.fill ?? '#ffffff', fontSize: Math.min(box.h * 0.4, 28) };
-        }
-        await savePageBubbles(pageId, (bubbles) => bubbles.map((b) => (b.id === next.id ? next : b)));
+        const page = await getPage(pageId);
+        if (page) made = await readBox({ ...page, bubbles: page.bubbles.filter((b) => b.id !== bubble.id) }, box, chapter);
       } catch (err) {
         setNotice(t('error.generic', { message: (err as Error).message }));
       } finally {
         setBusyIds((ids) => ids.filter((x) => x !== bubble.id));
         setNotice((n) => (n === t('reader.reading') ? null : n));
       }
+      // Nothing read: the reader types the translation.
+      const [first = { ...bubble, fill: '#ffffff', fontSize: Math.min(box.h * 0.4, 28) }, ...others] = made;
+      const next = { ...first, id: bubble.id };
+      await savePageBubbles(pageId, (bubbles) =>
+        // A text read again takes the place of the one that was there.
+        bubbles
+          .filter((b) => b.id === bubble.id || !made.some((m) => covered(m, b) > 0.6))
+          .flatMap((b) => (b.id === bubble.id ? [next, ...others] : [b])),
+      );
+      if (others.length > 0) return;
       setSelection({ pageId, bubbleId: next.id });
       setDraft(next);
     },
-    [t, settings.minConfidence],
+    [t],
   );
 
   const onRetry = useCallback(
@@ -382,24 +417,24 @@ export function Reader({ id }: { id: string }) {
   const saveDraft = useCallback(async () => {
     const { draft: d, selection: sel } = latest.current;
     if (!d || !sel) return;
-    await savePageBubbles(sel.pageId, (bubbles) => bubbles.map((b) => (b.id === d.id ? d : b)));
+    await saveBubble(sel.pageId, bubbleOf(sel.pageId, d.id) ?? d, d);
     closeSheet();
   }, [closeSheet]);
 
   const deleteDraft = async () => {
-    const sel = latest.current.selection;
-    if (!sel) return;
-    await savePageBubbles(sel.pageId, (bubbles) => bubbles.filter((b) => b.id !== sel.bubbleId));
+    const { draft: d, selection: sel } = latest.current;
+    if (!d || !sel) return;
+    await saveBubble(sel.pageId, bubbleOf(sel.pageId, d.id) ?? d, null);
     closeSheet();
   };
 
   const retranslateDraft = async () => {
-    const { draft: d, chapter: c } = latest.current;
-    if (!d || !c) return;
+    const { draft: d, chapter: c, selection: sel, pages: list } = latest.current;
+    if (!d || !c || !sel) return;
     setBusyIds((ids) => [...ids, d.id]);
     try {
-      const res = await translateBubbles([{ ...d, edited: false }], c);
-      setDraft((cur) => (cur && cur.id === d.id ? { ...cur, translation: res.bubbles[0].translation, edited: false } : cur));
+      const translation = await translateAgain(d, list?.find((p) => p.id === sel.pageId), c);
+      if (translation) setDraft((cur) => (cur && cur.id === d.id ? { ...cur, translation, edited: false } : cur));
     } catch (err) {
       setNotice(t('error.generic', { message: (err as Error).message }));
     } finally {
@@ -412,12 +447,14 @@ export function Reader({ id }: { id: string }) {
     if (!d || !sel || !c) return;
     setBusyIds((ids) => [...ids, d.id]);
     try {
-      const res = await readBox(sel.pageId, d);
-      if (res) {
-        const updated = { ...d, original: res.text, confidence: Math.round(res.confidence), edited: false };
-        const translated = await translateBubbles([updated], c);
-        setDraft((cur) => (cur && cur.id === d.id ? translated.bubbles[0] : cur));
-      }
+      const page = await getPage(sel.pageId);
+      const place = shownAt(d);
+      const read = page ? await readBox({ ...page, bubbles: page.bubbles.filter((b) => b.id !== d.id) }, place, c) : [];
+      const [next] = read.sort((a, b) => covered(b, place) * b.w * b.h - covered(a, place) * a.w * a.h);
+      const { hidden, fontScale, seam } = d;
+      // (Cut by a page break: only its part here was read, its place stays.)
+      if (next) setDraft((cur) => (cur?.id !== d.id ? cur : seam ? { ...cur, original: next.original, translation: next.translation, edited: false } : { ...next, id: d.id, hidden, fontScale }));
+      else setNotice(t('reader.page.noText'));
     } catch (err) {
       setNotice(t('error.generic', { message: (err as Error).message }));
     } finally {
@@ -481,11 +518,18 @@ export function Reader({ id }: { id: string }) {
     void startChapter(id, { pageIds: pages.map((p) => p.id) });
   };
 
+  /** Compares the chapter with the page of the website: the pages it lacks are added. */
+  const checkPages = async () => {
+    setMenuOpen(false);
+    const { result, added, left } = await completeChapter(id, true);
+    setNotice(t(`missing.${result}`, { n: result === 'added' ? added : left }));
+  };
+
   const reanalyseAll = async () => {
     setMenuOpen(false);
     if (!pages || !window.confirm(t('reader.reanalyseConfirm'))) return;
     await stopChapter(id);
-    for (const p of pages) await patchPage(p.id, { bubbles: [], status: 'pending', error: undefined });
+    for (const p of pages) await patchPage(p.id, { bubbles: [], status: 'pending', error: undefined, textRead: undefined, direction: undefined });
     void startChapter(id, { pageIds: pages.map((p) => p.id) });
   };
 
@@ -519,17 +563,6 @@ export function Reader({ id }: { id: string }) {
     }
   };
 
-  if (chapter === null) {
-    return (
-      <div className="reader-missing">
-        <p>{t('reader.notFound')}</p>
-        <a className="btn" href="#/">
-          {t('reader.back')}
-        </a>
-      </div>
-    );
-  }
-
   const pending = pages?.filter((p) => p.status !== 'done').length ?? 0;
   const running = job?.running ?? false;
   const phaseKey: Record<string, MessageKey> = {
@@ -548,41 +581,85 @@ export function Reader({ id }: { id: string }) {
   useAutoScroll(auto === 'play' && !busy && Boolean(pages?.length), settings.scrollSpeed, () => setAuto('off'));
   const speed = clampSpeed(settings.scrollSpeed);
 
+  if (chapter === null) {
+    return (
+      <div className="reader-missing">
+        <p>{t('reader.notFound')}</p>
+        <a className="btn" href="#/">
+          {t('reader.back')}
+        </a>
+      </div>
+    );
+  }
+
+  // Back to the page of the series when the chapter has one, else to the library.
+  const seriesKey = chapter ? seriesOf(chapter.title).key : '';
+  const home = seriesKey && (siblings.previous || siblings.next) ? `/series/${encodeURIComponent(`s:${seriesKey}`)}` : '/';
+
   // Next chapter: already in the library, or to import from the source website.
   const nextImport =
     chapter && !siblings.next
       ? (chapter.nextUrl ?? (chapter.origin && !isImageUrl(chapter.origin) ? guessNextUrl(chapter.origin) : null))
       : null;
 
+  /** Where pages are missing: what the app does about it, and what the reader can do. */
+  const hole = (after: number, interactive: boolean) => {
+    const list = gaps.get(after);
+    if (!list) return null;
+    return (
+      <div className="page-hole" role="status">
+        <strong>{t('missing.here', { n: list.length })}</strong>
+        <span className="muted small">{completion.running ? t('missing.trying') : t('missing.text')}</span>
+        {interactive && (
+          <span className="row gap">
+            <button className="btn small primary" disabled={completion.running} onClick={() => void completeChapter(id).catch(() => undefined)}>
+              <Icon name="refresh" size={14} className={completion.running ? 'spin' : undefined} /> {t('missing.retry')}
+            </button>
+            <button className="btn small ghost" disabled={completion.running} onClick={() => void forgetMissing(id)}>
+              {t('missing.ignore')}
+            </button>
+          </span>
+        )}
+      </div>
+    );
+  };
+
   const renderPages = (showTranslation: boolean, interactive: boolean) =>
-    pages?.map((p) => (
-      <PageView
-        key={p.id}
-        page={p}
-        url={urlFor(p)}
-        showTranslation={showTranslation}
-        interactive={interactive}
-        editing={editing}
-        drawing={drawing}
-        opts={opts}
-        fontsOk={fontsOk}
-        draft={draft && selection?.pageId === p.id ? draft : null}
-        selectedId={selection?.pageId === p.id ? selection.bubbleId : undefined}
-        busyIds={busyIds.length && p.bubbles.some((b) => busyIds.includes(b.id)) ? busyIds : NO_BUSY}
-        t={t}
-        onSelect={onSelect}
-        onGeometry={onGeometry}
-        onCreate={onCreate}
-        onRetry={onRetry}
-        onTap={onTap}
-      />
-    ));
+    pages && (
+      <>
+        {hole(-1, interactive)}
+        {pages.map((p, i) => (
+          <Fragment key={p.id}>
+            <PageView
+              page={p}
+              url={urlFor(p)}
+              showTranslation={showTranslation}
+              interactive={interactive}
+              editing={editing}
+              drawing={drawing}
+              opts={opts}
+              fontsOk={fontsOk}
+              draft={draft && selection?.pageId === p.id ? draft : null}
+              selectedId={selection?.pageId === p.id ? selection.bubbleId : undefined}
+              busyIds={busyIds.length && p.bubbles.some((b) => busyIds.includes(b.id)) ? busyIds : NO_BUSY}
+              t={t}
+              onSelect={onSelect}
+              onGeometry={onGeometry}
+              onCreate={onCreate}
+              onRetry={onRetry}
+              onTap={onTap}
+            />
+            {hole(i, interactive)}
+          </Fragment>
+        ))}
+      </>
+    );
 
   return (
     <div className={`reader mode-${mode} ${editing ? 'editing' : ''}`}>
       <div className={`reader-top ${hidden ? 'hidden' : ''} ${running ? 'running' : ''}`}>
         <header className="reader-bar">
-          <button className="icon-btn" onClick={() => navigate('/')} title={t('reader.back')} aria-label={t('reader.back')}>
+          <button className="icon-btn" onClick={() => navigate(home)} title={t('reader.back')} aria-label={t('reader.back')}>
             <Icon name="back" />
           </button>
           <div className="reader-title">
@@ -647,6 +724,11 @@ export function Reader({ id }: { id: string }) {
                 <button role="menuitem" onClick={proofreadAll} disabled={running}>
                   <Icon name="check" size={16} /> {t('reader.proofread')}
                 </button>
+                {chapter?.origin && !isImageUrl(chapter.origin) && (
+                  <button role="menuitem" onClick={() => void checkPages()} disabled={completion.running}>
+                    <Icon name="image" size={16} /> {t('missing.check')}
+                  </button>
+                )}
                 <button role="menuitem" onClick={reanalyseAll}>
                   <Icon name="sparkles" size={16} /> {t('reader.reanalyse')}
                 </button>

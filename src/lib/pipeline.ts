@@ -1,11 +1,14 @@
 import { useSyncExternalStore } from 'react';
 import { getChapter, getPage, getPages, patchChapter, patchPage, resetStalePages, uid } from './db';
 import { bitmapPixels, context2d, createCanvas, decodeImage, pixelsToCanvas, type DecodedImage } from './image';
-import { cleanBubble, cleanPaper, contrastColor, luminance, detectAllBubbles, enclosingBubble, boxSkew, boxSlant, findTextBlocks, fitShift, growToLetters, growToText, innerBox, letterHeight, letterHeightByEdges, paperShape, plainAround, plainPaper, trimStrokes, maskedCrop, meanLuminance, regionFill, snapToText, type BubbleRegion, type Pixels } from './imageproc';
+import { cleanBubble, cleanPaper, contrastColor, luminance, detectAllBubbles, enclosingBubble, boxSkew, boxSlant, findBareText, findTextBlocks, fitShift, growToLetters, growToText, innerBox, letterColor, letterHeight, letterHeightByEdges, negative, opposite, paperShape, plainAround, plainPaper, toHex, trimStrokes, maskedCrop, meanLuminance, regionFill, snapToText, type BubbleRegion, type Pixels } from './imageproc';
+import { eraseLetters, findLetters, type Letters } from './letters';
 import { otherTabIsProcessing, setProcessing } from './keepalive';
 import {
   detectPageLanguage,
+  lettersLeft,
   lookOfText,
+  type TextLook,
   finishLanguageDetection,
   ocrPage,
   setOcrStatusListener,
@@ -16,7 +19,7 @@ import { canReadText } from './native';
 import { LLM_PRESETS, getSettings } from './settings';
 import { mendCutWords, normaliseCase, tidyTranslation, type Box } from './text';
 import { translateTexts } from './translate';
-import { CONTENT_REFUSED, forgetProofModel, isDailyQuota, lastRateLimitAt, llmEngine, proofModelFor, proofreadTexts, visionTranslate } from './translate/llm';
+import { CONTENT_REFUSED, forgetProofModel, isDailyQuota, lastRateLimitAt, llmEngine, proofModelFor, proofreadTexts, visionTranslate, type VisionBubble } from './translate/llm';
 import { resumeAfterQuota, switchToBackup } from './backup';
 import { TranslateError } from './translate/types';
 import { looksLikeSpeech, isDrawnEffect, isScreenChat, isSeriesTitle, isSoundEffect, isWatermark, withoutWatermark } from './text';
@@ -25,6 +28,7 @@ import { charactersFor, rememberSpeakers } from './cast';
 import { alignToBubbles } from './align';
 import { AUTO, normaliseSourceCode, sameLanguage, sourceLanguage } from './languages';
 import type { Around, Bubble, Chapter, Page } from './types';
+import { pause, stoppable } from './wait';
 
 // --- job state store ----------------------------------------------------------
 
@@ -165,10 +169,7 @@ export async function withRetries<T>(run: () => Promise<T>, signal: AbortSignal,
       if ((err as Error).name === 'AbortError' || !retryable || giveUp) throw err;
       const wait = rateLimited ? 0 : waits[attempt - limited];
       if (!rateLimited) logWarn('ia', `Nouvel essai dans ${wait / 1000} s : ${(err as Error).message.slice(0, 120)}`, { essai: attempt + 2 });
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, wait);
-        signal.addEventListener('abort', () => (clearTimeout(timer), reject(new DOMException('Aborted', 'AbortError'))), { once: true });
-      });
+      await pause(wait, signal);
     }
   }
 }
@@ -212,6 +213,113 @@ async function translateAside(texts: string[], source: string, target: string, s
   }
 }
 
+const NOT_LATIN = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Cyrillic}\p{Script=Thai}]/u;
+
+/**
+ * Texts the AI read and left without a translation, translated as text: by
+ * the provider's text model when there is one, then by the engines set in
+ * Réglages. One that nobody translated comes back empty.
+ */
+async function translateApart(texts: string[], chapter: Chapter, signal: AbortSignal): Promise<string[]> {
+  // Lettering in Latin letters in a chapter said to be Korean or Japanese
+  // (the model reported the language of a drawn effect): English.
+  const latin = texts.every((t) => !NOT_LATIN.test(t));
+  const cjk = ['ko', 'ja', 'zh', 'zh-Hans', 'zh-Hant', 'ru', 'th'].includes(chapter.sourceLang);
+  const source = chapter.sourceLang !== AUTO && !(latin && cjk) ? chapter.sourceLang : 'en';
+  const out = (await translateAside(texts, source, chapter.targetLang, signal)) ?? texts.map(() => '');
+  const left = texts.map((_, i) => i).filter((i) => !out[i]?.trim());
+  if (left.length > 0) {
+    const { translations } = await translateTexts(left.map((i) => prepareForTranslation(texts[i], source)), source, chapter.targetLang, signal);
+    left.forEach((i, k) => (out[i] = translations[k] ?? ''));
+  }
+  return out.map((t, i) => tidyTranslation(t, texts[i]));
+}
+
+/** Texts translated by the AI in one request: a scene or two, an answer kept short. */
+const TRANSLATE_BATCH = 40;
+
+/** A text that was read and has no translation: the provider was busy, or its answer cut short. */
+const isLeftOut = (b: Bubble) => !b.translation.trim() && !b.edited && !b.hidden && !b.asDrawn && /\p{L}/u.test(b.original);
+
+/** Writes translations on the pages, by original text (on the latest copy of each: the reader may have edited it meanwhile). */
+async function saveTranslations(pages: Page[], byText: ReadonlyMap<string, string>, which: (b: Bubble) => boolean): Promise<number> {
+  let n = 0;
+  for (const p of pages) {
+    const fresh = await getPage(p.id);
+    if (!fresh?.bubbles.some((b) => which(b) && byText.has(b.original))) continue;
+    const bubbles = fresh.bubbles.map((b) => {
+      const translation = which(b) ? byText.get(b.original) : undefined;
+      if (!translation || translation === b.translation) return b;
+      n++;
+      return { ...b, translation };
+    });
+    await patchPage(p.id, { bubbles });
+  }
+  return n;
+}
+
+/**
+ * The texts of these pages still without a translation, translated once
+ * more, together: the provider was busy when their page was read, and they
+ * stayed in English for good.
+ */
+export async function translateLeftOut(chapter: Chapter, pageIds: string[], signal: AbortSignal): Promise<number> {
+  const pages = (await getPages(chapter.id)).filter((p) => pageIds.includes(p.id) && p.status === 'done' && p.bubbles.some(isLeftOut));
+  const texts = [...new Set(pages.flatMap((p) => p.bubbles.filter(isLeftOut).map((b) => b.original)))];
+  if (texts.length === 0) return 0;
+  const byText = new Map<string, string>();
+  for (let k = 0; k < texts.length; k += TRANSLATE_BATCH) {
+    const batch = texts.slice(k, k + TRANSLATE_BATCH);
+    const out = await translateApart(batch, chapter, signal);
+    batch.forEach((t, i) => out[i].trim() && byText.set(t, out[i]));
+  }
+  const n = await saveTranslations(pages, byText, isLeftOut);
+  logInfo('job', `${texts.length} texte(s) resté(s) sans traduction dans « ${chapter.title} » : ${n} traduit(s)`);
+  return n;
+}
+
+/**
+ * A whole chapter translated again by the AI: many texts at a time and in
+ * reading order. Page by page it took a request for each, at the 4 or 5 a
+ * minute NVIDIA allows, and every page was translated without knowing the
+ * others; through the free engines (what "Réglages" had for texts) the good
+ * translations of the AI gave way to word-for-word ones.
+ */
+async function retranslateChapter(chapter: Chapter, pages: Page[], signal: AbortSignal, progress: (done: number, page: Page) => void): Promise<void> {
+  const again = (b: Bubble) => !b.edited && !b.asDrawn && b.original.trim() !== '';
+  const lines = new Map<string, { page: Page; bubble: Bubble }>();
+  for (const page of pages) for (const bubble of page.bubbles) if (again(bubble) && !lines.has(bubble.original)) lines.set(bubble.original, { page, bubble });
+  const all = [...lines.values()];
+  const byText = new Map<string, string>();
+  const main = getSettings().llm;
+  // The model that proofreads writes the best French of the provider.
+  const best = main.proofModel?.trim() || (await proofModelFor(main).catch(() => undefined));
+  let llm = best ? { ...main, model: best } : main;
+  for (let k = 0; k < all.length; k += TRANSLATE_BATCH) {
+    const batch = all.slice(k, k + TRANSLATE_BATCH);
+    progress(pages.filter((p) => p.bubbles.every((b) => !again(b) || byText.has(b.original))).length, batch[0].page);
+    const request = {
+      texts: batch.map((l) => prepareForTranslation(l.bubble.original, chapter.sourceLang)),
+      source: chapter.sourceLang,
+      target: chapter.targetLang,
+      who: batch.map(({ bubble: b }) => ({ speaker: b.speaker, gender: b.gender })),
+      signal,
+    };
+    const start = performance.now();
+    const out = await withRetries(() => llmEngine(llm).translate(request), signal, [4000]).catch((err) => {
+      if (signal.aborted || llm === main || isDailyQuota(err)) throw err;
+      logWarn('translate', `Traduction par ${llm.model} impossible, faite par ${main.model} : ${(err as Error).message.slice(0, 100)}`);
+      llm = main;
+      return withRetries(() => llmEngine(llm).translate(request), signal);
+    });
+    const got = new Map<string, string>();
+    batch.forEach(({ bubble: b }, i) => out[i]?.trim() && got.set(b.original, tidyTranslation(out[i], b.original)));
+    for (const [text, translation] of got) byText.set(text, translation);
+    await saveTranslations(pages, got, again);
+    logInfo('translate', `Retraduction : ${got.size} texte(s) sur ${batch.length} par ${llm.model}`, { ms: since(start) });
+  }
+}
+
 /** Tallest slice sent to the AI, in page widths; past it the page is cut. */
 const SLICE_MAX_RATIO = 2.65;
 
@@ -250,8 +358,16 @@ export async function visionPage(
   chapter: Chapter,
   signal: AbortSignal,
   context?: string,
-  /** Several pages read together: an image left unanswered is not sent again (the pages are read one by one instead). */
-  opts: { group?: boolean } = {},
+  opts: {
+    /** Several pages read together: an image left unanswered is not sent again (the pages are read one by one instead). */
+    group?: boolean;
+    /** A part of a page read for one text (byhand.ts): what the AI leaves out of it is not asked again. */
+    once?: boolean;
+    /** Texts already read and translated, and where they are (page pixels): put on the page, nothing is asked. */
+    known?: { f: VisionBubble; box: Box }[];
+    /** Texts of the page not in `known`: their place is not free. */
+    others?: Box[];
+  } = {},
 ): Promise<Bubble[]> {
   const W = bitmap.width;
   const H = bitmap.height;
@@ -265,6 +381,14 @@ export async function visionPage(
   const scale = Math.min(1, Math.sqrt(12_000_000 / (W * H)));
   const px = bitmapPixels(bitmap, scale);
   const regions = detectAllBubbles(px);
+  // A dark bubble (white letters on black) is found and measured on the
+  // negative of the page, where it reads as any other; made when one is met.
+  let inverted: Pixels | undefined;
+  const neg = () => (inverted ??= negative(px));
+  const pageOf = (r: BubbleRegion) => (r.dark ? neg() : px);
+  let darkBlocks: Box[] | undefined;
+  const toPx = (b: Box): Box => ({ x: b.x * scale, y: b.y * scale, w: b.w * scale, h: b.h * scale });
+  const toPageBox = (b: Box): Box => ({ x: b.x / scale, y: b.y / scale, w: b.w / scale, h: b.h / scale });
 
   type Slice = { top: number; h: number; image: string; width: number; height: number; rescue?: Box[] };
   const makeSlice = (top: number, h: number): Slice => {
@@ -278,7 +402,7 @@ export async function visionPage(
     return slice;
   };
   const slices: Slice[] = [];
-  for (let top = 0; top < H; top += sliceH - overlap) {
+  for (let top = 0; top < H && !opts.known; top += sliceH - overlap) {
     const h = Math.min(sliceH, H - top);
     slices.push(makeSlice(top, h));
     if (top + h >= H) break;
@@ -321,7 +445,7 @@ export async function visionPage(
   }
 
   // Every text the model found, in page coordinates, matched to its bubble.
-  type Found = { f: (typeof results)[number]['bubbles'][number]; box: Box; region?: (typeof regions)[number]; block?: Box; doubtful?: boolean; /** The box as the model gave it (once placed on the page). */ model?: Box };
+  type Found = { f: (typeof results)[number]['bubbles'][number]; box: Box; region?: (typeof regions)[number]; block?: Box; doubtful?: boolean; /** The box as the model gave it (once placed on the page). */ model?: Box; /** Its letters on the page, for a text with no bubble around it. */ letters?: Letters; /** A cry or a word shouted, outside any bubble found: a drawn sound effect, unless it is plainly lettered. */ cry?: boolean };
   const found: Found[] = [];
   const inRegion = (x: number, y: number) =>
     regions.find((r) => x * scale >= r.x && x * scale <= r.x + r.w && y * scale >= r.y && y * scale <= r.y + r.h);
@@ -329,7 +453,7 @@ export async function visionPage(
   const pageBlocks = findTextBlocks(px).map((b) => ({ x: b.x / scale, y: b.y / scale, w: b.w / scale, h: b.h / scale }));
   const inkOf = new Map<(typeof regions)[number], boolean>();
   const withInk = (r: (typeof regions)[number]) => {
-    if (!inkOf.has(r)) inkOf.set(r, maskedCrop(px, r).ink !== null);
+    if (!inkOf.has(r)) inkOf.set(r, maskedCrop(pageOf(r), r).ink !== null);
     return inkOf.get(r)!;
   };
   // Bubbles the detection leaves out for their shape (spiky shouts, torn
@@ -342,26 +466,28 @@ export async function visionPage(
   // bubble's thin outline is open: the translation was lettered huge in the
   // middle of the page and the bubble kept its English.
   const pageBackground = (e: Box) => e.w >= px.width * 0.8 && (e.x <= 2 || e.x + e.w >= px.width - 2);
-  const shapedBubble = (box: Box, block?: Box): (typeof regions)[number] | undefined => {
+  const shapedBubble = (box: Box, block?: Box, dark = false): (typeof regions)[number] | undefined => {
+    const page = dark ? neg() : px;
     const on = block ?? { x: box.x + box.w * 0.25, y: box.y + box.h * 0.25, w: box.w * 0.5, h: box.h * 0.5 };
     const seed = { x: on.x * scale, y: on.y * scale, w: on.w * scale, h: on.h * scale };
     const cx = seed.x + seed.w / 2;
     const cy = seed.y + seed.h / 2;
     const known = shaped.find((e) => {
+      if (Boolean(e.dark) !== dark) return false;
       const row = Math.round(cy) - e.y;
       return row >= 0 && row < e.h && e.spans[row * 2] >= 0 && cx >= e.spans[row * 2] && cx <= e.spans[row * 2 + 1];
     });
     if (known) return known;
-    let e = enclosingBubble(px, seed);
+    let e = enclosingBubble(page, seed);
     // A white bubble on a light drawing (a beige wall): the wall joined its
     // white and nothing was found. Its translation was written grey, over a
     // grey patch of rebuilt wall. Only what is white then, if it holds the
     // whole text with room around it (not the white of outlined letters
     // drawn on a wall).
     if (!e || pageBackground(e)) {
-      const white = enclosingBubble(px, seed, 238);
+      const white = enclosingBubble(page, seed, 238);
       // The letters without the bubble's tail found with them.
-      const t = trimStrokes(px, seed);
+      const t = trimStrokes(page, seed);
       const m = Math.max(4, t.h * 0.15);
       if (white && white.x <= t.x - m && white.y <= t.y - m && white.x + white.w >= t.x + t.w + m && white.y + white.h >= t.y + t.h + m) e = white;
     }
@@ -374,7 +500,7 @@ export async function visionPage(
     let fromBox = !block;
     if ((!e || pageBackground(e)) && block) {
       const mid = { x: (box.x + box.w * 0.25) * scale, y: (box.y + box.h * 0.25) * scale, w: box.w * 0.5 * scale, h: box.h * 0.5 * scale };
-      const again = enclosingBubble(px, mid);
+      const again = enclosingBubble(page, mid);
       if (again && !pageBackground(again)) {
         e = again;
         fromBox = true;
@@ -383,10 +509,11 @@ export async function visionPage(
     if (!e || pageBackground(e)) return undefined;
     if (fromBox) {
       // No lettering was found there: only a bubble whose ink is about the size of the text read.
-      const ink = maskedCrop(px, e).ink;
+      const ink = maskedCrop(page, e).ink;
       const ratio = ink ? ink.w / Math.max(1, box.w * scale) : 0;
       if (ratio < 0.4 || ratio > 2.5) return undefined;
     }
+    if (dark) e.dark = true;
     shaped.push(e);
     return e;
   };
@@ -506,17 +633,21 @@ export async function visionPage(
       // Sound effects drawn on the artwork are not translated, even when the
       // model sends them. A cry typed small ("UGH!") in a bubble of an odd
       // shape is dialogue: its bubble is looked for before it is left out.
+      let cry = false;
       if (!region && !speech && isDrawnEffect(f.text)) {
         // A known sound effect ("BRUSH", "DUN", "BOW") outside any bubble is
         // drawn: never lettered over (a white stretch of sky taken for its
         // bubble had "DUN" erased with the face beside it).
-        if (box.h > W * 0.06 || isSoundEffect(f.text)) continue;
+        if (isSoundEffect(f.text)) continue;
         // The lettering under it, when found: a short cry ("WHAT...?!") in a
         // bubble joined to a longer one is no longer compared with the ink
         // of both, and left in English.
         const under = pageBlocks.find((b) => overlapShare(b, box) > 0.3);
-        region = shapedBubble(box, under);
-        if (!region) continue;
+        if (box.h <= W * 0.06) region = shapedBubble(box, under);
+        // Lettered straight on the drawing ("HUH?" beside a face, "RUN!!"
+        // across a panel) it is said by someone too: kept if its letters are
+        // found, and look like lettering (see below).
+        cry = !region;
       }
       // A sound effect over a wide light area taken for a bubble (a pillow,
       // a wall): drawn, left as it is ("SNORE" lettered tiny on a pillow).
@@ -542,10 +673,11 @@ export async function visionPage(
       const letters = (t: string) => t.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
       if (rescue && found.some((t) => letters(t.f.text) === letters(f.text))) continue;
       if (rescue && !rescue.some((b) => overlapShare(b, box) > 0.3 || (cx >= b.x - b.w * 0.3 && cx <= b.x + b.w * 1.3 && cy >= b.y - b.h && cy <= b.y + b.h * 2))) continue;
-      found.push({ f, box, region, doubtful, model: { ...box } });
+      found.push({ f, box, region, doubtful, model: { ...box }, cry });
     }
   };
   for (let i = 0; i < slices.length; i++) placeSlice(i);
+  for (const { f, box } of opts.known ?? []) found.push({ f: { ...f }, box: { ...box }, region: inRegion(box.x + box.w / 2, box.y + box.h / 2), model: { ...box } });
   // The other lines of that chat, read without their "OO:" (the model drops
   // it at times), are left as drawn too: outside any bubble, among its lines.
   if (chat.length > 0) {
@@ -580,8 +712,9 @@ export async function visionPage(
       }
     return all > 0 && dark / all >= 0.08 && mid / all <= 0.25;
   };
+  const onceOnly = opts.once || opts.known !== undefined;
   const missed = pageBlocks.filter((b) => {
-    if (b.h > W * 0.25 || b.w < W * 0.05) return false;
+    if (onceOnly || b.h > W * 0.25 || b.w < W * 0.05) return false;
     const cx = b.x + b.w / 2;
     const cy = b.y + b.h / 2;
     // Close to a text read is that text (a box drawn a little off): read
@@ -597,17 +730,30 @@ export async function visionPage(
     const r = inRegion(cx, cy);
     return r ? withInk(r) : enclosingBubble(px, seed) !== null;
   });
-  if (missed.length > 0 && !signal.aborted) {
-    missed.sort((a, b) => a.y - b.y);
-    const group = missed.filter((b) => b.y + b.h <= missed[0].y + sliceH * 0.7);
-    const y0 = Math.min(...group.map((b) => b.y));
-    const y1 = Math.max(...group.map((b) => b.y + b.h));
+  // Lettering on something dark or straight on the drawing that no box of the
+  // model came near: thoughts, a line of narration, a sign it skipped (it is
+  // told to leave the drawn sound effects out, and at times leaves more). A
+  // whole text only, not a short word that may be such an effect.
+  const bare = onceOnly ? { light: [], big: [] } : findBareText(px);
+  const forgotten = [...bare.light, ...bare.big.filter((b) => !bare.light.some((l) => overlapShare(b, l) > 0.3))]
+    .filter((b) => b.marks >= 7 || (b.lines >= 2 && b.marks >= 5))
+    .map(toPageBox)
+    .filter((b) => {
+      const cx = b.x + b.w / 2;
+      const cy = b.y + b.h / 2;
+      if (b.h > W * 0.4 || inRegion(cx, cy)) return false;
+      return !seen.some((t) => overlapShare(b, t) > 0.15 || (cx >= t.x - t.w * 0.3 && cx <= t.x + t.w * 1.3 && cy >= t.y - t.h * 0.6 && cy <= t.y + t.h * 1.6));
+    });
+  for (const strip of stripsOf(missed, forgotten, sliceH * 0.7).slice(0, 3)) {
+    if (signal.aborted) break;
+    const y0 = Math.min(...strip.map((b) => b.y));
+    const y1 = Math.max(...strip.map((b) => b.y + b.h));
     const pad = Math.max(W * 0.35, (W * 0.9 - (y1 - y0)) / 2);
     const top = Math.max(0, Math.round(y0 - pad));
     const h = Math.min(H, Math.round(y1 + pad)) - top;
-    logInfo('ocr', `Lettrage oublié par l’IA : nouvelle lecture de ce passage`, { blocs: group.length, haut: Math.round(y0) });
+    logInfo('ocr', `Lettrage oublié par l’IA : nouvelle lecture de ce passage`, { blocs: strip.length, haut: Math.round(y0) });
     try {
-      const slice = { ...makeSlice(top, h), rescue: group };
+      const slice = { ...makeSlice(top, h), rescue: strip };
       const answer = await withRetries(
         () => visionTranslate(slice.image, aiSource(chapter), chapter.targetLang, signal, undefined, { width: slice.width, height: slice.height }, context, chapter.layout),
         signal,
@@ -620,24 +766,54 @@ export async function visionPage(
     } catch (err) {
       if (signal.aborted || (err instanceof TranslateError && err.fatal)) throw err;
       logWarn('ocr', `Nouvelle lecture impossible : ${(err as Error).message.slice(0, 120)}`);
+      break;
     }
   }
   if (untranslated.length > 0 && !signal.aborted) {
     try {
-      // Lettering in Latin letters in a chapter said to be Korean or Japanese
-      // (the model reported the language of a drawn effect): English.
-      const latin = untranslated.every((f) => !/[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Cyrillic}\p{Script=Thai}]/u.test(f.text));
-      const cjk = ['ko', 'ja', 'zh', 'zh-Hans', 'zh-Hant', 'ru', 'th'].includes(chapter.sourceLang);
-      const texts = untranslated.map((f) => f.text);
-      const source = chapter.sourceLang !== AUTO && !(latin && cjk) ? chapter.sourceLang : 'en';
-      const translations = (await translateAside(texts, source, chapter.targetLang, signal)) ?? (await translateTexts(texts, source, chapter.targetLang, signal)).translations;
-      untranslated.forEach((f, k) => (f.translation = tidyTranslation(translations[k] ?? '', f.text)));
-      logInfo('ocr', `${untranslated.length} texte(s) rendu(s) non traduit(s) par l’IA : traduit(s) à part`);
+      const translations = await translateApart(untranslated.map((f) => f.text), chapter, signal);
+      untranslated.forEach((f, k) => (f.translation = translations[k]));
     } catch (err) {
       if (signal.aborted) throw err;
       logWarn('ocr', `Textes non traduits par l’IA : ${(err as Error).message.slice(0, 120)}`);
     }
-    for (let k = found.length - 1; k >= 0; k--) if (!found[k].f.translation.trim()) found.splice(k, 1);
+    // Those still without one keep their place on the page, shown as drawn:
+    // they are translated with the end of the chapter (translateLeftOut).
+    const left = untranslated.filter((f) => !f.translation.trim()).length;
+    logInfo('ocr', `${untranslated.length} texte(s) rendu(s) non traduit(s) par l’IA : traduit(s) à part${left ? `, sauf ${left}` : ''}`);
+  }
+  // The letters of the texts with no bubble around them (on the drawing, on
+  // a character, on an object): the model only says roughly where they are,
+  // and what is done next (erasing them, the place, the size and the look of
+  // the translation) went wrong with a rough place. The surest first; the
+  // others are not given the lines they have.
+  {
+    const given = found.filter((t) => t.region).flatMap((t) =>
+      pageBlocks.map(toPx).filter((b) => {
+        const r = t.region!;
+        const x = b.x + b.w / 2;
+        const y = b.y + b.h / 2;
+        return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+      }),
+    );
+    const look = (t: Found) => findLetters(px, toPx(t.box), t.f.text, given);
+    const read: { t: Found; l: Letters }[] = [];
+    for (const t of found) {
+      const l = t.region ? null : look(t);
+      if (l) read.push({ t, l });
+    }
+    read.sort((a, b) => b.l.score - a.l.score);
+    for (const r of read) {
+      const shared = r.l.lines.some((line) => given.some((g) => overlapShare(line, g) > 0.4));
+      const l = shared ? look(r.t) : r.l;
+      // Texts made up by the model land on marks of the drawing.
+      if (!l || (r.t.doubtful && l.score < 0.75)) continue;
+      given.push(...l.lines);
+      r.t.letters = l;
+      r.t.box = toPageBox(l.box);
+      r.t.block = { ...r.t.box };
+      r.t.region = inRegion(r.t.box.x + r.t.box.w / 2, r.t.box.y + r.t.box.h / 2);
+    }
   }
   // Lettering found on the page itself. A box that lies on no lettering
   // (the model placed it wrong, sometimes a bubble's height away) takes the
@@ -646,8 +822,10 @@ export async function visionPage(
   const grow = (b: Box, k: number): Box => ({ x: b.x - b.w * k, y: b.y - b.h * k, w: b.w * (1 + 2 * k), h: b.h * (1 + 2 * k) });
   const inside = (b: Box, x: number, y: number) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
   const taken = new Set<number>();
+  for (const t of found) if (t.letters) blocks.forEach((b, j) => overlapShare(b, t.box) > 0.5 && taken.add(j));
   const loose: Found[] = [];
   for (const t of found) {
+    if (t.letters) continue;
     const cx = t.box.x + t.box.w / 2;
     const cy = t.box.y + t.box.h / 2;
     let hit = blocks.findIndex((b, j) => !taken.has(j) && inside(grow(b, 0.4), cx, cy));
@@ -697,7 +875,8 @@ export async function visionPage(
     }
   }
   let lastY = -Infinity;
-  for (const t of loose.sort((a, b) => a.box.y - b.box.y)) {
+  // (Where the reader put them, they stay.)
+  for (const t of opts.known ? [] : loose.sort((a, b) => a.box.y - b.box.y)) {
     // The same text already placed (read twice by overlapping slices): the
     // copy is not moved onto another bubble's lettering, it goes. So does a
     // text of a slice where the model made texts up.
@@ -733,7 +912,34 @@ export async function visionPage(
     logInfo('ocr', `Texte replacé sur le lettrage de la page (${Math.round(bestD)} px)`, { texte: t.f.text.slice(0, 40) });
   }
   for (const t of found) {
-    if (!t.region) t.region = shapedBubble(t.box, t.block);
+    if (t.region) continue;
+    const l = t.letters;
+    if (!l) {
+      t.region = shapedBubble(t.box, t.block);
+      // Nothing light around it: in a dark bubble (white letters on black)?
+      if (!t.region && meanLuminance(px, toPx(t.box)) < 100) t.region = shapedBubble(t.box, t.block, true);
+      continue;
+    }
+    // Letters drawn with an outline are over the artwork, whatever is light
+    // or dark behind them; the others may be in a bubble that was not found.
+    if (l.outline && l.outline.width <= l.height * 0.35) continue;
+    const around = shapedBubble(t.box, t.block, luminanceOf(l.color) > 140);
+    // Holding every line whole: a dark cape the text only crosses is no bubble.
+    if (around && l.lines.every((line) => shareInShape(line, around, 1) > 0.96)) t.region = around;
+  }
+  // Cries and shouted words outside any bubble: drawn sound effects, unless
+  // their letters were found and are those of a text, not stretched, tilted
+  // or huge ones.
+  const usualLetters = (() => {
+    const sizes = found.filter((t) => t.letters && !t.cry).map((t) => t.letters!.height / scale);
+    for (const t of found) if (t.region && !t.letters) sizes.push(letterHeight(pageOf(t.region), toPx(t.block ?? t.box), t.region.tinted) / scale);
+    const sorted = sizes.filter((s) => s > 0).sort((a, b) => a - b);
+    return sorted.length > 0 ? sorted[sorted.length >> 1] : W * 0.026;
+  })();
+  for (let k = found.length - 1; k >= 0; k--) {
+    const t = found[k];
+    if (!t.cry || t.region) continue;
+    if (!t.letters || !isLetteredCry(t.f, t.letters, usualLetters * scale)) found.splice(k, 1);
   }
   // The lettering of a bubble: the blocks of letter-sized marks found in it
   // (a big drawn sound effect overlapping the bubble is not one), else its ink.
@@ -741,8 +947,7 @@ export async function visionPage(
     // Two bubbles drawn joined are one white shape holding two texts: each
     // text takes the blocks of lettering closest to it (page pixels).
     const dist = (b: Box, t: Box) => Math.hypot(b.x + b.w / 2 - (t.x + t.w / 2) * scale, b.y + b.h / 2 - (t.y + t.h / 2) * scale);
-    const mine = blocks
-      .map((b) => ({ x: b.x * scale, y: b.y * scale, w: b.w * scale, h: b.h * scale }))
+    const mine = (r.dark ? (darkBlocks ??= findTextBlocks(neg())) : blocks.map(toPx))
       .filter((b) => {
         const cx = b.x + b.w / 2;
         const cy = b.y + b.h / 2;
@@ -782,7 +987,7 @@ export async function visionPage(
       if (kept.length < mine.length) mine.splice(0, mine.length, ...kept);
     }
     // Shared shape: the whole ink of the shape is the other text's too.
-    const ink = owner && others.length > 0 ? null : maskedCrop(px, r).ink;
+    const ink = owner && others.length > 0 ? null : maskedCrop(pageOf(r), r).ink;
     if (mine.length === 0) return ink;
     let x0 = Math.min(...mine.map((b) => b.x));
     let y0 = Math.min(...mine.map((b) => b.y));
@@ -808,8 +1013,8 @@ export async function visionPage(
   // nearest bubble that has no text of its own, instead of being lettered
   // over the artwork while the bubble stays untranslated.
   const claimed = new Set(found.map((t) => t.region).filter(Boolean));
-  for (const t of found) {
-    if (t.region) continue;
+  for (const t of opts.known ? [] : found) {
+    if (t.region || t.letters) continue;
     // Free models sometimes place a box a bubble's height away (on a shirt,
     // on a sound effect): a bubble holding untranslated lettering up to
     // about half a page width away is taken, if its lettering is about the
@@ -848,8 +1053,8 @@ export async function visionPage(
   // box ("I HAVE TO BE ON THE PHONE…" and "I'LL EAT THE REST…" lettered as
   // one text across both): the blocks of lettering under the box, each in
   // its own bubble.
-  for (const t of [...found]) {
-    if (t.region && found.some((o) => o !== t && o.region === t.region)) continue;
+  for (const t of opts.known ? [] : [...found]) {
+    if (t.letters || (t.region && found.some((o) => o !== t && o.region === t.region))) continue;
     const r = t.region;
     const inShape = (b: Box) => {
       if (!r) return false;
@@ -924,7 +1129,8 @@ export async function visionPage(
       }
       continue;
     }
-    const clash = kept.find((k) => !k.region && overlapShare(k.box, t.box) > 0.5);
+    // (Two texts whose own letters were found are two texts, however close.)
+    const clash = kept.find((k) => !k.region && overlapShare(k.box, t.box) > 0.5 && !(k.letters && t.letters && !similarText(k.f.text, t.f.text)));
     if (clash) {
       if (t.f.text.length > clash.f.text.length) kept[kept.indexOf(clash)] = t;
       continue;
@@ -942,6 +1148,7 @@ export async function visionPage(
   // sitting beside it.
   const outside = kept.filter((t) => !t.region);
   for (const t of outside) {
+    if (t.letters) continue;
     const s = snapToText(px, { x: t.box.x * scale, y: t.box.y * scale, w: t.box.w * scale, h: t.box.h * scale });
     // Then over the lines of the same text the box left out (they stayed
     // visible under the translation).
@@ -973,35 +1180,50 @@ export async function visionPage(
   for (const [i, a] of outside.entries()) {
     for (const b of outside.slice(i + 1)) {
       if (overlapShare(a.box, b.box) > 0.25) {
-        skipped.add(a);
-        skipped.add(b);
+        // The place of a text whose letters were found is certain.
+        if (!a.letters) skipped.add(a);
+        if (!b.letters) skipped.add(b);
       }
     }
   }
   if (skipped.size > 0) logInfo('ocr', `Texte(s) hors bulle laissé(s) tel(s) quel(s) : placement incertain`, { textes: skipped.size });
 
+  // Letters on a wide page are bigger, in pixels, than on a narrow one.
+  const biggest = Math.max(60, W * 0.075);
+  const said = new Set<string>();
+  const onArt = new Set<string>();
+  const lettered = kept.filter((t) => t.letters && !t.region && !skipped.has(t)).map((t) => t.letters!);
   const bubbles: Bubble[] = [];
   for (const t of kept) {
     if (skipped.has(t)) continue;
+    // Moved by the reader where nothing is lettered: not put there (null, see placeText).
+    if (opts.known && !t.letters && !t.block && !(t.region && withInk(t.region))) continue;
     const { f, box } = t;
     let region = t.region;
     const original = pageInCaps && region ? f.text.toLocaleUpperCase() : f.text;
     const cx = box.x + box.w / 2;
     const cy = box.y + box.h / 2;
     const lines = Math.max(1, f.text.split('\n').length);
-    const vertical = box.h > box.w * 1.6;
+    // Written from top to bottom: only scripts that can be ("I / DON'T /
+    // WANT…", a word a line in a tall bubble, was taken for it).
+    const vertical = CAN_BE_VERTICAL.test(f.text) && box.h > box.w * 1.6;
     const siblings = region ? kept.filter((k) => k !== t && k.region === region && !skipped.has(k)).map((k) => k.box) : [];
     let ink = region ? letteringIn(region, siblings.length ? box : undefined, siblings, t.block ?? box) : null;
+    // (Its own letters, when they were looked for one by one: all of them.)
+    if (region && t.letters) ink = ink ? unionBox(ink, t.letters.box) : { ...t.letters.box };
     // The lettering found in the "bubble" is elsewhere than the text: a light
     // background joined to another bubble was taken for this text's bubble,
     // and the translation went over that other bubble. It is lettering on
     // the artwork.
     if (region && ink && overlapShare(t.block ?? box, { x: ink.x / scale, y: ink.y / scale, w: ink.w / scale, h: ink.h / scale }) < 0.2) {
+      if (opts.known && !t.letters && !t.block) continue;
       region = undefined;
       ink = null;
       // Put back on its own letters, as the other texts on the artwork.
-      const g = growToText(px, snapToText(px, { x: box.x * scale, y: box.y * scale, w: box.w * scale, h: box.h * scale }));
-      Object.assign(box, { x: g.x / scale, y: g.y / scale, w: g.w / scale, h: g.h / scale });
+      if (!t.letters) {
+        const g = growToText(px, snapToText(px, { x: box.x * scale, y: box.y * scale, w: box.w * scale, h: box.h * scale }));
+        Object.assign(box, { x: g.x / scale, y: g.y / scale, w: g.w / scale, h: g.h / scale });
+      }
     }
     // A bubble (or a blank stretch of paper taken for one) with no lettering
     // at all: the model made the text up, often a line continuing the story
@@ -1011,8 +1233,10 @@ export async function visionPage(
       continue;
     }
     if (region && ink && !vertical) {
+      // A dark bubble is measured on the negative of the page.
+      const page = pageOf(region);
       // Without the bubble's tail taken with the letters.
-      ink = trimStrokes(px, ink);
+      ink = trimStrokes(page, ink);
       // In a bubble: sized on the real letters, erased within the bubble's shape.
       const inkBox = { x: ink.x / scale, y: ink.y / scale, w: ink.w / scale, h: ink.h / scale };
       // The size of the original letters, measured on the page: the model
@@ -1020,13 +1244,27 @@ export async function visionPage(
       // the height of the whole block lettered some bubbles twice too big.
       // Capitals are about 0.7 of the font size and the layout may go up
       // to 1.2 times this size: the translation ends up as big as the original.
-      let letters = letterHeight(px, ink, region.tinted) / scale;
+      let letters = letterHeight(page, ink, region.tinted) / scale;
+      // The letters one by one, when they are found: a whole line is taller
+      // than its capitals with a comma, a "Q" or brackets in it, and the
+      // translation was then lettered bigger than the other bubbles.
+      const own = t.letters ?? findLetters(px, ink, f.text);
+      const sure = own !== null && own.score >= 0.75 && !own.angle && overlapShare(own.box, ink) > 0.8;
+      if (sure) {
+        letters = own.height / scale;
+        // A line the box had left out (an "I" alone at the top of a tall
+        // bubble stayed above the translation).
+        if (own.lines.every((line) => shareInShape(line, region!, 1) > 0.96)) {
+          ink = unionBox(ink, own.box);
+          Object.assign(inkBox, toPageBox(ink));
+        }
+      }
       const chars = Math.max(1, f.text.replace(/\s+/g, ' ').trim().length);
       // The bubble's rim, or a drawing, in the box: one run as tall as it.
       // Not a text on one line ("IF…"), as tall as its box (it was then
       // measured at a third of its size).
       const oneLine = letters * 0.55 * chars <= inkBox.w * 1.4;
-      if (letters > inkBox.h * 0.6 && inkBox.h > 24 && !oneLine) {
+      if (!sure && letters > inkBox.h * 0.6 && inkBox.h > 24 && !oneLine) {
         letters = letterHeightByEdges(px, ink) / scale;
         if (letters < inkBox.h * 0.12) letters = 0;
       }
@@ -1034,15 +1272,18 @@ export async function visionPage(
       const fitting = Math.max(8, Math.sqrt((inkBox.w * inkBox.h) / (chars * 0.6 * 1.2)));
       const fontSize = Math.max(
         8,
-        Math.min(60, fitting * 1.3, letters > 0 ? letters / LETTERS_TO_FONT : Math.min(inkBox.h / (lines * 1.2), W * 0.03, fitting)),
+        Math.min(biggest, fitting * 1.3, letters > 0 ? letters / LETTERS_TO_FONT : Math.min(inkBox.h / (lines * 1.2), W * 0.03, fitting)),
       );
-      const fill = regionFill(px, region);
+      const fill = region.dark ? opposite(regionFill(page, region)) : regionFill(px, region);
       const look = lookOfText(px, inkBox, scale, fontSize, true);
       // Dark lettering is black: a watermark crossing it tinted the sample.
       if (!region.tinted && look.color) {
         const [r, g, b] = [1, 3, 5].map((k) => parseInt(look.color!.slice(k, k + 2), 16));
         if ((r * 299 + g * 587 + b * 114) / 1000 < 128) look.color = '#111111';
       }
+      // A red shout stays red: the colour in the middle of the strokes of
+      // the letters themselves, that no watermark tints.
+      if (sure && Math.max(...own.color) - Math.min(...own.color) >= 90) look.color = letterColor(own.color);
       // Lettering barely different from the bubble it is written in: its
       // colour was measured against the drawing around a small bubble (grey
       // shading), the bubble's white taken for the letters, and the
@@ -1102,7 +1343,8 @@ export async function visionPage(
         if (oy > my) bottom = Math.min(bottom, (my + oy) / 2);
         else top = Math.max(top, (my + oy) / 2);
       }
-      const shape = bubbleShape(region, scale, top, bottom, Math.max(2, fontSize * 0.35), px, inkBox);
+      const shape = bubbleShape(region, scale, top, bottom, Math.max(2, fontSize * 0.35), page, inkBox);
+      if (shape?.rim && region.dark) shape.rim = opposite(shape.rim);
       bubbles.push({
         id: uid(),
         ...inkBox,
@@ -1132,6 +1374,7 @@ export async function visionPage(
     // text was lettered twice too big over the drawing); else from the box,
     // whose lines are ~1.2× the letters.
     const scaledBox = { x: box.x * scale, y: box.y * scale, w: box.w * scale, h: box.h * scale };
+    const art = region ? undefined : t.letters;
     let measured = vertical ? 0 : letterHeight(px, scaledBox) / scale;
     // Over the artwork, or with a bubble's rim in the box, every row holds
     // dark pixels: one run as tall as the box, not a letter. The lines are
@@ -1146,15 +1389,16 @@ export async function visionPage(
     // lines 1.2 of it apart.
     const chars = Math.max(1, f.text.replace(/\s+/g, ' ').trim().length);
     const fitting = Math.sqrt((box.w * box.h) / (chars * 0.6 * 1.2));
-    const fontSize =
-      measured > 0
-        ? Math.max(8, Math.min(60, measured / LETTERS_TO_FONT, Math.max(10, fitting * 1.3)))
-        : Math.max(10, Math.min(60, (vertical ? box.w : box.h) / (lines * 1.2), fitting));
+    const fontSize = art
+      ? Math.max(8, Math.min(W * 0.25, art.height / scale / LETTERS_TO_FONT))
+      : measured > 0
+        ? Math.max(8, Math.min(biggest, measured / LETTERS_TO_FONT, Math.max(10, fitting * 1.3)))
+        : Math.max(10, Math.min(biggest, (vertical ? box.w : box.h) / (lines * 1.2), fitting));
     // Lettering drawn on the artwork keeps its style: the tilt and the slant
     // of its lines (a shout written aslant, italic handwriting), and the
     // colours of its letters and of their outline.
     const scaled = { x: box.x * scale, y: box.y * scale, w: box.w * scale, h: box.h * scale };
-    const rotation = area || vertical ? 0 : boxSkew(px, scaled);
+    const rotation = art ? art.angle : area || vertical ? 0 : boxSkew(px, scaled);
     const slant = area || vertical ? 0 : boxSlant(px, scaled, rotation);
     // On plain paper (a bubble open on one side, a line on the white between
     // panels): erased with the paper's colour, which leaves nothing behind.
@@ -1165,7 +1409,7 @@ export async function visionPage(
     // translation follows it as it would a bubble's shape.
     let paperRows: Bubble['shape'];
     if (paperFill) {
-      const room = paperShape(px, scaled, paperFill, Math.max(scaled.w, scaled.h) * 0.4);
+      const room = paperShape(px, scaled, paperFill, Math.max(scaled.w * 0.4, scaled.h * 0.4, art ? fontSize * scale * 2 : 0));
       const inset = Math.max(2, fontSize * 0.35);
       if (room) {
         const x = room.spans.flatMap(([l, r]) => [Math.round(l / scale + inset), Math.round(r / scale - inset)]);
@@ -1176,13 +1420,13 @@ export async function visionPage(
     // Lettering on the artwork: the whole letters the box cuts, and those
     // right beside them, are taken off (the first "O" and the dots of a
     // tilted "OWW, MY BACK…" stayed beside the translation).
-    if (!paperFill && !area && !vertical) {
+    if (!paperFill && !area && !vertical && !art) {
       const g = growToLetters(px, scaled, fontSize * LETTERS_TO_FONT * scale);
       Object.assign(box, { x: g.x / scale, y: g.y / scale, w: g.w / scale, h: g.h / scale });
     }
     // The style of the letters (white letters outlined in black on a grey
     // wall…) is read as on any artwork: on paper it came out plain black.
-    const look = lookOfText(px, box, scale, fontSize, Boolean(area), rotation);
+    const look = art ? lookOfLetters(px, art, scale, paperFill ? null : { others: lettered, bubbles: [...regions, ...shaped] }) : lookOfText(px, box, scale, fontSize, Boolean(area), rotation);
     if (paperFill) {
       // Erased like the inside of a bubble: the letters and their soft
       // edges take the paper's colour, a bubble's outline crossing the box stays.
@@ -1191,7 +1435,7 @@ export async function visionPage(
         const hex = '#' + paperFill.map((v) => v.toString(16).padStart(2, '0')).join('');
         // On paper the ends of the longest lines may stick out of the box
         // (the "T" and "G" of "THOUGHT OF TOUCHING" stayed beside the French).
-        const g = growToText(px, scaled, true);
+        const g = art ? scaled : growToText(px, scaled, true);
         const x0 = Math.min(scaled.x, g.x) - pad;
         const y0 = Math.min(scaled.y, g.y) - pad;
         const x1 = Math.max(scaled.x + scaled.w, g.x + g.w) + pad;
@@ -1210,8 +1454,11 @@ export async function visionPage(
       logInfo('ocr', 'Texte hors bulle ignoré : aucun lettrage à cet endroit', { texte: f.text.slice(0, 40) });
       continue;
     }
+    const id = uid();
+    if (art && isSaid(f)) said.add(id);
+    if (art && !paperRows) onArt.add(id);
     bubbles.push({
-      id: uid(),
+      id,
       ...box,
       area,
       original,
@@ -1224,6 +1471,8 @@ export async function visionPage(
       outline: look.outline || undefined,
       color: look.color,
       outlineColor: look.outline ? look.outlineColor : undefined,
+      outlineWidth: look.outline ? look.outlineWidth : undefined,
+      align: art && !rotation ? alignOfLines(art.lines) : undefined,
       rotation: rotation || undefined,
       slant: slant || undefined,
       // With room around it, the French may take more than the English did
@@ -1234,7 +1483,159 @@ export async function visionPage(
       patchBox: look.patchBox,
     });
   }
-  return evenCutText(withoutDrawnShouts(bubbles, H), H);
+  const notFree = [...regions.map(toPageBox), ...(opts.others ?? [])];
+  if (opts.known) return withRoom(bubbles, onArt, notFree, W, H);
+  return evenCutText(withRoom(withoutDrawnShouts(bubbles, H, said), onArt, notFree, W, H), H);
+}
+
+/**
+ * The passages to read again: blocks of lettering the model left out, those
+ * close to each other in one passage no taller than `tall`. The ones in
+ * bubbles (`sure`) first, then those lettered on the drawing.
+ */
+export function stripsOf(sure: Box[], maybe: Box[], tall: number): Box[][] {
+  const all = [...sure.map((b) => ({ b, sure: true })), ...maybe.map((b) => ({ b, sure: false }))].sort((p, q) => p.b.y - q.b.y);
+  const strips: { blocks: Box[]; sure: boolean }[] = [];
+  for (const { b, sure: certain } of all) {
+    const last = strips[strips.length - 1];
+    if (last && b.y + b.h <= last.blocks[0].y + tall) {
+      last.blocks.push(b);
+      last.sure ||= certain;
+    } else strips.push({ blocks: [b], sure: certain });
+  }
+  return strips.sort((p, q) => Number(q.sure) - Number(p.sure)).map((s) => s.blocks);
+}
+
+const luminanceOf = (c: readonly number[]) => (c[0] * 299 + c[1] * 587 + c[2] * 114) / 1000;
+
+const unionBox = (a: Box, b: Box): Box => {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+};
+
+/** Scripts that may be written from top to bottom. */
+const CAN_BE_VERTICAL = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Mongolian}]/u;
+
+/** Letters stretched as in a drawn sound ("HAAAA", "KRRRSH"). */
+const isStretched = (text: string) => /(\p{L})\1\1/iu.test(text);
+
+/** A text someone says, thinks or reads, by what the model told of it: not a sound drawn on the artwork. */
+function isSaid(f: { text: string; kind?: Bubble['kind']; sfx?: boolean }): boolean {
+  if (f.sfx || isSoundEffect(f.text)) return false;
+  return looksLikeSpeech(f.text) || (f.kind !== undefined && !isStretched(f.text) && !/\p{L}-\p{L}/u.test(f.text));
+}
+
+/**
+ * Whether a cry or a shouted word outside any bubble ("HUH?", "RUN!!") is
+ * lettered as a text rather than drawn as a sound effect: its letters not
+ * stretched, about upright, and no bigger than a shout. A mere cry ("AH!",
+ * "UGH") is drawn as an effect as soon as it is bigger than the dialogue.
+ */
+export function isLetteredCry(f: { text: string; kind?: Bubble['kind']; sfx?: boolean }, l: Pick<Letters, 'height' | 'angle' | 'score'>, usual: number): boolean {
+  if (f.sfx || isStretched(f.text) || l.score < 0.65 || Math.abs(l.angle) > 25) return false;
+  return l.height <= usual * (isDrawnEffect(f.text, false) ? 1.35 : 2.8);
+}
+
+/** Lines all starting (or all ending) at the same place: a list, a sign, a letter. */
+export function alignOfLines(lines: Box[]): 'left' | 'right' | undefined {
+  if (lines.length < 2) return undefined;
+  const width = Math.max(...lines.map((l) => l.x + l.w)) - Math.min(...lines.map((l) => l.x));
+  const spread = (values: number[]) => Math.max(...values) - Math.min(...values);
+  const left = spread(lines.map((l) => l.x));
+  const right = spread(lines.map((l) => l.x + l.w));
+  if (left < width * 0.05 && right > width * 0.18) return 'left';
+  if (right < width * 0.05 && left > width * 0.18) return 'right';
+  return undefined;
+}
+
+/**
+ * How the letters found on the artwork look, and the artwork without them.
+ * Letters with no outline of their own get one where the drawing under the
+ * translation is nearly of their colour.
+ */
+function lookOfLetters(px: Pixels, l: Letters, scale: number, erase: { others: Letters[]; bubbles: BubbleRegion[] } | null): TextLook {
+  const color = letterColor(l.color);
+  const look: TextLook = { fill: '#808080', outline: false, color };
+  if (l.outline) {
+    look.outline = true;
+    look.outlineColor = letterColor(l.outline.color);
+    // The outline of capitals 0.7 of the size of the letters tall.
+    look.outlineWidth = Math.round(Math.max(0.06, Math.min(0.16, (l.outline.width / l.height) * 0.7)) * 100) / 100;
+  }
+  if (!erase) return look;
+  let best = eraseLetters(px, l, erase);
+  if (!best) return look;
+  // Bits of the letters still there (a wide glow, a second outline): a little
+  // further around them, if that takes them off.
+  const left = (e: NonNullable<typeof best>) => lettersLeft(px, e.pixels, { x: e.x, y: e.y, w: e.pixels.width, h: e.pixels.height }, l.box, l.height * 1.4);
+  const first = left(best);
+  if (first > 0.35) {
+    const more = eraseLetters(px, l, { ...erase, more: Math.max(2, Math.round(l.height * 0.12)) });
+    if (more && left(more) < first * 0.65) best = more;
+  }
+  const { pixels, x, y } = best;
+  // What is now under the translation: its colour, and whether the letters stand out on it.
+  const sum = [0, 0, 0];
+  let n = 0;
+  let close = 0;
+  const x0 = Math.max(0, Math.round(l.box.x - x));
+  const y0 = Math.max(0, Math.round(l.box.y - y));
+  const x1 = Math.min(pixels.width, Math.round(l.box.x + l.box.w - x));
+  const y1 = Math.min(pixels.height, Math.round(l.box.y + l.box.h - y));
+  for (let r = y0; r < y1; r++)
+    for (let c = x0; c < x1; c++) {
+      const i = (r * pixels.width + c) * 4;
+      let off = 0;
+      for (let k = 0; k < 3; k++) {
+        sum[k] += pixels.data[i + k];
+        off += Math.abs(pixels.data[i + k] - l.color[k]);
+      }
+      n++;
+      if (off < 170) close++;
+    }
+  if (n > 0) look.fill = toHex(sum.map((v) => v / n));
+  if (!look.outline && close > n * 0.1) {
+    look.outline = true;
+    look.outlineColor = luminanceOf(l.color) > 128 ? '#111111' : '#ffffff';
+    look.outlineWidth = 0.08;
+  }
+  look.patch = pixelsToCanvas(pixels).toDataURL('image/jpeg', 0.92);
+  look.patchBox = { x: x / scale, y: y / scale, w: pixels.width / scale, h: pixels.height / scale };
+  return look;
+}
+
+/**
+ * The room free around the texts lettered on the artwork (`which`): French
+ * runs longer than English, and with nothing but the place of the English
+ * letters it was written smaller than them. Up to the page's sides, the
+ * bubbles and the other texts.
+ */
+export function withRoom(bubbles: Bubble[], which: ReadonlySet<string>, regions: Box[], W: number, H: number): Bubble[] {
+  return bubbles.map((b) => {
+    if (!which.has(b.id)) return b;
+    const size = b.fontSize ?? 22;
+    const mx = Math.max(b.w * 0.3, size * 1.5);
+    const my = Math.max(b.h * 0.45, size * 1.4);
+    const edge = W * 0.015;
+    let x0 = Math.min(b.x, Math.max(edge, b.x - mx));
+    let x1 = Math.max(b.x + b.w, Math.min(W - edge, b.x + b.w + mx));
+    let y0 = Math.min(b.y, Math.max(edge, b.y - my));
+    let y1 = Math.max(b.y + b.h, Math.min(H - edge, b.y + b.h + my));
+    const others = [...bubbles.filter((o) => o !== b).map((o) => ({ x: o.x, y: o.y, w: o.w, h: o.h })), ...regions];
+    const gap = size * 0.3;
+    for (const o of others) {
+      if (o.x >= x1 || o.x + o.w <= x0 || o.y >= y1 || o.y + o.h <= y0) continue;
+      // Cut on the side it lies on, where that takes the least room.
+      const cuts: { keep: number; cut: () => void }[] = [];
+      if (o.x >= b.x + b.w - gap) cuts.push({ keep: (Math.max(b.x + b.w, o.x - gap) - x0) * (y1 - y0), cut: () => (x1 = Math.max(b.x + b.w, o.x - gap)) });
+      if (o.x + o.w <= b.x + gap) cuts.push({ keep: (x1 - Math.min(b.x, o.x + o.w + gap)) * (y1 - y0), cut: () => (x0 = Math.min(b.x, o.x + o.w + gap)) });
+      if (o.y >= b.y + b.h - gap) cuts.push({ keep: (Math.max(b.y + b.h, o.y - gap) - y0) * (x1 - x0), cut: () => (y1 = Math.max(b.y + b.h, o.y - gap)) });
+      if (o.y + o.h <= b.y + gap) cuts.push({ keep: (y1 - Math.min(b.y, o.y + o.h + gap)) * (x1 - x0), cut: () => (y0 = Math.min(b.y, o.y + o.h + gap)) });
+      cuts.sort((p, q) => q.keep - p.keep)[0]?.cut();
+    }
+    return { ...b, room: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } };
+  });
 }
 
 /**
@@ -1242,10 +1643,12 @@ export async function visionPage(
  * page's dialogue: a drawn sound effect the model translated anyway
  * ("DU-DOOM" became "BOUM-BOUM" on a grey card). Left as drawn.
  */
-export function withoutDrawnShouts(bubbles: Bubble[], H: number): Bubble[] {
+export function withoutDrawnShouts(bubbles: Bubble[], H: number, said?: ReadonlySet<string>): Bubble[] {
   const usual = usualFontSize(bubbles.filter((b) => b.area || b.shape), H);
   return bubbles.filter((b) => {
     if (b.area || b.shape || !b.fontSize) return true;
+    // Said by someone (its letters found, not a sound): a shout may be big.
+    if (said?.has(b.id)) return !(usual && b.fontSize > usual * 3);
     const words = b.original.replace(/[-‐–—~]+/g, '').trim().split(/\s+/).filter((w) => /\p{L}/u.test(w));
     if (words.length > 2) return true;
     if (isSoundEffect(b.original.replace(/[-‐–—~]+/g, ' '))) return false;
@@ -1718,7 +2121,8 @@ export function guardRows(px: Pixels, small: Pixels = px): Uint8Array {
     for (let y = Math.max(0, Math.floor(y0)); y < Math.min(H, Math.ceil(y1)); y++) out[y] = 1;
   };
   const room = px.width * 0.05;
-  for (const b of findTextBlocks(px)) {
+  const bare = findBareText(px);
+  for (const b of [...findTextBlocks(px), ...bare.light, ...bare.big]) {
     const m = Math.max(room, b.h * 0.5);
     mark(b.y - m, b.y + b.h + m);
   }
@@ -1808,7 +2212,7 @@ export function planChunks(pages: { page: Page; busy: Uint16Array; guard?: Uint8
 }
 
 /** A page's image, read again from storage when iOS lost the bytes held in memory. */
-async function decodePage(p: Page): Promise<DecodedImage> {
+export async function decodePage(p: Page): Promise<DecodedImage> {
   try {
     return await decodeImage(p.blob);
   } catch {
@@ -1911,7 +2315,8 @@ async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal)
     // site: on each, the upper part carrying the text, the others only erasing.
     hit.forEach((sg, k) => {
       const here = shiftBubble(b, sg.srcY - sg.dstY);
-      if (hit.length === 1) per.get(sg.page.id)!.push(here);
+      // (Its room to grow stops at the end of the page: cut there otherwise.)
+      if (hit.length === 1) per.get(sg.page.id)!.push({ ...here, room: here.room && roomOnPage(here.room, sg.page.height) });
       else per.get(sg.page.id)!.push({ ...here, id: k === 0 ? b.id : uid(), seam: k === 0 ? 'next' : 'prev' });
     });
   }
@@ -1936,10 +2341,21 @@ export function hasLettering(image: DecodedImage): boolean {
     const scale = Math.min(1, Math.sqrt(4_000_000 / (image.width * image.height)));
     const px = bitmapPixels(image, scale);
     if (findTextBlocks(px).length > 0) return true;
+    // White lettering on black or on the drawing: such a passage was taken
+    // for one without text, and its narration stayed in English.
+    const bare = findBareText(px);
+    if (bare.light.length > 0 || bare.big.length > 0) return true;
     return detectAllBubbles(px).some((r) => maskedCrop(px, r).ink !== null);
   } catch {
     return true;
   }
+}
+
+/** The part of a room that is on the page (undefined when none is). */
+export function roomOnPage(room: Box, height: number): Box | undefined {
+  const y = Math.max(0, room.y);
+  const h = Math.min(height, room.y + room.h) - y;
+  return h > 0 ? { ...room, y, h } : undefined;
 }
 
 /** A bubble moved up or down (page coordinates), with everything placed on the page. */
@@ -1949,6 +2365,7 @@ export function shiftBubble(b: Bubble, dy: number): Bubble {
     ...b,
     y: b.y + dy,
     area: b.area ? { ...b.area, y: b.area.y + dy } : undefined,
+    room: b.room ? { ...b.room, y: b.room.y + dy } : undefined,
     patchBox: b.patchBox ? { ...b.patchBox, y: b.patchBox.y + dy } : undefined,
     // The body's own top too: left behind, the bubble drawn bigger for a long
     // translation came out empty a panel higher, the text overflowing the
@@ -2007,7 +2424,7 @@ async function processPage(page: Page, chapter: Chapter, signal: AbortSignal): P
         modèle: settings.llm.model,
         ms: since(start),
       });
-      await patchPage(page.id, { bubbles, status: 'done', stalled: 0 });
+      await patchPage(page.id, { bubbles, status: 'done', stalled: 0, direction: undefined });
       rememberSpeakers(chapter.title, bubbles);
       return 'llm';
       }
@@ -2016,7 +2433,7 @@ async function processPage(page: Page, chapter: Chapter, signal: AbortSignal): P
     logInfo('ocr', `Page ${page.index + 1} lue (OCR local) : ${detected.length} texte(s)`, { ...where, langue: chapter.sourceLang, ms: since(start) });
     let bubbles = detected.map((d) => toBubble(d, ''));
     // Save the OCR result first: if translation fails the work is not lost.
-    await patchPage(page.id, { bubbles, status: 'translating' });
+    await patchPage(page.id, { bubbles, status: 'translating', direction: undefined });
     setJob(chapter.id, { phase: 'translate' });
     const tStart = performance.now();
     const result = await translateBubbles(bubbles, chapter, signal);
@@ -2067,6 +2484,11 @@ const runs = new Map<string, Promise<void>>();
 export async function stopChapter(chapterId: string): Promise<void> {
   cancelChapter(chapterId);
   await runs.get(chapterId);
+}
+
+/** Starts the pages still to do once the job under way, if any, is over. */
+export function startWhenIdle(chapterId: string): void {
+  void (runs.get(chapterId) ?? Promise.resolve()).then(() => startChapter(chapterId));
 }
 
 let recovery: Promise<void> | null = null;
@@ -2443,13 +2865,7 @@ export function ensureText(page: Page, chapter: Chapter, lang: string, around: A
       .finally(() => reading.delete(page.id));
     reading.set(page.id, job);
   }
-  if (!signal) return job;
-  return new Promise<Page>((resolve, reject) => {
-    const stop = () => reject(new DOMException('Aborted', 'AbortError'));
-    if (signal.aborted) return stop();
-    signal.addEventListener('abort', stop, { once: true });
-    job.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
-  });
+  return stoppable(job, signal);
 }
 
 async function readText(page: Page, lang: string, around: Around): Promise<Page> {
@@ -2524,7 +2940,12 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
   const run = ocrQueue.then(async () => {
     setJob(chapterId, { queued: false });
     const chapter = await getChapter(chapterId);
-    if (!chapter) return;
+    if (!chapter) {
+      // Deleted while it waited its turn.
+      setJob(chapterId, { running: false, phase: 'idle' });
+      controllers.delete(chapterId);
+      return;
+    }
     const pages = await getPages(chapterId);
     const todo = pages.filter((p) => (opts.pageIds ? opts.pageIds.includes(p.id) : p.status !== 'done'));
     setJob(chapterId, { total: todo.length });
@@ -2649,7 +3070,8 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
           a.bubbles.push(...(per.get(p.id) ?? []));
           a.got++;
           if (a.got < a.need) continue;
-          await patchPage(p.id, { bubbles: a.bubbles, status: 'done', stalled: 0 });
+          // (Read again, a page has other texts: the way the old ones were to be said goes.)
+          await patchPage(p.id, { bubbles: a.bubbles, status: 'done', stalled: 0, direction: undefined });
           rememberSpeakers(chapter.title, a.bubbles);
           done++;
         }
@@ -2775,7 +3197,24 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
       }
     };
     if (opts.proofreadOnly) done = todo.length;
-    else await Promise.all(Array.from({ length: Math.min(parallel, todo.length) }, (_, n) => worker(n)));
+    else if (opts.translateOnly && proofreads) {
+      const again = async (): Promise<void> => {
+        try {
+          await retranslateChapter(chapter, todo, controller.signal, (n, page) => setJob(chapterId, { done: n, pageIndex: page.index, phase: 'translate' }));
+          for (const p of todo) if (p.status !== 'done') await patchPage(p.id, { status: 'done', error: undefined });
+          done = todo.length;
+          setJob(chapterId, { done, engine: 'llm', message: undefined });
+        } catch (err) {
+          if ((err as Error).name === 'AbortError') return;
+          if (takeOver(err)) return again();
+          // The translations there were stay.
+          stopped = true;
+          logError('job', `Retraduction arrêtée : ${(err as Error).message}`, { chapitre: chapter.title });
+          setJob(chapterId, { message: (err as Error).message });
+        }
+      };
+      await again();
+    } else await Promise.all(Array.from({ length: Math.min(parallel, todo.length) }, (_, n) => worker(n)));
     await proofing;
     if (sameFound) {
       await readAsIs(chapter);
@@ -2783,6 +3222,11 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
       setJob(chapterId, { running: false, phase: 'idle', pageIndex: null, message: undefined });
       controllers.delete(chapterId);
       return;
+    }
+    if (done > 0 && !opts.proofreadOnly && !controller.signal.aborted && !stopped) {
+      await translateLeftOut(chapter, todo.map((p) => p.id), controller.signal).catch((err) => {
+        if ((err as Error).name !== 'AbortError') logWarn('job', `Textes sans traduction : ${(err as Error).message.slice(0, 120)}`);
+      });
     }
     if (done > 0 && !controller.signal.aborted && !stopped && (visionEnabled() || st.provider === 'llm')) {
       setJob(chapterId, { phase: 'translate', pageIndex: null, message: 'Relecture des traductions…' });
@@ -2808,7 +3252,8 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
   const settled = run.catch((err) => {
     setOcrStatusListener(null);
     controllers.delete(chapterId);
-    setJob(chapterId, { running: false, phase: 'idle', message: (err as Error).message });
+    // Stopped by the reader while it was getting ready: not an error to show.
+    setJob(chapterId, { running: false, phase: 'idle', message: (err as Error).name === 'AbortError' ? undefined : (err as Error).message });
   });
   runs.set(chapterId, settled);
   void settled.then(() => runs.get(chapterId) === settled && runs.delete(chapterId));

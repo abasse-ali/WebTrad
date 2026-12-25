@@ -3,6 +3,7 @@ import { UsageMeter } from './UsageMeter';
 import { useEffect, useState } from 'react';
 import { formatBytes, useT, type MessageKey } from '../i18n';
 import { useStorageEstimate } from '../hooks';
+import { switched } from '../lib/backup';
 import { clearAll } from '../lib/db';
 import { displayName } from '../lib/languages';
 import { clearAllPositions } from '../lib/progress';
@@ -266,23 +267,9 @@ export function SettingsPage() {
             <select
               value={preset.id}
               onChange={(e) => {
-                const p = LLM_PRESETS.find((x) => x.id === e.target.value)!;
                 // The current provider's key and model are kept for later;
                 // the chosen one gets back its own (or its defaults).
-                const saved = {
-                  ...(s.llm.saved ?? {}),
-                  [s.llm.preset]: { apiKey: s.llm.apiKey, model: s.llm.model, baseUrl: s.llm.baseUrl },
-                };
-                const back = saved[p.id];
-                updateSettings({
-                  llm: {
-                    preset: p.id,
-                    baseUrl: back?.baseUrl || p.baseUrl || s.llm.baseUrl,
-                    apiKey: back?.apiKey ?? '',
-                    model: back?.model || p.model || s.llm.model,
-                    saved,
-                  },
-                });
+                updateSettings({ llm: switched(s.llm, e.target.value) });
                 setTest(null);
               }}
             >

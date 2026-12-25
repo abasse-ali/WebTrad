@@ -8,17 +8,19 @@
  * no new sound is made under the reserve, and the device voices take over
  * when the credits are spent.
  */
-import { NARRATOR, castOf, isNarrator, roleOf, updateMember, type CastMember } from './cast';
+import { NARRATOR, castOf, roleOf, updateMember, type CastMember, type Said } from './cast';
 import { getClip, hashKey, putClip, type ClipKind } from './clips';
 import { bestModel, credits, listTtsModels, myVoices, soundEffect, speech, takesTags, type Credits, type ElevenVoice } from './eleven';
+import { Lane, type Turn } from './lane';
 import { logInfo, logWarn } from './log';
 import { SPEAKER_GENDER, magpieLocale, nvidiaKey, speakersFor, synthesize, voiceName } from './magpie';
-import { googleKey, googleLimitReached, googleSpeech, paceOf } from './google';
+import { googleKey, googleLimitReached, googleResting, googleSpeech, paceOf } from './google';
 import { googleVoiceOf, mixChoice } from './mix';
 import { getSettings } from './settings';
 import { AMBIENCES, SOUNDS, clipKey } from './sfx';
 import type { Bubble, Chapter, Page } from './types';
 import { spokenText } from './voices';
+import { share, type Shared } from './wait';
 
 export { NARRATOR };
 
@@ -37,11 +39,14 @@ export function magpieReady(lang: string): boolean {
   return getSettings().voiceEngine !== 'device' && nvidiaKey() !== '' && magpieLocale(lang) !== undefined;
 }
 
-/** Sounds of the actions and ambiences are played (made by ElevenLabs, with either voices). */
+/**
+ * Sounds of the actions and ambiences are played: made by ElevenLabs, with
+ * either voices. The combat music needs no key (music.ts).
+ */
 export function soundsActive(): { sfx: boolean; ambience: boolean } {
   const s = getSettings();
-  const on = elevenKey() !== '' && s.voiceEngine !== 'device';
-  return { sfx: on && s.eleven.sfx, ambience: on && s.eleven.ambience };
+  const on = s.voiceEngine !== 'device';
+  return { sfx: on && elevenKey() !== '' && s.eleven.sfx, ambience: on && s.eleven.ambience };
 }
 
 /** How many characters count as "main" (ElevenLabs voices when credits are saved). */
@@ -54,32 +59,32 @@ const MAIN_CHARACTERS = 4;
  * NVIDIA stays with NVIDIA (counts change from one chapter to the next, and
  * a character changing voice is another character to the ear).
  */
-export function isMainCharacter(title: string, b: Pick<Bubble, 'speaker' | 'kind'>): boolean {
-  if (!b.speaker || isNarrator(b.speaker) || b.kind === 'narration' || b.kind === 'sign') return false;
+export function isMainCharacter(title: string, b: Said): boolean {
   // Under the name they are known by (a description named later counts as the name).
-  const key = roleOf(title, b).key;
-  const cast = castOf(title).filter((m) => m.key !== NARRATOR && !isNarrator(m.label));
+  const { key, narrator, unknown } = roleOf(title, b);
+  if (narrator || unknown) return false;
+  const cast = castOf(title).filter((m) => m.key !== NARRATOR);
   const member = cast.find((m) => m.key === key);
   if (member?.eleven) return true;
   if (member?.magpie) return false;
   return cast.slice(0, MAIN_CHARACTERS).some((m) => m.key === key);
 }
 
-// --- one request at a time or two (the free plan allows 2 at once) ---------------
+// --- so many requests at once for each service (ElevenLabs' free plan allows 2) ---
 
-let running = 0;
-const waiting: (() => void)[] = [];
+const lanes = { eleven: new Lane(2), nvidia: new Lane(2), google: new Lane(4) };
 
-async function slot<T>(run: () => Promise<T>): Promise<T> {
-  if (running >= 2) await new Promise<void>((r) => waiting.push(r));
-  running++;
-  try {
-    return await run();
-  } finally {
-    running--;
-    waiting.shift()?.();
-  }
+/** How a line is asked for. */
+export interface Asked {
+  /** Stops waiting for it; one not begun that nobody waits for is not made. */
+  signal?: AbortSignal;
+  /** Its turn: 0 for the line waited for now, more for the ones made ahead. */
+  rank?: number;
 }
+
+/** Turns of the sounds: after the lines, the music first. */
+const AMBIENCE_RANK = 20;
+const SFX_RANK = 30;
 
 // --- credits -------------------------------------------------------------------
 
@@ -205,7 +210,7 @@ export function bestVoice<V>(
  * the one that fits them best (gender, age, the voice the AI described);
  * then a shared one.
  */
-export async function voiceOf(title: string, b: Pick<Bubble, 'speaker' | 'gender' | 'kind'>): Promise<{ id: string; name: string } | undefined> {
+export async function voiceOf(title: string, b: Said): Promise<{ id: string; name: string } | undefined> {
   const role = roleOf(title, b);
   const member: (CastMember & { key: string }) | undefined = role.unknown ? undefined : castOf(title).find((m) => m.key === role.key);
   if (member?.eleven) return member.eleven;
@@ -241,7 +246,7 @@ export async function voiceOf(title: string, b: Pick<Bubble, 'speaker' | 'gender
   )!;
   const pick = { id: best.id, name: best.name };
   // Someone the AI could not tell gets a voice of their gender, not kept.
-  if (!role.unknown) updateMember(title, role.key, { eleven: pick }, role.narrator ? 'Narrateur' : b.speaker);
+  if (!role.unknown) updateMember(title, role.key, { eleven: pick }, role.narrator ? 'Narrateur' : role.label);
   return pick;
 }
 
@@ -253,22 +258,46 @@ export function lineText(b: Bubble, tags: string | undefined, model: string, cha
 
 // --- audio, made once and kept ----------------------------------------------------------
 
-const making = new Map<string, Promise<ArrayBuffer>>();
+const making = new Map<string, Shared<ArrayBuffer>>();
+const turns = new Map<string, Turn>();
 
-async function kept(key: string, kind: ClipKind, make: () => Promise<Uint8Array>, cost: number): Promise<ArrayBuffer> {
-  const clip = await getClip(key);
-  if (clip) return clip.bytes;
-  let job = making.get(key);
-  if (!job) {
-    job = (async () => {
-      const bytes = await slot(make);
-      spend(cost);
-      await putClip(key, kind, bytes);
-      return bytes.slice().buffer as ArrayBuffer;
-    })().finally(() => making.delete(key));
-    making.set(key, job);
+/**
+ * What is kept under `key`, else made (`make`) when its turn comes. Asked
+ * for several times at once, it is made once: the most pressing of those
+ * who wait gives it its turn, and one of them giving up stops nothing for
+ * the others.
+ */
+async function kept(
+  key: string,
+  kind: ClipKind,
+  lane: Lane,
+  make: () => Promise<Uint8Array>,
+  { signal, rank = 0, cost = 0, side = false }: Asked & { cost?: number; side?: boolean } = {},
+): Promise<ArrayBuffer> {
+  if (!making.has(key)) {
+    const clip = await getClip(key);
+    if (clip) return clip.bytes;
   }
-  return job;
+  const job = share(
+    making,
+    key,
+    async (stop, begun) => {
+      const turn = { rank, side };
+      turns.set(key, turn);
+      try {
+        const bytes = await lane.run(() => (begun(), make()), turn, stop);
+        spend(cost);
+        await putClip(key, kind, bytes);
+        return bytes.slice().buffer as ArrayBuffer;
+      } finally {
+        if (turns.get(key) === turn) turns.delete(key);
+      }
+    },
+    0,
+  );
+  const turn = turns.get(key);
+  if (turn) turn.rank = Math.min(turn.rank, rank);
+  return job.wait(signal);
 }
 
 export interface LineAudio {
@@ -276,28 +305,22 @@ export interface LineAudio {
   bytes: ArrayBuffer;
 }
 
-/** A line said by its character's voice (made once, then kept). */
-export async function lineAudio(chapter: Chapter, page: Page, b: Bubble, signal?: AbortSignal): Promise<LineAudio | undefined> {
+/** A line said by its character's voice (made once, then kept, at its own speed: the reading speed is given as it is played). */
+export async function lineAudio(chapter: Chapter, page: Page, b: Bubble, asked: Asked = {}): Promise<LineAudio | undefined> {
   const voice = await voiceOf(chapter.title, b);
   if (!voice) return undefined;
   const model = await speechModel();
   const text = lineText(b, page.direction?.lines[b.id]?.tags, model, chapter);
-  const speed = Math.min(1.2, Math.max(0.7, getSettings().voiceRate));
-  const key = `line:${hashKey(`${model}|${voice.id}|${speed}|${text}`)}`;
-  const bytes = await kept(
-    key,
-    'line',
-    () => speech(elevenKey(), voice.id, text, { model, language: chapter.targetLang, speed, stability: 0.5 }, signal),
-    text.length,
-  );
-  return { key, bytes };
+  const key = `line:${hashKey(`${model}|${voice.id}|1|${text}`)}`;
+  const make = () => speech(elevenKey(), voice.id, text, { model, language: chapter.targetLang, speed: 1, stability: 0.5 });
+  return { key, bytes: await kept(key, 'line', lanes.eleven, make, { ...asked, cost: text.length }) };
 }
 
 /** A sample said by a voice, to hear it in the list of characters. */
 export async function sampleAudio(voiceId: string, text: string, language: string): Promise<ArrayBuffer> {
   const model = await speechModel();
   const key = `sample:${hashKey(`${model}|${voiceId}|${text}`)}`;
-  return kept(key, 'sample', () => speech(elevenKey(), voiceId, text, { model, language }), text.length);
+  return kept(key, 'sample', lanes.eleven, () => speech(elevenKey(), voiceId, text, { model, language }), { cost: text.length });
 }
 
 // --- NVIDIA Magpie (free) ---------------------------------------------------------------
@@ -311,7 +334,7 @@ const NARRATOR_SPEAKERS = ['Pascal', 'Louise', 'Aria'];
  * each character gets a speaker of their gender no one else has while there
  * are, then a shared one. With the three sources, the one given there (mix.ts).
  */
-export async function magpieVoiceOf(title: string, b: Pick<Bubble, 'speaker' | 'gender' | 'kind'>, lang: string): Promise<{ speaker: string } | undefined> {
+export async function magpieVoiceOf(title: string, b: Said, lang: string): Promise<{ speaker: string } | undefined> {
   const speakers = Object.keys(await speakersFor(lang));
   if (speakers.length === 0) return undefined;
   if (getSettings().voiceEngine === 'mix') {
@@ -335,17 +358,17 @@ export async function magpieVoiceOf(title: string, b: Pick<Bubble, 'speaker' | '
     const gender = member?.gender ?? role.gender;
     pick = { speaker: bestVoice(pool.length > 0 ? pool : speakers, (s) => ({ compatible: !gender || SPEAKER_GENDER[s] === gender, score: 0 }), uses)! };
   }
-  if (!role.unknown) updateMember(title, role.key, { magpie: pick }, role.narrator ? 'Narrateur' : b.speaker);
+  if (!role.unknown) updateMember(title, role.key, { magpie: pick }, role.narrator ? 'Narrateur' : role.label);
   return pick;
 }
 
 /** The Magpie speaker of a character (see magpieVoiceOf). */
-export async function magpieSpeakerOf(title: string, b: Pick<Bubble, 'speaker' | 'gender' | 'kind'>, lang: string): Promise<string | undefined> {
+export async function magpieSpeakerOf(title: string, b: Said, lang: string): Promise<string | undefined> {
   return (await magpieVoiceOf(title, b, lang))?.speaker;
 }
 
 /** A line said by NVIDIA's voice of its character, acted with the variant matching its tone (made once, then kept). */
-export async function magpieLine(chapter: Chapter, page: Page, b: Bubble, signal?: AbortSignal): Promise<LineAudio> {
+export async function magpieLine(chapter: Chapter, page: Page, b: Bubble, asked: Asked = {}): Promise<LineAudio> {
   const locale = magpieLocale(chapter.targetLang);
   if (!locale) throw new Error(`Pas de voix NVIDIA pour « ${chapter.targetLang} »`);
   const speakers = await speakersFor(chapter.targetLang);
@@ -354,28 +377,28 @@ export async function magpieLine(chapter: Chapter, page: Page, b: Bubble, signal
   const voice = voiceName(locale, given.speaker, speakers[given.speaker] ?? [], page.direction?.lines[b.id]?.tags);
   const text = spokenText(b.translation, chapter.targetLang, chapter.title);
   const key = `line:${hashKey(`magpie|${voice}|${text}`)}`;
-  const bytes = await kept(key, 'line', () => synthesize(text, locale, voice, nvidiaKey(), signal), 0);
-  return { key, bytes };
+  return { key, bytes: await kept(key, 'line', lanes.nvidia, () => synthesize(text, locale, voice, nvidiaKey()), asked) };
 }
 
-/** Google's voices can be used (a key; not with the device's voices alone; the month's free characters not used up). */
+/** Google's voices can be used (a key; not with the device's voices alone; the month's free characters not used up; not resting after too many requests). */
 export function googleReady(): boolean {
-  return getSettings().voiceEngine !== 'device' && googleKey() !== '' && !googleLimitReached();
+  return getSettings().voiceEngine !== 'device' && googleKey() !== '' && !googleLimitReached() && !googleResting();
 }
 
 /** A line said by Google's voice of its speaker (the hero's, the women's, the men's), at the pace of its tone (made once, then kept). */
-export async function googleLine(chapter: Chapter, page: Page, b: Bubble, signal?: AbortSignal): Promise<LineAudio> {
+export async function googleLine(chapter: Chapter, page: Page, b: Bubble, asked: Asked = {}): Promise<LineAudio> {
   const voice = googleVoiceOf(chapter.title, b);
   const text = spokenText(b.translation, chapter.targetLang, chapter.title);
-  const pace = paceOf(page.direction?.lines[b.id]?.tags, Math.min(1.25, Math.max(0.85, getSettings().voiceRate)));
+  // At its own pace whatever the reading speed (given as it is played): another
+  // speed had every line of the chapter made, and counted, once more.
+  const pace = paceOf(page.direction?.lines[b.id]?.tags, 1);
   const key = `line:${hashKey(`google|${voice}|${chapter.targetLang}|${pace}|${text}`)}`;
-  const bytes = await kept(key, 'line', () => googleSpeech(text, voice, chapter.targetLang, pace, googleKey(), signal), 0);
-  return { key, bytes };
+  return { key, bytes: await kept(key, 'line', lanes.google, () => googleSpeech(text, voice, chapter.targetLang, pace), asked) };
 }
 
 /** A sample said by one of Google's voices. */
 export async function googleSample(voice: string, text: string, lang: string): Promise<ArrayBuffer> {
-  return kept(`sample:${hashKey(`google|${voice}|${lang}|${text}`)}`, 'sample', () => googleSpeech(text, voice, lang), 0);
+  return kept(`sample:${hashKey(`google|${voice}|${lang}|${text}`)}`, 'sample', lanes.google, () => googleSpeech(text, voice, lang));
 }
 
 /** A sample said by a Magpie speaker. */
@@ -383,7 +406,7 @@ export async function magpieSample(speaker: string, text: string, lang: string):
   const locale = magpieLocale(lang);
   if (!locale) throw new Error(`Pas de voix NVIDIA pour « ${lang} »`);
   const voice = voiceName(locale, speaker, []);
-  return kept(`sample:${hashKey(`magpie|${voice}|${text}`)}`, 'sample', () => synthesize(text, locale, voice), 0);
+  return kept(`sample:${hashKey(`magpie|${voice}|${text}`)}`, 'sample', lanes.nvidia, () => synthesize(text, locale, voice));
 }
 
 /** Credits a new sound may cost (sound effects are billed by the second). */
@@ -405,10 +428,12 @@ export async function soundAudio(kind: 'sfx' | 'ambience', id: string): Promise<
   const key = clipKey(kind, id);
   const clip = await getClip(key);
   if (clip) return clip.bytes;
+  if (!elevenKey()) return undefined;
   const cost = soundCost(def.duration);
   if (!making.has(key) && !(await mayMakeSound(cost))) return undefined;
   try {
-    const bytes = await kept(key, kind, () => soundEffect(elevenKey(), def.prompt, { duration: def.duration, loop: kind === 'ambience' }), cost);
+    const make = () => soundEffect(elevenKey(), def.prompt, { duration: def.duration, loop: kind === 'ambience' });
+    const bytes = await kept(key, kind, lanes.eleven, make, { cost, side: true, rank: kind === 'ambience' ? AMBIENCE_RANK : SFX_RANK });
     logInfo('voix', `Son créé : ${id}`);
     return bytes;
   } catch (err) {

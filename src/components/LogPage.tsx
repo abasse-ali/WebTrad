@@ -4,7 +4,7 @@ import { downloadBlob } from '../lib/exporter';
 import { clearLog, formatData, formatTime, logAsText, useLog, type LogCategory, type LogLevel } from '../lib/log';
 import { Icon } from './Icon';
 
-const CATEGORIES: (LogCategory | 'all')[] = ['all', 'job', 'import', 'ocr', 'ia', 'translate', 'export', 'app'];
+const CATEGORIES: (LogCategory | 'all')[] = ['all', 'job', 'import', 'ocr', 'ia', 'translate', 'voix', 'export', 'settings', 'app'];
 
 /** Settings → Activity log: everything the app did, newest first. */
 export function LogPage() {

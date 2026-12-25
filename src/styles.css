@@ -1784,13 +1784,16 @@ svg.spin {
   position: absolute;
   inset: 0;
   pointer-events: none;
+  isolation: isolate;
 }
 .tb > div {
   position: absolute;
   pointer-events: auto;
   cursor: pointer;
 }
+/* Every text over every erased place: two texts close to each other are not hidden by the other's. */
 .tb-text {
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1867,6 +1870,18 @@ svg.spin {
   touch-action: none;
 }
 
+/* A page of the website that did not come: shown where it should be. */
+.page-hole {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 20px;
+  text-align: center;
+  background: var(--surface);
+  border-block: 1px dashed var(--border);
+}
+
 .page-chip {
   position: absolute;
   top: 10px;
@@ -1941,14 +1956,14 @@ svg.spin {
   background: #121a2b;
   color: #f1f3f9;
   box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.5);
-  animation: rise 0.18s ease-out;
+  animation: rise-sheet 0.18s ease-out;
   --surface: #1c2538;
   --surface-2: #243048;
   --border: #2e3a54;
   --text: #f1f3f9;
   --muted: #96a0b5;
 }
-@keyframes rise {
+@keyframes rise-sheet {
   from {
     transform: translate(-50%, 30px);
     opacity: 0;

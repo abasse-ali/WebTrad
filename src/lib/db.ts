@@ -187,6 +187,34 @@ async function savePagesOnce(pages: Page[]): Promise<void> {
   chapterIds.forEach((id) => emit(id));
 }
 
+/**
+ * Pages put into a chapter: `order` is the whole chapter with them. All in
+ * one transaction: a chapter is never left with two pages of the same number.
+ */
+export function addPages(chapterId: string, added: Page[], order: string[]): Promise<void> {
+  return again(() => addPagesOnce(chapterId, added, order));
+}
+
+async function addPagesOnce(chapterId: string, added: Page[], order: string[]): Promise<void> {
+  const records = await Promise.all(added.map(toStored));
+  const database = await db();
+  const tx = database.transaction(['chapters', 'pages'], 'readwrite');
+  const store = tx.objectStore('pages');
+  for (const r of records) await store.put({ ...r, chapterId, index: Math.max(0, order.indexOf(r.id)) });
+  for (let cursor = await store.index('chapterId').openCursor(chapterId); cursor; cursor = await cursor.continue()) {
+    const index = order.indexOf(cursor.value.id);
+    if (index >= 0 && index !== cursor.value.index) await cursor.update({ ...cursor.value, index, rev: (cursor.value.rev ?? 0) + 1 });
+  }
+  const chapter = await tx.objectStore('chapters').get(chapterId);
+  if (chapter) {
+    const done = added.filter((p) => p.status === 'done').length;
+    const stats = chapter.stats && { ...chapter.stats, total: order.length, done: chapter.stats.done + done };
+    await tx.objectStore('chapters').put({ ...chapter, pageIds: order, ...(stats ? { stats } : {}) });
+  }
+  await tx.done;
+  emit(chapterId);
+}
+
 export function patchPage(id: string, patch: Partial<Page>): Promise<Page | undefined> {
   return again(() => patchPageOnce(id, patch));
 }

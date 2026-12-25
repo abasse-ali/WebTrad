@@ -603,7 +603,9 @@ export function isWatermark(text: string): boolean {
   return (
     SITE.test(t) ||
     SITE_CAPS.test(t) ||
-    /\b(toomics|toongod|webtoons?|manhwa\s?\d*|scan(s|lation)?|mangadex|lezhin|tappytoon)\b/i.test(t) && t.split(/\s+/).length <= 3
+    (/\b(toomics|toongod|webtoons?|manhwa\s?\d*|scans|scanlations?|mangadex|lezhin|tappytoon)\b/i.test(t) && t.split(/\s+/).length <= 3) ||
+    // A team's name ("Asura Scan"), not a line of the story ("SCAN COMPLETE", "FULL SCAN…").
+    (/^\p{L}[\p{L}\d]*\s+scan$/iu.test(t) && !/^(a|an|the|this|that|his|her|my|your|our|their|to|please|body|brain|full|quick|deep|initial|first|last|new|no|ct|mri|retina|eye|thermal|magic|mana|begin|start|stop|run|je|tu|il|elle|on|le|un|ce|mon|ton|son|premier|dernier|nouveau)\s/i.test(t))
   );
 }
 

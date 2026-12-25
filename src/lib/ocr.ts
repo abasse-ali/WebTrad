@@ -371,6 +371,8 @@ export interface TextLook {
   covered?: boolean;
   /** Colour of the outline of outlined letters (white letters in black, black in white…). */
   outlineColor?: string;
+  /** Its thickness, as a share of the size of the letters. */
+  outlineWidth?: number;
 }
 
 /**

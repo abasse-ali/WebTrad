@@ -34,6 +34,10 @@ export interface Chapter {
   sameLanguage?: boolean;
   /** Downloaded ahead ("download the rest"): translated when it is first opened. */
   deferred?: boolean;
+  /** Pages of the website that could not be downloaded (their place in its list, from 1): asked for again (complete.ts). */
+  missing?: { n: number; url: string }[];
+  /** When its pages were last compared with the ones of the website (complete.ts). */
+  checkedAt?: number;
 }
 
 export type ComicLayout = 'webtoon' | 'manga' | 'comic';
@@ -71,6 +75,12 @@ export interface Bubble {
   caps?: boolean;
   /** Colour of the outline around the letters, when the original has one of its own. */
   outlineColor?: string;
+  /** Thickness of that outline, as a share of the size of the letters. */
+  outlineWidth?: number;
+  /** Lettering on the artwork: the room free around it (page pixels), that a longer translation may take. */
+  room?: { x: number; y: number; w: number; h: number };
+  /** The translation moved by hand: how far from where it would be lettered (page pixels). The original stays erased where it is. */
+  offset?: { x: number; y: number };
   /**
    * The inside of the bubble, row by row (page pixels, margin taken off):
    * rows from `y`, every `step` pixels, each `[left, right]` in `x`. The
@@ -159,7 +169,10 @@ export interface Page {
   id: string;
   chapterId: string;
   index: number;
+  /** Name of the image file; downloaded from a website, its place in the list of that page comes first ("007-…"). */
   name: string;
+  /** Address the image was downloaded from. */
+  src?: string;
   width: number;
   height: number;
   blob: Blob;

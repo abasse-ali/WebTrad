@@ -251,6 +251,22 @@ export function nextAmbience(playing: string | null, wanted: string | undefined,
   return { id: wanted, calm: 0 };
 }
 
+/**
+ * What should be playing once these pages have been read, one after the
+ * other: reading that starts in the middle of a chapter (or again after a
+ * pause) takes the fight's music up where it was.
+ */
+export function sceneAfter(pages: ({ ambience?: string; sounds?: { sound: string }[] } | undefined)[]): { id: string | null; calm: number } {
+  let id: string | null = null;
+  let calm = 0;
+  for (const d of pages) {
+    const next = nextAmbience(id, pageAmbience(d), calm);
+    calm = next.calm;
+    if (next.id !== undefined) id = next.id === 'none' ? null : next.id;
+  }
+  return { id, calm };
+}
+
 /** The catalog id of a sound named by the AI, or undefined when it is not one of ours. */
 export function soundId(name: unknown): string | undefined {
   return resolve(name, SOUNDS);

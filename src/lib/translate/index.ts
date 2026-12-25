@@ -45,9 +45,11 @@ export async function translateTexts(
   target: string,
   signal?: AbortSignal,
   provider: ProviderId = getSettings().provider,
+  /** Asked again, even if translated before in this session. */
+  fresh = false,
 ): Promise<TranslateResult> {
   const keyOf = (t: string) => `${provider}|${source}|${target}|${t}`;
-  const missing = [...new Set(texts.filter((t) => t.trim() && !cache.has(keyOf(t))))];
+  let missing = [...new Set(texts.filter((t) => t.trim() && (fresh || !cache.has(keyOf(t)))))];
   let engineUsed = 'cache';
   if (missing.length > 0) {
     const errors: string[] = [];
@@ -60,11 +62,16 @@ export async function translateTexts(
         try {
           const out = await engine.translate({ texts: missing, source, target, signal });
           logInfo('translate', `Traduction de ${missing.length} texte(s) par ${engine.id}`, { de: source, vers: target, ms: since(start) });
+          const left: string[] = [];
           missing.forEach((t, i) => {
-            if (out[i]) cache.set(keyOf(t), out[i]);
+            if (!out[i]?.trim()) left.push(t);
+            else cache.set(keyOf(t), out[i]);
           });
-          engineUsed = engine.id;
+          if (!done) engineUsed = engine.id;
           done = true;
+          // A line the AI skipped goes to the next engine instead of staying
+          // in English.
+          missing = left.filter((t) => /\p{L}/u.test(t));
           break;
         } catch (err) {
           if ((err as Error).name === 'AbortError') throw err;
@@ -78,7 +85,7 @@ export async function translateTexts(
           break;
         }
       }
-      if (done) break;
+      if (done && missing.length === 0) break;
     }
     if (!done) throw new TranslateError(errors.join(' · ') || 'No translation engine available', 'all');
   }

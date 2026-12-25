@@ -3,6 +3,7 @@ import type { MessageKey, Translate } from '../i18n';
 import { useNearViewport } from '../hooks';
 import { INTERRUPTED } from '../lib/db';
 import { LINE_HEIGHT, layoutBubble, type BubbleLayout, type LayoutOptions } from '../lib/layout';
+import { shownAt } from '../lib/seams';
 import type { Box } from '../lib/text';
 import type { Bubble, Page } from '../lib/types';
 import { Icon } from './Icon';
@@ -11,11 +12,12 @@ const pct = (v: number, total: number) => `${(v / total) * 100}%`;
 
 function outlineShadow(l: BubbleLayout, width: number): string {
   const c = l.outlineColor;
-  const d = `${((l.fontSize * 0.08) / width) * 100}cqw`;
-  const n = `calc(-1 * ${d})`;
-  return [`${d} 0`, `${n} 0`, `0 ${d}`, `0 ${n}`, `${d} ${d}`, `${n} ${n}`, `${d} ${n}`, `${n} ${d}`]
-    .map((o) => `${o} 0 ${c}`)
-    .join(', ');
+  // All around the letters: a thick outline has corners with eight copies only.
+  const n = l.outlineWidth > 0.09 ? 16 : 8;
+  return Array.from({ length: n }, (_, k) => {
+    const at = (v: number) => `${(((l.fontSize * l.outlineWidth * 1.1 * v) / width) * 100).toFixed(3)}cqw`;
+    return `${at(Math.cos((k * 2 * Math.PI) / n))} ${at(Math.sin((k * 2 * Math.PI) / n))} 0 ${c}`;
+  }).join(', ');
 }
 
 function TranslatedLayer({
@@ -146,7 +148,7 @@ function EditLayer({
     e.stopPropagation();
     (e.target as Element).setPointerCapture(e.pointerId);
     const p = toImage(e);
-    drag.current = { kind, id: b.id, x0: p.x, y0: p.y, orig: { x: b.x, y: b.y, w: b.w, h: b.h }, moved: false };
+    drag.current = { kind, id: b.id, x0: p.x, y0: p.y, orig: shownAt(b), moved: false };
   };
 
   const onLayerDown = (e: ReactPointerEvent) => {
@@ -205,7 +207,7 @@ function EditLayer({
       }}
     >
       {bubbles.map((b, i) => {
-        const box = preview?.id === b.id ? preview.box : b;
+        const box = preview?.id === b.id ? preview.box : shownAt(b);
         return (
           <div
             key={b.id}

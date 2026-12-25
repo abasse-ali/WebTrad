@@ -22,6 +22,28 @@ export interface BubbleRegion extends Box {
   ink: number;
   /** The lettering is coloured (pink whispers, red shouts), not dark. */
   tinted?: boolean;
+  /** Light letters in a dark bubble or box: found on the negative of the page. */
+  dark?: boolean;
+}
+
+/**
+ * The page in negative: a black bubble with white letters reads there as a
+ * white one with black letters, for everything written for those.
+ */
+export function negative(px: Pixels): Pixels {
+  const data = new Uint8ClampedArray(px.data.length);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = 255 - px.data[i];
+    data[i + 1] = 255 - px.data[i + 1];
+    data[i + 2] = 255 - px.data[i + 2];
+    data[i + 3] = px.data[i + 3];
+  }
+  return { data, width: px.width, height: px.height };
+}
+
+/** The opposite of a colour (a colour measured on the negative of the page). */
+export function opposite(hex: string): string {
+  return toHex(parseHex(hex).map((v) => 255 - v));
 }
 
 /** Coloured lettering on paper: clearly not white, clearly a colour. */
@@ -695,7 +717,14 @@ function medianOf(values: number[]): number {
   return s[Math.floor(s.length / 2)] ?? 0;
 }
 
-const toHex = (c: readonly number[]) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+export const toHex = (c: readonly number[]) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+
+/** Colour of letters as drawn on the page: near black is black, near white is white. */
+export function letterColor(rgb: readonly number[]): string {
+  const lum = (rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000;
+  const spread = Math.max(...rgb) - Math.min(...rgb);
+  return lum < 60 && spread < 40 ? '#111111' : lum > 228 && spread < 30 ? '#ffffff' : toHex(rgb);
+}
 
 export function parseHex(hex: string): [number, number, number] {
   const v = parseInt(hex.slice(1), 16);
@@ -776,10 +805,7 @@ export function sampleInk(px: Pixels, box: Box, background: string): InkInfo | n
   const rgb: [number, number, number] = [medianOf(strokes[0]), medianOf(strokes[1]), medianOf(strokes[2])];
   const tones = [rgb];
   if (outlined) tones.push([medianOf(other[0]), medianOf(other[1]), medianOf(other[2])]);
-  const lum = (rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000;
-  const spread = Math.max(...rgb) - Math.min(...rgb);
-  const color = lum < 60 && spread < 40 ? '#111111' : lum > 228 && spread < 30 ? '#ffffff' : toHex(rgb);
-  return { color, tones };
+  return { color: letterColor(rgb), tones };
 }
 
 /**
@@ -1792,13 +1818,38 @@ export function fitShift(measured: { at: number; shift: number }[]): (at: number
  * around). Boxes in the pixels of `px`.
  */
 export function findTextBlocks(px: Pixels): Box[] {
+  return blocksOfMarks(letterMarks(px, false, 185), px.width * 0.045);
+}
+
+/**
+ * Blocks of lettering that `findTextBlocks` does not see: light letters on
+ * something dark (a black box, a night sky, a black outline around white
+ * letters), and big ones (a shout across a panel). The drawing holds many
+ * light specks: only rows of marks of one height, side by side on a line, are
+ * taken.
+ */
+export function findBareText(px: Pixels): { light: TextBlock[]; big: TextBlock[] } {
+  const W = px.width;
+  const light = letterMarks(px, true, 150);
+  const dark = letterMarks(px, false, 165);
+  return { light: blocksOfMarks(light, W * 0.045, true), big: [...blocksOfMarks(light, W * 0.09, true, W * 0.03), ...blocksOfMarks(dark, W * 0.09, true, W * 0.03)] };
+}
+
+export interface TextBlock extends Box {
+  /** Marks it is made of (letters, more or less). */
+  marks: number;
+  lines: number;
+}
+
+/** Marks the size of letters, dark on light or (`light`) light on dark, with what is around them at least `ring` light (or dark). */
+function letterMarks(px: Pixels, light: boolean, ringMin: number): Box[] {
   const { data, width: W, height: H } = px;
   const lum = new Uint8Array(W * H);
-  for (let p = 0, i = 0; p < lum.length; p++, i += 4) lum[p] = luminance(data, i);
+  for (let p = 0, i = 0; p < lum.length; p++, i += 4) lum[p] = light ? 255 - luminance(data, i) : luminance(data, i);
   const seen = new Uint8Array(W * H);
   const stack = new Int32Array(W * H);
   const minH = Math.max(3, Math.round(W * 0.006));
-  const maxH = Math.max(12, Math.round(W * 0.045));
+  const maxH = Math.max(12, Math.round(W * 0.09));
   const marks: Box[] = [];
   for (let start = 0; start < lum.length; start++) {
     if (seen[start] || lum[start] >= 110) continue;
@@ -1838,18 +1889,45 @@ export function findTextBlocks(px: Pixels): Box[] {
       ring += lum[y * W + rx0] + lum[y * W + rx1];
       ringN += 2;
     }
-    if (ring / ringN < 185 || n < 3) continue;
+    if (ring / ringN < ringMin || n < 3) continue;
     marks.push({ x: x0, y: y0, w, h });
   }
+  return marks.sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+/**
+ * Marks put together into lines, and lines into blocks. `strict` keeps only
+ * lines that can be nothing but lettering: four letters or more of one height,
+ * on one line. `minH`: the smallest letters looked for.
+ */
+function blocksOfMarks(all: Box[], maxH: number, strict = false, minH = 0): TextBlock[] {
+  maxH = Math.max(12, Math.round(maxH));
+  const marks = all.filter((m) => m.h <= maxH && m.w <= maxH * 1.6);
+  // A row told by its letters is read from left to right: from the top down,
+  // the letters a pixel taller than the others began rows of their own.
+  if (strict) marks.sort((a, b) => a.x - b.x);
   // Marks into lines: overlapping heights, small horizontal gap.
-  marks.sort((a, b) => a.y - b.y || a.x - b.x);
-  const lines: (Box & { count: number })[] = [];
+  const lines: (Box & { count: number; marks: Box[] })[] = [];
   for (const m of marks) {
-    const line = lines.find((l) => {
+    const joins = (l: Box) => {
       const overlap = Math.min(l.y + l.h, m.y + m.h) - Math.max(l.y, m.y);
       const gap = Math.max(m.x - (l.x + l.w), l.x - (m.x + m.w));
       return overlap >= Math.min(l.h, m.h) * 0.4 && gap <= Math.max(l.h, m.h) * 1.4;
-    });
+    };
+    let line = strict ? undefined : lines.find(joins);
+    if (strict) {
+      // Of the rows it may belong to, the one whose last letter it stands next to.
+      let least = Infinity;
+      for (const l of lines) {
+        if (!joins(l)) continue;
+        const last = l.marks[l.marks.length - 1];
+        const d = Math.abs(last.y + last.h / 2 - (m.y + m.h / 2)) * 2 + Math.max(0, m.x - (last.x + last.w));
+        if (d < least) {
+          least = d;
+          line = l;
+        }
+      }
+    }
     if (line) {
       const x1 = Math.max(line.x + line.w, m.x + m.w);
       const y1 = Math.max(line.y + line.h, m.y + m.h);
@@ -1858,7 +1936,12 @@ export function findTextBlocks(px: Pixels): Box[] {
       line.w = x1 - line.x;
       line.h = y1 - line.y;
       line.count++;
-    } else lines.push({ ...m, count: 1 });
+      line.marks.push(m);
+    } else lines.push({ ...m, count: 1, marks: [m] });
+  }
+  if (strict) {
+    const sure = lines.filter((l) => isRowOfLetters(l.marks, minH));
+    lines.splice(0, lines.length, ...sure);
   }
   // Lines into blocks: stacked closely, overlapping horizontally.
   const blocks: (Box & { count: number; lines: number })[] = [];
@@ -1880,7 +1963,29 @@ export function findTextBlocks(px: Pixels): Box[] {
     } else blocks.push({ ...l, lines: 1 });
   }
   // A word at least: three marks ("I…" included).
-  return blocks.filter((b) => b.count >= 3).map(({ x, y, w, h }) => ({ x, y, w, h }));
+  return blocks.filter((b) => b.count >= 3).map(({ x, y, w, h, count, lines: n }) => ({ x, y, w, h, marks: count, lines: n }));
+}
+
+/** Marks that can only be a row of letters: most of one height, standing on one line, close to one another. */
+function isRowOfLetters(marks: Box[], minH: number): boolean {
+  if (marks.length < 4) return false;
+  const heights = marks.map((m) => m.h).sort((a, b) => a - b);
+  // The height of the letters: small marks (dots, commas) aside.
+  const tall = heights.filter((h) => h >= heights[heights.length - 1] * 0.45);
+  const typical = tall[tall.length >> 1];
+  if (typical < Math.max(6, minH)) return false;
+  const letters = marks.filter((m) => m.h >= typical * 0.8 && m.h <= typical * 1.25).sort((a, b) => a.x - b.x);
+  if (letters.length < 4 || letters.length < marks.length * 0.5) return false;
+  const feet = letters.map((m) => m.y + m.h).sort((a, b) => a - b);
+  const foot = feet[feet.length >> 1];
+  if (letters.filter((m) => Math.abs(m.y + m.h - foot) <= typical * 0.16).length < letters.length * 0.75) return false;
+  // Letters are about as wide as they are tall, and their widths differ (not a fence, nor windows).
+  const widths = letters.map((m) => m.w / m.h);
+  const wide = widths.filter((w) => w >= 0.12 && w <= 1.5).length;
+  if (wide < letters.length * 0.8) return false;
+  let gaps = 0;
+  for (let k = 1; k < letters.length; k++) if (letters[k].x - (letters[k - 1].x + letters[k - 1].w) <= typical * 1.1) gaps++;
+  return gaps >= (letters.length - 1) * 0.75;
 }
 
 /**

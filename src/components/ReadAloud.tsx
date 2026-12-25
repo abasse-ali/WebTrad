@@ -7,24 +7,28 @@ import { bringNext, makeReady } from '../lib/batch';
 import { glideTime, glideTo, stopGliding } from '../lib/glide';
 import { keepVoice } from '../lib/keepalive';
 import { playingAt, playingState, sayingTime, showPlaying } from '../lib/nowplaying';
-import { ensureText, isRunning, needsText, textLanguage } from '../lib/pipeline';
+import { ensureText, isRunning, needsText, startChapter, textLanguage } from '../lib/pipeline';
 import { savePosition } from '../lib/progress';
 import { keepScreenOn } from '../lib/screen';
 import { seriesOf } from '../lib/series';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { bubbleAt, ensureSpeakers, needsSpeakers, readable } from '../lib/speakers';
 import { ensureDirection, needsDirection } from '../lib/direction';
-import { accountCredits, dubActive, estimateCost, googleLine, googleReady, isMainCharacter, lineAudio, magpieLine, magpieReady, soundAudio, soundsActive } from '../lib/dub';
+import { accountCredits, dubActive, estimateCost, googleLine, googleReady, isMainCharacter, lineAudio, magpieLine, magpieReady, soundAudio, soundsActive, type Asked } from '../lib/dub';
+import { dropClip } from '../lib/clips';
+import { patchPage } from '../lib/db';
 import { GoogleError, MONTH_LIMIT } from '../lib/google';
 import { ElevenError } from '../lib/eleven';
 import { MagpieError } from '../lib/magpie';
 import { mixDevicePick, mixProvider, naturalVoices } from '../lib/mix';
 import { MagpieCast } from './MagpieCast';
 import { MixCast } from './MixCast';
-import { AMBIENCES, SOUNDS, clipKey, nextAmbience, pageAmbience } from '../lib/sfx';
+import { combatMusic } from '../lib/music';
+import { AMBIENCES, FIGHT, SOUNDS, clipKey, nextAmbience, pageAmbience, sceneAfter } from '../lib/sfx';
 import { applyVolumes, currentAmbience, decode, playEffect, playTogether, setAmbience, stopStage, unlockStage } from '../lib/stage';
 import { getSleep, noteTouch, readOn, setSleep, sleepDue, unattended, useSleep } from '../lib/voicerun';
 import { logWarn } from '../lib/log';
+import { within } from '../lib/wait';
 import { navigate } from '../router';
 import { ElevenCast } from './ElevenCast';
 import type { Bubble, Chapter, Page } from '../lib/types';
@@ -50,9 +54,28 @@ const RATES = [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6];
 const GAP_MS = 280;
 /** How long a page without text stays at the reading place before the next one. */
 const PICTURE_MS = 1500;
-/** Lines made ahead of the one being said, and pages whose texts and speakers are found ahead. */
-const LINES_AHEAD = 4;
-const PAGES_AHEAD = 2;
+/** Lines made ahead of the one being said. */
+const LINES_AHEAD = 5;
+/**
+ * How far ahead the pages are made ready (their texts, who says them): until
+ * so many lines wait, so many pages away at most, so many pages at once.
+ * Sites cut a chapter in pages of one or two bubbles, read faster than the
+ * AI answers for one page: the voice stopped at each.
+ */
+const LINES_READY = 14;
+const PAGES_AHEAD = 7;
+const PAGES_AT_ONCE = 2;
+/**
+ * How long the page to read is waited for, while the AI says who speaks and
+ * how: not long when who speaks is known already (found when it was
+ * translated), longer when no one is. What comes later still serves.
+ */
+const DIRECTION_MS = 5_000;
+const SPEAKERS_MS = 25_000;
+/** A line not made by then is said by another voice. */
+const LINE_MS = 20_000;
+/** Pages gone back to know what was playing where reading starts. */
+const SCENE_PAGES = 8;
 /** How long the end of a chapter shows before the next one opens. */
 const NEXT_MS = 2500;
 
@@ -104,6 +127,8 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
   const voices = useRef<VoiceInfo[]>([]);
   /** The language the voices were chosen for. */
   const voicesLang = useRef('');
+  /** Pages whose translation this reading has asked for: once each. */
+  const translating = useRef(new Set<string>());
   const mark = useRef<HTMLDivElement>(null);
 
   /** The first bubble on screen (or below it), where reading starts. */
@@ -211,20 +236,21 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
     const engine = getSettings().voiceEngine;
     const dub = dubActive();
     const magpie = magpieReady(chapter.targetLang);
-    const google = googleReady();
     const fx = soundsActive();
-    const staged = engine !== 'device' && (dub || magpie || google || fx.sfx || fx.ambience);
+    const staged = engine !== 'device' && (dub || magpie || googleReady() || fx.sfx || fx.ambience);
     if (staged) applyVolumes();
     // A voice that failed for good (credits spent, key refused) is left for the next one.
     let elevenOff = false;
     let magpieOff = false;
     let googleOff = false;
+    // Google's voices come back by themselves after a rest (too many requests in a minute): said once.
+    let toldRest = false;
     const mix = engine === 'mix';
     /** Who says a line: ElevenLabs, NVIDIA's voices, Google's, or the device's. */
     const providerFor = (b: Bubble): Server | 'device' => {
       const nv = magpie && !magpieOff;
       // The three sources (and Google's four voices): each character's own (mix.ts).
-      if (mix) return mixProvider(chapter.title, b, { eleven: dub && !elevenOff, magpie: nv, google: google && !googleOff, lang: chapter.targetLang, device: voices.current });
+      if (mix) return mixProvider(chapter.title, b, { eleven: dub && !elevenOff, magpie: nv, google: !googleOff && googleReady(), lang: chapter.targetLang, device: voices.current });
       if (engine === 'eleven' && dub && !elevenOff) {
         // Credits saved: ElevenLabs for the main characters, NVIDIA for the others and the narration.
         if (getSettings().eleven.mixNvidia && nv && !isMainCharacter(chapter.title, b)) return 'magpie';
@@ -232,11 +258,37 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
       }
       return engine !== 'device' && nv ? 'magpie' : 'device';
     };
-    const audioFor = (prov: Server, p: Page, b: Bubble, s?: AbortSignal) =>
-      prov === 'eleven' ? lineAudio(chapter, p, b, s) : prov === 'google' ? googleLine(chapter, p, b, s) : magpieLine(chapter, p, b, s);
+    const audioFor = (prov: Server, p: Page, b: Bubble, asked: Asked) =>
+      prov === 'eleven' ? lineAudio(chapter, p, b, asked) : prov === 'google' ? googleLine(chapter, p, b, asked) : magpieLine(chapter, p, b, asked);
+    /** The sound of a line, waited for now; one kept that cannot be read is made again. */
+    const bufferOf = async (prov: Server, p: Page, b: Bubble): Promise<AudioBuffer | undefined> => {
+      for (let tries = 0; ; tries++) {
+        const line = await audioFor(prov, p, b, { signal });
+        if (!line) return undefined;
+        try {
+          return await decode(line.key, line.bytes);
+        } catch (err) {
+          if (tries > 0 || signal.aborted) throw err;
+          logWarn('voix', `Réplique gardée illisible, refaite : ${(err as Error).message.slice(0, 100)}`);
+          await dropClip(line.key);
+        }
+      }
+    };
+    /** Pages nobody translates (stopped, or failed): their translation is asked for, once. */
+    const translate = async (from: number) => {
+      if (chapter.raw || isRunning(chapter.id)) return;
+      const todo = pagesRef.current.slice(from).filter((x) => x.status !== 'done' && !translating.current.has(x.id));
+      if (todo.length === 0) return;
+      for (const x of todo) translating.current.add(x.id);
+      logInfo('voix', `Lecture à voix haute : ${todo.length} page(s) pas encore traduites, traduction demandée`);
+      for (const x of todo) if (x.status === 'error') await patchPage(x.id, { status: 'pending', error: undefined });
+      void startChapter(chapter.id, { pageIds: todo.map((x) => x.id) });
+    };
     // Started from what is on screen: once the texts of that page are read, from the first one shown.
     let aim = pos.current === null;
     let { page, item } = pos.current ?? fromScreen();
+    await translate(page);
+    if (signal.aborted) return;
     if (dub && (engine === 'eleven' || mix)) {
       // What the rest of the chapter costs, against the credits left.
       void accountCredits().then((c) => {
@@ -270,27 +322,39 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
         }
       }
     };
-    /** The ambience asked for last (it may still be being made), and the calm pages since the last fight. */
-    let scene: string | null = currentAmbience();
+    // What the pages before had playing: a fight's music is taken up again after
+    // a pause, or when reading starts in the middle of the fight.
+    let { id: scene, calm } = sceneAfter(pagesRef.current.slice(Math.max(0, page - SCENE_PAGES), page).map((x) => x.direction));
     /** Pages whose direction failed, already said on screen. */
     const warned = new Set<string>();
-    let calm = 0;
+    /** The sound of an ambience; for a fight the app's own music when there is no other (music.ts). */
+    const ambienceSound = async (id: string): Promise<AudioBuffer | undefined> => {
+      const made = soundAudio('ambience', id);
+      // One still being made (half a minute) serves the next fight.
+      const bytes = await (id === FIGHT ? within(made, 1200, () => undefined) : made);
+      return bytes ? decode(clipKey('ambience', id), bytes) : id === FIGHT ? combatMusic() : undefined;
+    };
+    /** Plays the ambience of the scene (which may change while it is made). */
+    const setScene = () => {
+      const id = scene;
+      if (id === currentAmbience()) return;
+      if (!id) return setAmbience(null);
+      ambienceSound(id).then(
+        (buffer) => {
+          if (signal.aborted || scene !== id) return;
+          // No sound for this scene: silence rather than the one of the scene before.
+          setAmbience(buffer ? id : null, buffer, AMBIENCES[id]?.gain ?? 1);
+        },
+        (err: Error) => logWarn('voix', `Ambiance « ${id} » non jouée : ${err.message.slice(0, 120)}`),
+      );
+    };
     /** The ambience of the page: kept when the page says nothing of it; the combat music goes on through a pause in a fight. */
     const ambienceOf = (p: Page) => {
       if (!fx.ambience) return;
       const next = nextAmbience(scene, pageAmbience(p.direction), calm);
       calm = next.calm;
-      const id = next.id;
-      if (id === undefined || id === (scene ?? 'none')) return;
-      if (id === 'none') {
-        scene = null;
-        return setAmbience(null);
-      }
-      scene = id;
-      void soundAudio('ambience', id).then(async (bytes) => {
-        if (!bytes || signal.aborted || scene !== id) return;
-        setAmbience(id, await decode(clipKey('ambience', id), bytes), AMBIENCES[id]?.gain ?? 1);
-      });
+      if (next.id !== undefined) scene = next.id === 'none' ? null : next.id;
+      setScene();
     };
     /** The others saying a bubble with several tails, each as a line of their own. */
     const chorusOf = (b: Bubble): Bubble[] => (b.chorus ?? []).map((speaker) => ({ ...b, speaker, gender: undefined, chorus: undefined }));
@@ -303,45 +367,64 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
     /** Sounds and the next lines made ahead, while this one is said: those of page `index` from `from`, then those of the pages after it. */
     const prepare = (index: number, from: number) => {
       let left = LINES_AHEAD;
+      let rank = 1;
       for (let i = index; left > 0; i++) {
         const p = pageAt(i);
         if (!p || p.status !== 'done' || (i > index && (needsText(p, chapter) || (staged && needsDirection(p))))) return;
         if (fx.sfx) for (const cue of p.direction?.sounds ?? []) void soundAudio('sfx', cue.sound);
+        // The music of a fight to come, ready as it begins.
+        const wanted = fx.ambience ? pageAmbience(p.direction) : undefined;
+        if (wanted && wanted !== 'none') void ambienceSound(wanted).catch(() => undefined);
         const lines = readable(p.bubbles, chapter.layout).slice(i === index ? from : 0);
         for (const b of lines.slice(0, left)) {
           left--;
           for (const part of [b, ...chorusOf(b)]) {
             const prov = providerFor(part);
-            if (prov !== 'device') void audioFor(prov, p, part).catch(() => undefined);
+            if (prov !== 'device') void audioFor(prov, p, part, { signal, rank }).catch(() => undefined);
+          }
+          rank++;
+        }
+      }
+    };
+    /** Pages being made ready, or that were (or failed: made when their turn comes). */
+    const started = new Set<string>();
+    let looking = 0;
+    /** The next page to make ready, close enough to the one read; -1 when there is none for now. */
+    const nextToPrepare = (): number => {
+      let lines = 0;
+      for (let i = page + 1; i <= page + PAGES_AHEAD && lines < LINES_READY; i++) {
+        const p = pageAt(i);
+        if (!p || p.status !== 'done') return -1;
+        if (!started.has(p.id) && (needsText(p, chapter) || (staged ? needsDirection(p) : needsSpeakers(p)))) return i;
+        lines += readable(p.bubbles, chapter.layout).length;
+      }
+      return -1;
+    };
+    /** The next pages made ready while this one is read: their texts, who says them. */
+    const lookAhead = async () => {
+      // The texts of a chapter read as it is are read by the phone: one page at a time.
+      if (looking >= (chapter.raw ? 1 : PAGES_AT_ONCE)) return;
+      looking++;
+      try {
+        for (let i = nextToPrepare(); i >= 0 && !signal.aborted; i = nextToPrepare()) {
+          let p = pageAt(i)!;
+          started.add(p.id);
+          const near = { prev: pageAt(i - 1), next: pageAt(i + 1) };
+          try {
+            if (needsText(p, chapter)) p = await ensureText(p, chapter, lang, near);
+            if (signal.aborted) return;
+            if (staged ? needsDirection(p) : needsSpeakers(p)) p = await (staged ? ensureDirection : ensureSpeakers)(p, chapter, signal, near);
+            ready.set(p.id, p);
+          } catch {
+            /* made when its turn comes */
           }
         }
-      }
-    };
-    /** The next pages made ready while this one is read, one after the other: their texts, who says them. */
-    let aheadTo = 0;
-    let looking = false;
-    const lookAhead = async (index: number) => {
-      aheadTo = index + PAGES_AHEAD;
-      if (looking) return;
-      looking = true;
-      try {
-        for (let i = index + 1; i <= aheadTo && !signal.aborted; i++) {
-          let p = pageAt(i);
-          if (!p || p.status !== 'done') return;
-          const near = { prev: pageAt(i - 1), next: pageAt(i + 1) };
-          if (needsText(p, chapter)) p = await ensureText(p, chapter, lang, near);
-          if (signal.aborted) return;
-          if (staged ? needsDirection(p) : needsSpeakers(p)) p = await (staged ? ensureDirection : ensureSpeakers)(p, chapter, undefined, near);
-          ready.set(p.id, p);
-        }
-      } catch {
-        /* made when its turn comes */
       } finally {
-        looking = false;
+        looking--;
       }
     };
-    /** How fast a line is played: NVIDIA's at the reading speed (ElevenLabs and Google make it at that speed). */
-    const rateOf = (prov: Server) => (prov === 'magpie' ? Math.min(1.25, Math.max(0.85, getSettings().voiceRate)) : 1);
+    /** How fast a line is played: the lines are made at their own speed, the reading speed is given here (the voice as high as it was). */
+    const rateOf = () => Math.min(1.6, Math.max(0.7, getSettings().voiceRate));
     /** The lines of the others saying the bubble with its speaker (those that could be made). */
     const chorusLines = async (p: Page, b: Bubble) => {
       const parts = await Promise.all(
@@ -350,8 +433,8 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
           // The device's voices cannot speak at once: the speaker alone says it.
           if (prov === 'device') return undefined;
           try {
-            const line = await audioFor(prov, p, part, signal);
-            return line ? { buffer: await decode(line.key, line.bytes), rate: rateOf(prov) } : undefined;
+            const buffer = await bufferOf(prov, p, part);
+            return buffer ? { buffer, rate: rateOf() } : undefined;
           } catch {
             return undefined;
           }
@@ -364,9 +447,12 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
      * with several tails at the same time; false when that voice could not say it.
      */
     const sayWith = async (prov: Server, p: Page, b: Bubble): Promise<boolean> => {
-      const [line, others] = await Promise.all([audioFor(prov, p, b, signal), chorusLines(p, b)]);
-      if (!line) return false;
-      await playTogether([{ buffer: await decode(line.key, line.bytes), rate: rateOf(prov) }, ...others], signal);
+      const late = () => {
+        throw new Error(`pas de réponse en ${LINE_MS / 1000} s`);
+      };
+      const [buffer, others] = await within(Promise.all([bufferOf(prov, p, b), chorusLines(p, b)]), LINE_MS, late);
+      if (!buffer || signal.aborted) return false;
+      await playTogether([{ buffer, rate: rateOf() }, ...others], signal);
       return true;
     };
     /** The page said before, with who says what in it. */
@@ -374,15 +460,18 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
     /** Pages gone through, and those passed because they are not translated. */
     let passed = 0;
     let skipped = 0;
+    if (fx.ambience) setScene();
     while (page < pagesRef.current.length) {
       // The next chapter is brought while the last part of this one is read.
       if (getSettings().voiceChain !== false && getSleep() !== 'chapter' && pagesRef.current.length - page <= Math.max(4, pagesRef.current.length * 0.4)) {
         void bringFollowing().catch(() => undefined);
       }
       let p = pagesRef.current[page];
-      // A page still being translated: its turn comes once it is done. Not
-      // when nothing translates it (the chapter stopped): reading went no
-      // further, waiting for it forever.
+      // A page still being translated: its turn comes once it is done. One
+      // nobody translates is asked for once, then passed.
+      if (p.status !== 'done') await translate(page);
+      if (signal.aborted) return;
+      p = pagesRef.current[page];
       let shown = false;
       while (p.status !== 'done' && p.status !== 'error' && isRunning(chapter.id)) {
         setStatus(t('reader.voice.waiting', { page: p.index + 1 }));
@@ -412,30 +501,39 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
       if (staged && needsDirection(p)) {
         // Who speaks and how, the sounds and the ambience (the AI, once per page).
         setStatus(t('reader.voice.direction'));
+        const lines = readable(p.bubbles, chapter.layout);
+        const told = lines.length === 0 || lines.some((b) => b.kind && (b.speaker || b.kind === 'narration' || b.kind === 'sign'));
         try {
-          p = await ensureDirection(p, chapter, signal, around);
+          const waited: Page = p;
+          const job = ensureDirection(waited, chapter, signal, around);
+          // What comes too late for the first lines serves the next ones (see latest).
+          job.then((d) => ready.set(d.id, d)).catch(() => undefined);
+          p = await within(job, told ? DIRECTION_MS : SPEAKERS_MS, () => waited);
         } catch {
           if (signal.aborted) return;
         }
         // The AI could not say who speaks: said on screen (why is in the log).
-        const missed = p.direction?.missed;
-        if (missed && !warned.has(p.id)) {
+        if (p.direction?.missed && !told && !warned.has(p.id)) {
           warned.add(p.id);
-          setNotice(t('reader.voice.direction.missed', { page: p.index + 1, error: missed.error.slice(0, 90) }));
+          setNotice(t('reader.voice.direction.missed', { page: p.index + 1 }));
         }
       } else if (!staged && needsSpeakers(p)) {
         setStatus(t('reader.voice.cast'));
         try {
-          p = await ensureSpeakers(p, chapter, signal, around);
+          const waited: Page = p;
+          const job = ensureSpeakers(waited, chapter, signal, around);
+          job.then((d) => ready.set(d.id, d)).catch(() => undefined);
+          p = await within(job, SPEAKERS_MS, () => waited);
         } catch {
           if (signal.aborted) return;
         }
       }
       setStatus(null);
       if (signal.aborted) return;
-      ready.set(p.id, p);
+      if (!ready.has(p.id) || !needsDirection(p)) ready.set(p.id, p);
       // The next pages are prepared while this one is read.
-      void lookAhead(page);
+      for (let i = 0; i < PAGES_AT_ONCE; i++) void lookAhead();
+      let staging = p.direction;
       ambienceOf(p);
       const items = readable(p.bubbles, chapter.layout);
       prepare(page, item);
@@ -448,6 +546,13 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
         if (signal.aborted) return;
       }
       for (; item < items.length; item++) {
+        // Who says it and how, found since this page began.
+        const latest = pageAt(page);
+        if (latest && latest.id === p.id) p = latest;
+        if (p.direction && p.direction !== staging) {
+          staging = p.direction;
+          ambienceOf(p);
+        }
         pos.current = { page, item };
         // The sleep timer: the voice stops here, and the phone can go to sleep.
         if (sleepDue()) {
@@ -456,7 +561,9 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
           setState('pause');
           return;
         }
-        const b = items[item];
+        const b = p.bubbles.find((x) => x.id === items[item].id) ?? items[item];
+        // A sound effect after all: heard, not read out.
+        if (b.hidden) continue;
         const key = speakerOfBubble(b, chapter.title);
         await playCues(p, b.id);
         if (signal.aborted) return;
@@ -485,10 +592,14 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
               magpieOff = true;
               setNotice(t('reader.voice.nvidia.auth'));
             }
-            if (err instanceof GoogleError && (err.code === 'auth' || err.code === 'quota' || err.code === 'limit')) {
+            if (err instanceof GoogleError && (err.code === 'auth' || err.code === 'limit')) {
               googleOff = true;
-              const notice = err.code === 'limit' ? 'reader.voice.google.limit' : err.code === 'quota' ? 'reader.voice.google.quota' : 'reader.voice.google.auth';
-              setNotice(t(notice, { error: err.message.slice(0, 90), limit: MONTH_LIMIT.toLocaleString() }));
+              setNotice(t(err.code === 'limit' ? 'reader.voice.google.limit' : 'reader.voice.google.auth', { error: err.message.slice(0, 90), limit: MONTH_LIMIT.toLocaleString() }));
+            }
+            // Too many requests: the others read for a minute, then Google's voices again.
+            if (err instanceof GoogleError && err.code === 'quota' && !toldRest) {
+              toldRest = true;
+              setNotice(t('reader.voice.google.quota'));
             }
             logWarn('voix', `Voix ${prov === 'eleven' ? 'ElevenLabs' : prov === 'google' ? 'Google' : 'NVIDIA'} indisponible : ${(err as Error).message.slice(0, 140)}`);
             // The next voice of the chain says this line.
@@ -508,7 +619,10 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
       await playCues(p, '');
       if (signal.aborted) return;
       passed++;
-      if (p.status !== 'done') skipped++;
+      if (p.status !== 'done') {
+        skipped++;
+        setNotice(t('reader.voice.page.skipped', { page: p.index + 1 }));
+      }
       last = p;
       page++;
       item = 0;
@@ -758,7 +872,7 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
   const nameOf = (label: string) => castOf(chapter.title).find((m) => m.key === roleOf(chapter.title, { speaker: label }).key)?.label ?? label;
   const one = now
     ? now.key && !now.key.startsWith('?')
-      ? nameOf(now.bubble.speaker!)
+      ? (castOf(chapter.title).find((m) => m.key === now.key)?.label ?? roleOf(chapter.title, now.bubble).label ?? now.bubble.speaker!)
       : now.key === '?female'
         ? t('reader.voice.woman')
         : now.key === '?male'
