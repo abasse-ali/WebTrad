@@ -912,7 +912,7 @@ li + li > .choice::before {
 .page-chip,
 .chapter-end,
 .list-text,
-.reader-status {
+.reader-note {
   overflow-wrap: anywhere;
 }
 
@@ -1369,17 +1369,9 @@ li + li > .choice::before {
   bottom: calc(var(--dock-h) + var(--dock-gap) + 16px);
 }
 
-.reader ~ .quick-status {
-  bottom: calc(146px + env(safe-area-inset-bottom));
-}
-
-/* "Download the rest": above the quick import banner, both can show at once. */
-.app .batch-status {
+/* "Download the rest": above the quick import banner when both show at once. */
+.app .quick-status:not(.batch-status) ~ .batch-status {
   bottom: calc(var(--dock-h) + var(--dock-gap) + 96px);
-}
-
-.reader ~ .batch-status {
-  bottom: calc(226px + env(safe-area-inset-bottom));
 }
 
 @media (min-width: 761px) {
@@ -1387,7 +1379,7 @@ li + li > .choice::before {
     bottom: 24px;
   }
 
-  .app .batch-status {
+  .app .quick-status:not(.batch-status) ~ .batch-status {
     bottom: 104px;
   }
 }
@@ -1400,6 +1392,23 @@ li + li > .choice::before {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.batch-status strong,
+.batch-status small {
+  display: block;
+}
+
+.batch-status strong,
+.batch-status:has(.spinner) small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-status small {
+  color: var(--muted);
+  font-size: 0.86rem;
 }
 
 @keyframes rise-toast {
@@ -2659,8 +2668,10 @@ li + li > .choice::before {
   color: var(--text);
 }
 
-/* The bar: pieces of glass over the page. It slides away while reading,
-   and comes back on a scroll up or a tap. */
+/* The bar: pieces of glass over the page. It slides away while reading, and
+   comes back on a tap: nothing is left over the drawings meanwhile. Its height
+   never changes (what is said under it hangs from it): the page being read
+   does not move. */
 .reader-top {
   position: sticky;
   top: 0;
@@ -2684,10 +2695,14 @@ li + li > .choice::before {
   transform: translateY(-115%);
 }
 
-/* While a chapter is being translated its progress line stays in sight. */
+/* While a chapter is being translated its progress line stays in sight, on the very edge of the screen. */
 .reader-top.hidden.running {
   transform: none;
   pointer-events: none;
+}
+
+.reader-top.hidden.running .progress {
+  height: 2px;
 }
 
 .reader-top.hidden.running::before,
@@ -2712,6 +2727,10 @@ li + li > .choice::before {
 
 .reader-title {
   flex: 1;
+  border: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -2746,6 +2765,30 @@ li + li > .choice::before {
   font-weight: 500;
 }
 
+.reader-title:disabled {
+  cursor: default;
+}
+
+/* What is under way, in place of the name of the series. */
+.reader-title .doing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-title .doing span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reader-title .spinner {
+  width: 11px;
+  height: 11px;
+  border-width: 2px;
+}
+
 .reader-title strong {
   font-size: 0.99rem;
   font-weight: 600;
@@ -2758,8 +2801,8 @@ li + li > .choice::before {
   left: 0;
   right: 0;
   top: 0;
-  height: calc(3px + env(safe-area-inset-top));
-  border-bottom: 3px solid var(--accent);
+  height: calc(2px + env(safe-area-inset-top));
+  border-bottom: 2px solid var(--accent);
   transform-origin: left;
   transition: transform 0.4s ease;
 }
@@ -2833,25 +2876,86 @@ li + li > .choice::before {
   font-size: 0.99rem;
 }
 
-/* What is going on: the translation, a message, the tools of the editor. */
-.reader-status {
+/* What the reader can do about the chapter (translate it, go on), and the
+   tools of the editor: hung under the bar, and gone with it. */
+.reader-note {
+  position: absolute;
+  top: calc(100% - 2px);
+  left: 12px;
+  right: 12px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 8px 12px;
+  gap: 6px 10px;
   width: fit-content;
-  max-width: 100%;
-  margin: 10px auto 0;
-  padding: 9px 16px;
-  border-radius: 24px;
-  font-size: 0.89rem;
+  max-width: min(440px, calc(100% - 24px));
+  margin: 0 auto;
+  padding: 5px 6px 5px 14px;
+  border-radius: 22px;
+  font-size: 0.87rem;
   text-align: center;
 }
 
-.reader-status .btn.small {
+.reader-note:has(> .btn:only-child) {
+  padding: 5px;
+}
+
+.reader-note .btn.small {
   min-height: 34px;
+  font-size: 0.87rem;
+}
+
+/* A message in passing, at the foot of the page. */
+.reader-toast {
+  position: fixed;
+  z-index: 60;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: fit-content;
+  max-width: min(420px, calc(100% - 56px));
+  padding: 9px 17px;
+  border-radius: 22px;
+  background: rgb(44 44 46 / 0.9);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-edge);
   font-size: 0.88rem;
+  line-height: 1.35;
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  animation: rise-toast 0.35s var(--slide);
+}
+
+/* Above the bar, the controls of the scrolling or those of the voice. */
+.reader-toast.raised {
+  bottom: calc(76px + env(safe-area-inset-bottom));
+}
+
+/* What is under way, in full. */
+.now {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0 0 12px;
+  padding: 16px;
+  border-radius: var(--radius);
+  background: var(--solid);
+}
+
+.now h3,
+.now p {
+  margin: 0;
+}
+
+.now h3 {
+  font-size: 1.02rem;
+}
+
+.now .btn {
+  margin-top: 5px;
 }
 
 .notice-inline {
@@ -2860,13 +2964,6 @@ li + li > .choice::before {
   gap: 4px;
   color: var(--warn);
   text-align: left;
-}
-
-/* What goes on besides the progress (images down at the provider): a line of its own. */
-.status-note {
-  flex-basis: 100%;
-  color: var(--muted);
-  font-size: 0.84rem;
 }
 
 /* What was done, nothing gone wrong. */
@@ -3074,34 +3171,27 @@ li + li > .choice::before {
   text-align: right;
 }
 
-.page.working::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: rgb(0 0 0 / 0.25);
-  pointer-events: none;
+.page-chip:has(> .spinner) {
+  flex-direction: row;
+  align-items: center;
 }
 
-.scanline {
-  position: absolute;
-  z-index: 1;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 130px;
-  background: linear-gradient(transparent, rgb(255 255 255 / 0.4), transparent);
-  animation: scan 2.4s linear infinite;
-  pointer-events: none;
+.page-chip .spinner {
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
 }
 
-@keyframes scan {
-  from {
-    top: -130px;
-  }
+/* While reading, a page not translated yet says it with a small wheel at
+   most: no words over the drawing. */
+.reading .page-chip:not(.error) {
+  padding: 6px;
+  background: rgb(0 0 0 / 0.5);
+}
 
-  to {
-    top: 100%;
-  }
+.reading .page-chip:not(.error, :has(> .spinner)),
+.reading .page-chip:not(.error) > span:not(.spinner) {
+  display: none;
 }
 
 /* The end of a chapter: what comes next. */
@@ -3235,8 +3325,17 @@ li + li > .choice::before {
 }
 
 .reader-foot {
-  padding: 11px 13px 13px;
-  border-radius: 34px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px 5px 17px;
+  border-radius: 999px;
+}
+
+.reader-foot input {
+  flex: 1;
+  min-width: 0;
+  margin-right: 6px;
 }
 
 .reader-foot.hidden {
@@ -3245,58 +3344,12 @@ li + li > .choice::before {
   pointer-events: none;
 }
 
-.foot-place,
-.foot-modes {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.foot-place .icon-btn {
-  width: 40px;
-  height: 40px;
-}
-
-.foot-place input {
-  flex: 1;
-}
-
 .foot-count {
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 9px);
-  transform: translateX(-50%);
-  padding: 4px 13px;
-  border-radius: 999px;
-  background: rgb(0 0 0 / 0.72);
-  color: #fff;
-  font-size: 0.84rem;
+  margin-right: 5px;
+  font-size: 0.88rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.foot-count .spinner {
-  width: 13px;
-  height: 13px;
-  margin-right: 5px;
-  border-width: 2px;
-  vertical-align: -2px;
-}
-
-.foot-modes {
-  margin-top: 5px;
-}
-
-.foot-modes .segmented {
-  flex: 1;
-  min-width: 0;
-}
-
-.foot-modes > .icon-btn {
-  width: 46px;
-  height: 46px;
-  background: var(--fill);
 }
 
 /* Automatic scrolling: its controls. */

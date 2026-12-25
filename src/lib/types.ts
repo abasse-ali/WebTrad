@@ -77,6 +77,8 @@ export interface Bubble {
   outlineColor?: string;
   /** Thickness of that outline, as a share of the size of the letters. */
   outlineWidth?: number;
+  /** That outline is a glow (the windows of a game): how far it fades around the letters, as a share of their size. */
+  glow?: number;
   /** Lettering on the artwork: the room free around it (page pixels), that a longer translation may take. */
   room?: { x: number; y: number; w: number; h: number };
   /** The translation moved by hand: how far from where it would be lettered (page pixels). The original stays erased where it is. */

@@ -51,6 +51,36 @@ const LANGUAGES: Record<string, string[]> = {
   'kor+jpn+chi_sim': [],
 };
 
+/** Those written with our letters. */
+const LATIN = new Set(['eng', 'fra', 'spa', 'por', 'ita', 'deu', 'ind', 'vie']);
+
+/** Letters of the Cyrillic and Greek alphabets drawn like ours (the small ones of the second row like small capitals), and ours. */
+const ALIKE = new Map(
+  [
+    ['АВСЕНІЈКМОРЅТУХИЯ', 'ABCEHIJKMOPSTYXNR'],
+    ['внкмт', 'BHKMT'],
+    ['асеіјорѕух', 'aceijopsyx'],
+    ['ΑΒΕΖΗΙΚΜΝΟΡΤΥΧο', 'ABEZHIKMNOPTYXo'],
+  ].flatMap(([theirs, ours]) => [...theirs].map((c, i): [string, string] => [c, ours[i]])),
+);
+const OTHER_ALPHABET = /[\p{Script=Cyrillic}\p{Script=Greek}]/u;
+
+/**
+ * A word read in another alphabet than the page's: Vision writes the short
+ * ones it is not sure of in Cyrillic ("OKAY?", "MY", "HEY" drawn in
+ * capitals). They were no letters of the language, and the bubble was left
+ * untranslated, or the word missing from its sentence.
+ */
+export function latinLetters(text: string): string {
+  return text.replace(/\p{L}+/gu, (word) => {
+    if (!OTHER_ALPHABET.test(word)) return word;
+    const ours = [...word].map((c) => ALIKE.get(c) ?? c).join('');
+    // A letter that is like none of ours: really written so.
+    if (OTHER_ALPHABET.test(ours)) return word;
+    return /\p{Ll}\p{Lu}|^\p{Lu}{2}/u.test(ours) ? ours.toUpperCase() : ours;
+  });
+}
+
 /** Languages the system refused (an older iOS): read by Tesseract. */
 const refused = new Set<string>();
 let failures = 0;
@@ -97,8 +127,8 @@ export function inkRows(lum: (x: number, y: number) => number, box: number[]): [
   return top >= 0 && bottom - top >= h * 0.45 ? [top, bottom] : usual;
 }
 
-/** Vision's lines as a Tesseract result. */
-export function asTesseract(lines: NativeLine[], lum: (x: number, y: number) => number): OcrResult {
+/** Vision's lines as a Tesseract result. `latin`: of a page written with our letters. */
+export function asTesseract(lines: NativeLine[], lum: (x: number, y: number) => number, latin = false): OcrResult {
   return {
     data: {
       blocks: [
@@ -106,22 +136,24 @@ export function asTesseract(lines: NativeLine[], lum: (x: number, y: number) => 
           paragraphs: [
             {
               lines: lines.map((l) => {
-                const confidence = confidenceOf(l.confidence);
+                const read = latin ? latinLetters(l.text) : l.text;
+                // The shapes of the letters were read well, only their alphabet was not.
+                const confidence = confidenceOf(read === l.text ? l.confidence : Math.max(0.5, l.confidence));
                 const tilted = Math.abs(l.angle) >= 2;
                 const [y0, y1] = tilted ? [l.box[1], l.box[3]] : inkRows(lum, l.box);
                 const middle = (y0 + y1) / 2;
                 const half = ((l.box[2] - l.box[0]) / 2) * Math.tan((l.angle * Math.PI) / 180);
                 return {
-                  text: closedBracket(l.text),
+                  text: closedBracket(read),
                   confidence,
                   bbox: { x0: l.box[0], y0, x1: l.box[2], y1 },
                   baseline: { x0: l.box[0], y0: middle - half, x1: l.box[2], y1: middle + half },
                   ...(tilted ? { size: l.height * 0.8 } : {}),
                   words: l.words.map((w) => ({
-                    text: w.text,
+                    text: latin ? latinLetters(w.text) : w.text,
                     confidence,
                     bbox: { x0: w.box[0], y0: w.box[1], x1: w.box[2], y1: w.box[3] },
-                    symbols: [...w.text].map((text) => ({ text, confidence })),
+                    symbols: [...(latin ? latinLetters(w.text) : w.text)].map((text) => ({ text, confidence })),
                   })),
                 };
               }),
@@ -152,7 +184,7 @@ export async function recogniseNatively(lang: string, canvas: HTMLCanvasElement)
       const i = (y * width + x) * 4;
       return data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
     };
-    return asTesseract(lines, lum);
+    return asTesseract(lines, lum, LATIN.has(lang));
   } catch (err) {
     if ((err as { code?: string }).code === 'LANGUAGE') refused.add(lang);
     else failures++;

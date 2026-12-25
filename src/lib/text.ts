@@ -258,35 +258,90 @@ export function groupLines(lines: OcrLine[], rules: LangRules): TextBlock[] {
     groups.set(root, list);
   });
 
-  const blocks: TextBlock[] = [];
-  for (const members of groups.values()) {
-    const x0 = Math.min(...members.map((l) => l.x));
-    const y0 = Math.min(...members.map((l) => l.y));
-    const x1 = Math.max(...members.map((l) => l.x + l.w));
-    const y1 = Math.max(...members.map((l) => l.y + l.h));
-    const vertical = members.length > 0 && members.every((l) => isVerticalBox(l) && l.text.length > 1);
-    const ordered = [...members].sort((a, b) =>
-      vertical ? b.x + b.w / 2 - (a.x + a.w / 2) : a.y + a.h / 2 - (b.y + b.h / 2) || a.x - b.x,
-    );
-    // Same-row fragments need left-to-right order.
-    const rows: OcrLine[][] = [];
-    for (const line of ordered) {
-      const row = rows.at(-1);
-      if (!vertical && row && overlap1d(row[0].y, row[0].y + row[0].h, line.y, line.y + line.h) > line.h * 0.5) {
-        row.push(line);
-        row.sort((a, b) => a.x - b.x);
-      } else rows.push([line]);
-    }
-    const text = joinLines(
-      rows.map((r) => r.map((l) => l.text).join(rules.noSpaces ? '' : ' ')),
-      rules,
-    );
-    const weight = members.reduce((s, l) => s + l.text.length, 0) || 1;
-    const confidence = members.reduce((s, l) => s + l.confidence * l.text.length, 0) / weight;
-    blocks.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0, text, confidence, vertical, lines: ordered });
-  }
   // Reading order: top to bottom, then left to right (webtoon / comics).
-  return blocks.sort((a, b) => a.y - b.y || a.x - b.x);
+  return [...groups.values()].map((members) => blockOf(members, rules)).sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+/** The text made of these lines. */
+function blockOf(members: OcrLine[], rules: LangRules): TextBlock {
+  const x0 = Math.min(...members.map((l) => l.x));
+  const y0 = Math.min(...members.map((l) => l.y));
+  const x1 = Math.max(...members.map((l) => l.x + l.w));
+  const y1 = Math.max(...members.map((l) => l.y + l.h));
+  const vertical = members.length > 0 && members.every((l) => isVerticalBox(l) && l.text.length > 1);
+  const ordered = [...members].sort((a, b) =>
+    vertical ? b.x + b.w / 2 - (a.x + a.w / 2) : a.y + a.h / 2 - (b.y + b.h / 2) || a.x - b.x,
+  );
+  // Same-row fragments need left-to-right order.
+  const rows: OcrLine[][] = [];
+  for (const line of ordered) {
+    const row = rows.at(-1);
+    if (!vertical && row && overlap1d(row[0].y, row[0].y + row[0].h, line.y, line.y + line.h) > line.h * 0.5) {
+      row.push(line);
+      row.sort((a, b) => a.x - b.x);
+    } else rows.push([line]);
+  }
+  const text = joinLines(
+    rows.map((r) => r.map((l) => l.text).join(rules.noSpaces ? '' : ' ')),
+    rules,
+  );
+  const weight = members.reduce((s, l) => s + l.text.length, 0) || 1;
+  const confidence = members.reduce((s, l) => s + l.confidence * l.text.length, 0) / weight;
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, text, confidence, vertical, lines: ordered };
+}
+
+/**
+ * The texts read in one white shape. Two bubbles drawn joined hold two, side
+ * by side or one well below the other: read as one, their lines were mixed
+ * ("YOU I REALLY WOULD…"), or the translation of both was lettered across the
+ * two. One text, as a rule.
+ */
+export function textsApart(lines: OcrLine[], rules: LangRules): TextBlock[] {
+  const heights = lines.map((l) => l.h).sort((a, b) => a - b);
+  const size = heights[heights.length >> 1] ?? 0;
+  const blocks = groupLines(lines, rules);
+  const letters = (b: TextBlock) => scriptLetters(b.text, rules);
+  for (let i = 0; i < blocks.length; i++) {
+    for (let j = i + 1; j < blocks.length; j++) {
+      const [a, b] = [blocks[i], blocks[j]];
+      const beside = -overlap1d(a.x, a.x + a.w, b.x, b.x + b.w);
+      const below = -overlap1d(a.y, a.y + a.h, b.y, b.y + b.h);
+      const apart = below >= size * 1.6 || beside >= size * (below < 0 ? 0.7 : 1.5);
+      if (apart && !a.vertical && !b.vertical && letters(a) >= 2 && letters(b) >= 2) continue;
+      blocks[i] = blockOf([...a.lines, ...b.lines], rules);
+      blocks.splice(j, 1);
+      j = i;
+    }
+  }
+  return blocks;
+}
+
+/**
+ * Texts in the order they are read. The next one is the highest left, or one
+ * beside it that hardly starts lower and comes first across (from the left;
+ * from the right in a manga). A text beginning well above another is read
+ * before it, even when they are side by side for a part of their height: a
+ * tall bubble on the right was said after the small one to its lower left
+ * that answers it.
+ */
+export function inReadingOrder<T extends Box>(texts: T[], layout?: 'webtoon' | 'manga' | 'comic'): T[] {
+  const left = [...texts];
+  // Read by rows of panels: a larger step down is still the same row.
+  const near = layout === 'manga' || layout === 'comic' ? 0.6 : 0.35;
+  const out: T[] = [];
+  while (left.length > 0) {
+    const top = left.reduce((a, b) => (b.y < a.y ? b : a));
+    let first = top;
+    for (const b of left) {
+      if (b === top || b.y - top.y > near * Math.min(b.h, top.h)) continue;
+      const across = Math.min(b.x + b.w, top.x + top.w) - Math.max(b.x, top.x);
+      if (across > 0.3 * Math.min(b.w, top.w)) continue;
+      if (layout === 'manga' ? b.x > first.x : b.x < first.x) first = b;
+    }
+    left.splice(left.indexOf(first), 1);
+    out.push(first);
+  }
+  return out;
 }
 
 // --- words cut at the end of a line ------------------------------------------------

@@ -3,9 +3,10 @@ import type { MessageKey } from '../i18n';
 import { getChapter, getPage, getPages, patchChapter, patchPage, resetStalePages, uid } from './db';
 import { bitmapPixels, context2d, createCanvas, decodeImage, pixelsToCanvas, type DecodedImage } from './image';
 import { cleanBubble, cleanPaper, contrastColor, luminance, detectAllBubbles, enclosingBubble, boxSkew, boxSlant, findBareText, findCries, findTextBlocks, fitShift, growToLetters, growToText, innerBox, letterColor, letterHeight, letterHeightByEdges, negative, opposite, paperShape, plainAround, plainPaper, toHex, trimStrokes, maskedCrop, meanLuminance, regionFill, snapToText, type BubbleRegion, type Pixels } from './imageproc';
-import { eraseLetters, findLetters, type Letters } from './letters';
+import { eraseLetters, findLetters, lettersKept, underLetters, type Letters } from './letters';
 import { otherTabIsProcessing, setProcessing } from './keepalive';
 import {
+  awayFrom,
   detectPageLanguage,
   lettersLeft,
   lookOfText,
@@ -18,7 +19,7 @@ import {
 import { logError, logInfo, logWarn, since } from './log';
 import { canReadText } from './native';
 import { LLM_PRESETS, getSettings } from './settings';
-import { mendCutWords, normaliseCase, tidyTranslation, type Box } from './text';
+import { inReadingOrder, mendCutWords, normaliseCase, tidyTranslation, type Box } from './text';
 import { translateTexts } from './translate';
 import { CONTENT_REFUSED, forgetProofModel, isDailyQuota, isImagesOut, isModelGone, isSilent, lastRateLimitAt, llmEngine, modelKey, noteSilent, proofModelFor, proofreadTexts, visionTranslate, type VisionBubble } from './translate/llm';
 import { imageReader, replaceGone } from './translate/imagereader';
@@ -1122,23 +1123,34 @@ export async function visionPage(
     };
     const own = blocks.filter((b) => inShape(b) || inBox(b)).sort((a, b) => a.y - b.y);
     if (own.length < 2) continue;
-    // Groups of blocks with a clear gap between them (more than two lines).
-    const groups: Box[] = [];
-    for (const b of own) {
-      const g = groups[groups.length - 1];
+    // Groups of blocks with a clear gap between them: more than two lines, or
+    // columns side by side.
+    const together = (a: Box, b: Box) => {
+      if (inRegion(a.x + a.w / 2, a.y + a.h / 2) !== inRegion(b.x + b.w / 2, b.y + b.h / 2)) return false;
       // About a line (blocks hold several: a block's height took a gap of
       // 67 px between two bubbles for line spacing).
-      const line = Math.min(b.h, g?.h ?? b.h, W * 0.03);
-      const otherShape = g && inRegion(g.x + g.w / 2, g.y + g.h / 2) !== inRegion(b.x + b.w / 2, b.y + b.h / 2);
-      if (g && !otherShape && b.y - (g.y + g.h) < Math.max(line, 12) * 2) {
-        const x1 = Math.max(g.x + g.w, b.x + b.w);
-        const y1 = Math.max(g.y + g.h, b.y + b.h);
-        g.x = Math.min(g.x, b.x);
-        g.w = x1 - g.x;
-        g.h = y1 - g.y;
-      } else groups.push({ ...b });
+      const line = Math.max(12, Math.min(a.h, b.h, W * 0.03));
+      const beside = Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w);
+      if (beside >= line && Math.min(a.h, b.h) >= line * 1.6) return false;
+      return Math.max(a.y, b.y) - Math.min(a.y + a.h, b.y + b.h) < line * 2;
+    };
+    const groups: Box[] = own.map((b) => ({ x: b.x, y: b.y, w: b.w, h: b.h }));
+    for (let i = 0; i < groups.length; i++) {
+      for (let j = i + 1; j < groups.length; j++) {
+        if (!together(groups[i], groups[j])) continue;
+        groups[i] = unionBox(groups[i], groups[j]);
+        groups.splice(j, 1);
+        j = i;
+      }
     }
     if (groups.length !== 2) continue;
+    // The same lettering in both: not a noise drawn beside the text.
+    const [tallA, tallB] = groups.map((g) => letterHeight(px, toPx(g)));
+    if (tallA && tallB && Math.max(tallA, tallB) > Math.min(tallA, tallB) * 1.6) continue;
+    // The higher one is read first; at the same height, the one on the side the page is read from.
+    const lower = groups[1].y - groups[0].y;
+    const first = chapter.layout === 'manga' ? groups[1].x > groups[0].x : groups[1].x < groups[0].x;
+    if (Math.abs(lower) >= Math.min(groups[0].h, groups[1].h) * 0.2 ? lower < 0 : first) groups.reverse();
     // The model's box over both halves: a text tied to a bubble far above
     // it is not that bubble's other half.
     if (groups.some((g) => overlapShare(g, t.model ?? t.box) < 0.3)) continue;
@@ -1149,8 +1161,9 @@ export async function visionPage(
     const regionsOf = groups.map((g) => inRegion(g.x + g.w / 2, g.y + g.h / 2) ?? r);
     if (regionsOf.some((q) => q && q !== r && found.some((o) => o !== t && o.region === q))) continue;
     if (!r && regionsOf.some((q) => !q)) continue;
-    const parts = splitAtSentence(t.f.translation, (groups[0].w * groups[0].h) / (groups[0].w * groups[0].h + groups[1].w * groups[1].h));
-    const texts = splitAtSentence(t.f.text, (groups[0].w * groups[0].h) / (groups[0].w * groups[0].h + groups[1].w * groups[1].h));
+    const share = (groups[0].w * groups[0].h) / (groups[0].w * groups[0].h + groups[1].w * groups[1].h);
+    const parts = cutInTwo(t.f.translation, share);
+    const texts = cutInTwo(t.f.text, share);
     if (!parts || !texts) continue;
     found.splice(
       found.indexOf(t),
@@ -1259,7 +1272,9 @@ export async function visionPage(
     // Written from top to bottom: only scripts that can be ("I / DON'T /
     // WANT…", a word a line in a tall bubble, was taken for it).
     const vertical = CAN_BE_VERTICAL.test(f.text) && box.h > box.w * 1.6;
-    const siblings = region ? kept.filter((k) => k !== t && k.region === region && !skipped.has(k)).map((k) => k.box) : [];
+    // (Where their letters are, when they were found: the model's boxes are a little off.)
+    const beside = region ? kept.filter((k) => k !== t && k.region === region && !skipped.has(k)) : [];
+    const siblings = beside.map((k) => k.block ?? k.box);
     let ink = region ? letteringIn(region, siblings.length ? box : undefined, siblings, t.block ?? box) : null;
     // (Its own letters, when they were looked for one by one: all of them.)
     if (region && t.letters) ink = ink ? unionBox(ink, t.letters.box) : { ...t.letters.box };
@@ -1276,6 +1291,32 @@ export async function visionPage(
         const g = growToText(px, snapToText(px, { x: box.x * scale, y: box.y * scale, w: box.w * scale, h: box.h * scale }));
         Object.assign(box, { x: g.x / scale, y: g.y / scale, w: g.w / scale, h: g.h / scale });
       }
+    }
+    // The letters one by one, when they are found: a whole line is taller
+    // than its capitals with a comma, a "Q" or brackets in it, and the
+    // translation was then lettered bigger than the other bubbles.
+    let own = t.letters ?? null;
+    if (region && ink && !vertical && !own) {
+      const elsewhere = kept.flatMap((k) => (k !== t && (k.block || k.letters) ? [k.letters?.box ?? toPx(k.block!)] : []));
+      own = findLetters(px, ink, f.text, elsewhere);
+      // Only a part of the text was taken for its lettering (the other line,
+      // on a shaded or toned part of the bubble, stayed in English): looked
+      // for where the text was read.
+      if ((!own || own.score < 0.8) && t.model) {
+        const wider = findLetters(px, toPx(t.model), f.text, elsewhere);
+        if (wider && wider.score > (own?.score ?? 0)) own = wider;
+      }
+    }
+    // The shape found holds a part of the text only (the light half of a
+    // shaded bubble), or has it on its very side (the white of a burst joined
+    // to the outline of the letters written over its speed lines): it is no
+    // shape for it.
+    const aside = (b: Box, r: BubbleRegion) => Math.abs(b.y + b.h / 2 - r.y - r.h / 2) > r.h * 0.3 || Math.abs(b.x + b.w / 2 - r.x - r.w / 2) > r.w * 0.3;
+    if (region && own && own.score >= 0.7 && ((own.lines.length > 1 && own.lines.some((line) => shareInShape(line, region!, 1) < 0.5)) || (siblings.length === 0 && aside(own.box, region)))) {
+      region = undefined;
+      ink = null;
+      t.letters = own;
+      Object.assign(box, toPageBox(own.box));
     }
     // A bubble (or a blank stretch of paper taken for one) with no lettering
     // at all: the model made the text up, often a line continuing the story
@@ -1297,12 +1338,8 @@ export async function visionPage(
       // Capitals are about 0.7 of the font size and the layout may go up
       // to 1.2 times this size: the translation ends up as big as the original.
       let letters = letterHeight(page, ink, region.tinted) / scale;
-      // The letters one by one, when they are found: a whole line is taller
-      // than its capitals with a comma, a "Q" or brackets in it, and the
-      // translation was then lettered bigger than the other bubbles.
-      const own = t.letters ?? findLetters(px, ink, f.text);
       const sure = own !== null && own.score >= 0.75 && !own.angle && overlapShare(own.box, ink) > 0.8;
-      if (sure) {
+      if (own && sure) {
         letters = own.height / scale;
         // A line the box had left out (an "I" alone at the top of a tall
         // bubble stayed above the translation).
@@ -1335,7 +1372,7 @@ export async function visionPage(
       }
       // A red shout stays red: the colour in the middle of the strokes of
       // the letters themselves, that no watermark tints.
-      if (sure && Math.max(...own.color) - Math.min(...own.color) >= 90) look.color = letterColor(own.color);
+      if (own && sure && Math.max(...own.color) - Math.min(...own.color) >= 90) look.color = letterColor(own.color);
       // Lettering barely different from the bubble it is written in: its
       // colour was measured against the drawing around a small bubble (grey
       // shading), the bubble's white taken for the letters, and the
@@ -1351,13 +1388,30 @@ export async function visionPage(
       const pad = Math.max(2, fontSize * 0.5) * scale;
       let patch: string | undefined;
       let patchBox: Box | undefined;
-      try {
-        const cleaned = cleanBubble(px, region, { x: ink.x - pad, y: ink.y - pad, w: ink.w + pad * 2, h: ink.h + pad * 2 }, fill, fontSize * scale * 1.8);
-        patch = pixelsToCanvas(cleaned.pixels).toDataURL('image/jpeg', 0.92);
-        patchBox = { x: cleaned.x / scale, y: cleaned.y / scale, w: cleaned.pixels.width / scale, h: cleaned.pixels.height / scale };
-      } catch {
-        /* flat fill instead */
+      let art: TextLook | undefined;
+      // A shaded bubble, one with a tone or lines in it, a white place of the
+      // drawing taken for a bubble: only the letters are taken off, and what
+      // is around them goes on under them.
+      const under = own && own.score >= 0.7 ? underLetters(px, own, region, siblings.map(toPx)) : null;
+      const byLetters = () => {
+        const look = lookOfLetters(px, own!, scale, { others: lettered, bubbles: [] });
+        if (look.patch) art = look;
+      };
+      if (under && (under.drawn > 0.05 || under.shaded > 14)) byLetters();
+      if (!art) {
+        try {
+          const cleaned = cleanBubble(px, region, { x: ink.x - pad, y: ink.y - pad, w: ink.w + pad * 2, h: ink.h + pad * 2 }, fill, fontSize * scale * 1.8);
+          // Letters joined to a line drawn across the bubble are kept with it.
+          if (under && lettersKept(px, own!, cleaned) > 0.06) byLetters();
+          if (!art) {
+            patch = pixelsToCanvas(cleaned.pixels).toDataURL('image/jpeg', 0.92);
+            patchBox = { x: cleaned.x / scale, y: cleaned.y / scale, w: cleaned.pixels.width / scale, h: cleaned.pixels.height / scale };
+          }
+        } catch {
+          /* flat fill instead */
+        }
       }
+      if (art) ({ patch, patchBox } = art);
       let area: Box | undefined;
       const inner = innerBox(region, (inkBox.x + inkBox.w / 2) * scale, (inkBox.y + inkBox.h / 2) * scale, inkBox.h * scale);
       if (inner.w > 0) area = { x: inner.x / scale, y: inner.y / scale, w: inner.w / scale, h: inner.h / scale };
@@ -1375,27 +1429,11 @@ export async function visionPage(
         const y1 = Math.min(area.y + area.h, my + roomH / 2);
         area = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
       }
-      if (area && siblings.length > 0) {
-        // Its own lobe of a joined shape: not past half way to another text.
-        const my = inkBox.y + inkBox.h / 2;
-        for (const o of siblings) {
-          const oy = o.y + o.h / 2;
-          const mid = (my + oy) / 2;
-          if (oy > my && area.y + area.h > mid) area = { ...area, h: Math.max(0, mid - area.y) };
-          if (oy < my && area.y < mid) area = { ...area, y: mid, h: Math.max(0, area.y + area.h - mid) };
-        }
-      }
+      // Its own lobe of a joined shape: not past half way to another text.
+      for (const o of siblings) if (area) area = awayFrom(area, inkBox, o);
       if (area && area.w * area.h < inkBox.w * inkBox.h * 0.6) area = undefined;
       // The bubble's own shape, within its lobe of a joined shape.
-      let top = region.y / scale;
-      let bottom = (region.y + region.h) / scale;
-      const my = inkBox.y + inkBox.h / 2;
-      for (const o of siblings) {
-        const oy = o.y + o.h / 2;
-        if (oy > my) bottom = Math.min(bottom, (my + oy) / 2);
-        else top = Math.max(top, (my + oy) / 2);
-      }
-      const shape = bubbleShape(region, scale, top, bottom, Math.max(2, fontSize * 0.35), page, inkBox);
+      const shape = bubbleShape(region, scale, siblings, Math.max(2, fontSize * 0.35), page, inkBox);
       if (shape?.rim && region.dark) shape.rim = opposite(shape.rim);
       bubbles.push({
         id: uid(),
@@ -1409,6 +1447,11 @@ export async function visionPage(
         fontSize,
         fill,
         color: look.color,
+        outline: art?.outline || undefined,
+        outlineColor: art?.outline ? art.outlineColor : undefined,
+        outlineWidth: art?.outline ? art.outlineWidth : undefined,
+        glow: art?.outline ? art.glow : undefined,
+        slant: (own && sure && own.slant) || undefined,
         patch,
         patchBox,
         caps: pageInCaps || undefined,
@@ -1451,10 +1494,13 @@ export async function visionPage(
     // colours of its letters and of their outline.
     const scaled = { x: box.x * scale, y: box.y * scale, w: box.w * scale, h: box.h * scale };
     const rotation = art ? art.angle : area || vertical ? 0 : boxSkew(px, scaled);
-    const slant = area || vertical ? 0 : boxSlant(px, scaled, rotation);
+    const slant = area || vertical ? 0 : art ? art.slant : boxSlant(px, scaled, rotation);
     // On plain paper (a bubble open on one side, a line on the white between
     // panels): erased with the paper's colour, which leaves nothing behind.
-    const paperFill = !area && !vertical && !rotation ? plainPaper(px, scaled, fontSize * scale) : null;
+    // (Not under letters drawn over lines or a tone, whose outline alone is of
+    // the paper's colour: speed lines were wiped out with a shout.)
+    const drawnOn = art !== undefined && underLetters(px, art).drawn > 0.05;
+    const paperFill = !area && !vertical && !rotation && !drawnOn ? plainPaper(px, scaled, fontSize * scale) : null;
     const paper = paperFill !== null;
     // The paper's room around the letters (the inside of a bubble that was
     // not found), row by row and a little in from its edges: the
@@ -1524,6 +1570,7 @@ export async function visionPage(
       color: look.color,
       outlineColor: look.outline ? look.outlineColor : undefined,
       outlineWidth: look.outline ? look.outlineWidth : undefined,
+      glow: look.outline ? look.glow : undefined,
       align: art && !rotation ? alignOfLines(art.lines) : undefined,
       rotation: rotation || undefined,
       slant: slant || undefined,
@@ -1614,6 +1661,7 @@ function lookOfLetters(px: Pixels, l: Letters, scale: number, erase: { others: L
     look.outlineColor = letterColor(l.outline.color);
     // The outline of capitals 0.7 of the size of the letters tall.
     look.outlineWidth = Math.round(Math.max(0.06, Math.min(0.16, (l.outline.width / l.height) * 0.7)) * 100) / 100;
+    if (l.outline.glow) look.glow = Math.round(Math.max(0.15, Math.min(0.6, (l.outline.glow / l.height) * 0.7)) * 100) / 100;
   }
   if (!erase) return look;
   let best = eraseLetters(px, l, erase);
@@ -1709,11 +1757,27 @@ export function withoutDrawnShouts(bubbles: Bubble[], H: number, said?: Readonly
 }
 
 /**
- * The inside of a bubble row by row, in page pixels, `inset` pixels in from
- * its rim, between `top` and `bottom` (its own lobe of a joined shape).
- * Undefined for a shape too small to say anything.
+ * What is nearer to `own` than to any of the `others` on the row `y` of a
+ * white shape they share, between `from` and `to`; null when nothing is.
  */
-export function bubbleShape(region: BubbleRegion, scale: number, top: number, bottom: number, inset: number, px?: Pixels, ink?: Box): Bubble['shape'] {
+export function ownPart(y: number, from: number, to: number, own: Box, others: Box[]): [number, number] | null {
+  const far = (b: Box, x: number) => Math.hypot(Math.max(b.x - x, 0, x - b.x - b.w), Math.max(b.y - y, 0, y - b.y - b.h));
+  const mine = (x: number) => others.every((o) => far(own, x) <= far(o, x));
+  let l = Math.min(Math.max(own.x + own.w / 2, from), to);
+  if (!mine(l)) return null;
+  let r = l;
+  while (l > from && mine(l - 1)) l--;
+  while (r < to && mine(r + 1)) r++;
+  return [l, r];
+}
+
+/**
+ * The inside of a bubble row by row, in page pixels, `inset` pixels in from
+ * its rim; of a shape shared with `others` (two bubbles drawn joined), the
+ * part around its own lettering `ink`. Undefined for a shape too small to say
+ * anything.
+ */
+export function bubbleShape(region: BubbleRegion, scale: number, others: Box[], inset: number, px?: Pixels, ink?: Box): Bubble['shape'] {
   const step = Math.max(1, Math.round(region.h / 48));
   const rows: [number, number][] = [];
   let first = -1;
@@ -1732,7 +1796,7 @@ export function bubbleShape(region: BubbleRegion, scale: number, top: number, bo
       maxX = Math.min(maxX, b);
     }
     if (maxX < minX) minX = -1;
-    const inBand = y >= top + inset * 0.6 && y <= bottom - inset * 0.6;
+    const inBand = y >= region.y / scale + inset * 0.6 && y <= (region.y + region.h) / scale - inset * 0.6;
     let left = minX / scale + inset;
     let right = maxX / scale - inset;
     // Drawing inside the bubble's white beside the text (a sound effect
@@ -1762,6 +1826,15 @@ export function bubbleShape(region: BubbleRegion, scale: number, top: number, bo
           left = Math.max(left, x / scale + inset);
           break;
         }
+      }
+    }
+    if (ink && others.length > 0 && minX >= 0 && right > left) {
+      const part = ownPart(y, left, right, ink, others);
+      if (!part) right = left - 1;
+      else {
+        // (A little in from the limit between the two, as from a rim.)
+        if (part[0] > left + 1) left = part[0] + inset / 2;
+        if (part[1] < right - 1) right = part[1] - inset / 2;
       }
     }
     if (minX < 0 || !inBand || right - left < inset) {
@@ -1795,7 +1868,7 @@ export function bubbleShape(region: BubbleRegion, scale: number, top: number, bo
     const m = lums[Math.floor(lums.length / 5)];
     if (m && m[0] < 140) rim = '#' + m.slice(1).map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
   }
-  const whole = top <= region.y / scale + 1 && bottom >= (region.y + region.h) / scale - 1;
+  const whole = others.length === 0;
   // The top and bottom of the bubble's body: rows at least a third as wide
   // as its widest one (not the tip of its tail).
   let widest = 0;
@@ -1867,6 +1940,37 @@ export function splitAtSentence(text: string, share: number): [string, string] |
   }
   if (best < 0) return null;
   return [t.slice(0, best).trim(), t.slice(best).trim()];
+}
+
+/** Words a sentence pauses before, in the languages read and written most. */
+const LINKS = new Set(
+  ('that and but or because if when while so who which to for with than as i you we he she they ' +
+    'que qu et mais ou car parce si quand comme qui dont où pour avec sans dans sur alors donc je tu il elle on nous vous ils elles').split(' '),
+);
+
+/**
+ * Cuts a text in two at about `share` of its length: at the end of a
+ * sentence near it, else where the sentence pauses (a comma, before "and" or
+ * "que"), else between two words. Null for a single word.
+ */
+export function cutInTwo(text: string, share: number): [string, string] | null {
+  const t = text.replace(/\s+/g, ' ').trim();
+  const sentence = splitAtSentence(t, share);
+  if (sentence && Math.abs(sentence[0].length / t.length - share) <= 0.22) return sentence;
+  let best = -1;
+  let least = Infinity;
+  for (const m of t.matchAll(/\s+(?=[^\s!?:;»%])/g)) {
+    const at = m.index + m[0].length;
+    if (at < t.length * 0.12 || at > t.length * 0.88) continue;
+    const next = /^\p{L}+/u.exec(t.slice(at))?.[0].toLocaleLowerCase() ?? '';
+    const pause = /[,;:…]$/u.test(t.slice(0, m.index)) ? 0.12 : LINKS.has(next) ? 0.08 : 0;
+    const cost = Math.abs(at / t.length - share) - pause;
+    if (cost < least) {
+      least = cost;
+      best = at;
+    }
+  }
+  return best < 0 ? sentence : [t.slice(0, best).trim(), t.slice(best).trim()];
 }
 
 /** Two readings of one text: equal once letters are compared, or one contains the other. */
@@ -2312,7 +2416,8 @@ async function readWithoutImages(image: DecodedImage, chapter: Chapter, signal: 
   // In the language asked for already: the chapter is shown as it is (see startChapter).
   if (sameLanguage(chapter.sourceLang, chapter.targetLang)) return { bubbles: [] };
   const detected = await onDevice(() => ocrPage(image, chapter.sourceLang, { minConfidence: getSettings().minConfidence, signal }));
-  const bubbles = detected.map((d) => toBubble(d, ''));
+  // Translated in the order they are read: a sentence often runs over several bubbles.
+  const bubbles = inReadingOrder(detected.map((d) => toBubble(d, '')), chapter.layout);
   if (bubbles.length === 0) return { bubbles };
   setJob(chapter.id, { phase: 'translate' });
   const done = await translateBubbles(bubbles, chapter, signal, { provider: 'llm', context });
@@ -2413,7 +2518,7 @@ async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal)
     // images is read whole, its text in one piece, not as two halves.
     try {
       const detected = await ocrPage(joined, chapter.sourceLang, { minConfidence: settings.minConfidence, signal });
-      all = detected.map((d) => toBubble(d, ''));
+      all = inReadingOrder(detected.map((d) => toBubble(d, '')), chapter.layout);
     } finally {
       joined.close();
     }

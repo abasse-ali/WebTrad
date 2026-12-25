@@ -35,6 +35,8 @@ export interface BatchState {
   message: string;
   running: boolean;
   error?: boolean;
+  /** Number of the chapter being downloaded, when the series says it. */
+  chapter?: number;
 }
 
 let state: BatchState | null = null;
@@ -177,7 +179,13 @@ export async function downloadRest(from: Chapter): Promise<void> {
   let done = 0;
   let skipped = 0;
   let endReached = false;
-  const show = (message: string, running = true, error = false) => set({ series, done, skipped, message, running, error });
+  let lastTitle = from.title;
+  /** The chapter after the last one gone through: its number, else how many were. */
+  const upcoming = () => {
+    const { number } = seriesOf(lastTitle);
+    return number === null ? undefined : Math.floor(number) + 1;
+  };
+  const show = (message: string, running = true, error = false) => set({ series, done, skipped, message, running, error, chapter: running ? upcoming() : undefined });
   show(t('batch.start'));
   logInfo('import', `Téléchargement de la suite de « ${series} »${raw ? ' (tel quel)' : ' (traduit à l’ouverture)'}, en arrière-plan`);
   // Goes on when the reader leaves the app or locks the phone.
@@ -187,7 +195,6 @@ export async function downloadRest(from: Chapter): Promise<void> {
     const known = new Map(library.filter((c) => c.origin).map((c) => [c.origin!, c]));
     const visited = new Set<string>();
     let url = nextUrlOf(from);
-    let lastTitle = from.title;
     while (url && done + skipped < MAX_CHAPTERS && !own.signal.aborted) {
       if (visited.has(url)) break;
       visited.add(url);
@@ -199,7 +206,7 @@ export async function downloadRest(from: Chapter): Promise<void> {
         url = nextUrlOf(have);
         continue;
       }
-      const n = done + skipped + 1;
+      const n = upcoming() ?? done + skipped + 1;
       show(t('batch.fetching', { n }));
       const got = await importFollowing(url, from, lastTitle, way, visited, own.signal, (images, total) => show(t('batch.images', { n, done: images, total })));
       if (got === 'end') endReached = true;

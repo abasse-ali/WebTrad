@@ -715,11 +715,15 @@ export function listOf(answer: string, name: string, keys: RegExp): unknown[] {
   return items;
 }
 
+/** Letters twice smaller than the original's, or words cut at the end of a line: what a long translation gives in a small bubble. */
+const KEEP_SHORT = `The translation is lettered in the place of the original, in the same bubble: about as long as it, nothing of its meaning left out. Of two natural ways to say it, take the shorter one; a line of one or two words stays that short (in French: "Okay?" → « OK ? », "Seriously?" → « Sérieux ? », "Hurry up!" → « Vite ! »).`;
+
 const SYSTEM_TRANSLATE = `You are an expert translator of manga, manhwa, manhua, webtoons and comics.
 You receive the text of the speech bubbles of one page, in reading order. The text comes from OCR and may contain recognition errors: infer the intended words. Lettering cuts words at the end of a line with a hyphen: two pieces such as "CON- FESSED" or "WEL- COME" are one word (confessed, welcome); a real compound word (part-time) or stuttering (I-I…) is not a cut.
 When a bubble tells who says it ("speaker", "gender"), agree words with that person's gender where the target language marks it (in French, a woman says "je suis prête").
 "story_so_far", when given, holds the last bubbles before these (original → translation): use it for the context, the names, the form of address and the tone, and do not give its lines back.
 Translate every bubble naturally, the way a professional scanlation team would: short, spoken, faithful to tone and character voice. A sentence often runs over several bubbles: read them together so the translation flows in order. Translate the meaning, not word for word; rude stays rude, polite stays polite; keep the same form of address between the same characters. Keep names consistent, adapt interjections, do not add notes or explanations.
+${KEEP_SHORT}
 Answer with JSON only: {"translations":[{"id":<id>,"text":"<translation>"}]} with exactly one entry per input id.`;
 
 export function llmEngine(llm: LlmSettings = getSettings().llm): TranslationEngine {
@@ -992,7 +996,8 @@ Only the sound effects stay out: do NOT include sound effects, onomatopoeia or b
 For each one give its bounding box as ${box} normalised to 0-1000 (tight around the lettering), the exact original text, and a translation in the requested language.
 How to translate, like a professional scanlation team:
 - Read the whole image first: a sentence often runs over several bubbles; translate each bubble so that, read in order, they form natural sentences.
-- Translate the meaning, not word for word. Use the words a native speaker would really say in that situation, short enough to fit the bubble.
+- Translate the meaning, not word for word. Use the words a native speaker would really say in that situation.
+- ${KEEP_SHORT}
 - Keep each character's voice and register: rude stays rude (swear words stay swear words), polite stays polite, childish stays childish. Keep the same form of address (tu/vous, tutoiement…) between the same characters.
 - Keep names, nicknames and usernames as they are; keep the gaming, internet and fandom words that readers of the target language use as they are (teamfight, carry, rank names…), translate the others.
 - Lettering cuts words at the end of a line with a hyphen (CON- / FESSED, WEL- / COME, KA- / ZU- / YA…): read them as one word, and write them whole in "text" (CONFESSED, WELCOME, KAZUYA…). Keep the hyphen of real compound words (PART-TIME, X-RAY) and of stuttering (I-I…, WH-WHAT).

@@ -4,6 +4,7 @@ import {
   cleanLine,
   dedupeBlocks,
   groupLines,
+  inReadingOrder,
   guessLatinLanguage,
   isMeaningful,
   isNoiseBlock,
@@ -11,6 +12,7 @@ import {
   mendCutWords,
   normaliseCase,
   stripJunkTokens,
+  textsApart,
   type OcrLine,
 } from '../src/lib/text';
 import { SOURCE_LANGUAGES } from '../src/lib/languages';
@@ -20,6 +22,40 @@ const ja = SOURCE_LANGUAGES.find((l) => l.code === 'ja')!;
 const en = SOURCE_LANGUAGES.find((l) => l.code === 'en')!;
 
 const line = (x: number, y: number, w: number, h: number, text: string, confidence = 90): OcrLine => ({ x, y, w, h, text, confidence });
+
+describe('two bubbles drawn joined', () => {
+  it('are two texts, side by side or one below the other', () => {
+    const beside = [line(100, 100, 90, 24, 'YOU'), line(100, 130, 110, 24, 'CAN GO'), line(260, 108, 120, 24, 'I REALLY'), line(260, 138, 110, 24, 'WOULD')];
+    expect(textsApart(beside, en).map((b) => b.text)).toEqual(['YOU CAN GO', 'I REALLY WOULD']);
+    const below = [line(100, 100, 120, 24, 'WAIT HERE'), line(120, 190, 130, 24, 'I WILL BE'), line(130, 220, 90, 24, 'BACK')];
+    expect(textsApart(below, en).map((b) => b.text)).toEqual(['WAIT HERE', 'I WILL BE BACK']);
+  });
+
+  it('is one text as a rule, its short rows with it', () => {
+    const one = [line(140, 100, 20, 24, 'I'), line(100, 132, 100, 24, 'NEVER'), line(90, 164, 120, 24, 'SAID THAT'), line(130, 200, 30, 6, '...')];
+    const [text, ...more] = textsApart(one, en);
+    expect(more).toHaveLength(0);
+    expect(text.lines).toHaveLength(4);
+    expect(text.text).toMatch(/^I NEVER SAID THAT/);
+    // Two pieces of one row, a wide space between them.
+    expect(textsApart([line(100, 100, 60, 24, 'HE IS'), line(180, 101, 90, 24, 'STRONG')], en)).toHaveLength(1);
+  });
+});
+
+describe('inReadingOrder', () => {
+  const at = (x: number, y: number, w = 100, h = 60) => ({ x, y, w, h });
+  it('goes down the page, and across for those side by side', () => {
+    const [low, right, left] = [at(50, 300), at(300, 104), at(40, 110)];
+    expect(inReadingOrder([low, right, left])).toEqual([left, right, low]);
+    expect(inReadingOrder([low, right, left], 'manga')).toEqual([right, left, low]);
+  });
+
+  it('reads a tall one that begins above before the small one beside its foot', () => {
+    const tall = at(300, 100, 120, 260);
+    const small = at(60, 280, 120, 60);
+    expect(inReadingOrder([small, tall])).toEqual([tall, small]);
+  });
+});
 
 describe('groupLines', () => {
   it('merges stacked lines of one bubble and keeps separate bubbles apart', () => {
