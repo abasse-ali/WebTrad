@@ -1,0 +1,44 @@
+name: Lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  read:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Reader
+        run: swiftc -O lab/main.swift native/webtrad-browser/ios/Sources/WebTradBrowserPlugin/TextReader.swift -o reader
+      - run: npm ci --no-audit --no-fund && npm i --no-save --no-audit --no-fund playwright-core@1.66.1
+      - name: Read the drawn pages
+        env:
+          CHANNEL: chrome
+        run: |
+          node lab/patch.mjs
+          mkdir -p out
+          node lab/serve.mjs ./reader out/reads > out/serve.log 2>&1 &
+          node node_modules/vite/bin/vite.js --port 5181 --strictPort > out/vite.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -o /dev/null http://localhost:5181/ && break; sleep 0.5; done
+          sw_vers | tr '\n' ' '; echo
+          node lab/device-render.mjs http://localhost:5181 out/render 2>&1 | tee out/render.txt
+          cat out/serve.log | head -20
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lecture-${{ matrix.runner }}
+          path: out
+          retention-days: 3

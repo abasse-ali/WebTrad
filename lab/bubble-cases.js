@@ -1,0 +1,401 @@
+// Drawn pages holding every kind of bubble (runs in the page).
+const FONT = (size) => `700 ${size}px "Comic Neue", "Comic Sans MS", sans-serif`;
+
+function canvas(W, H) {
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  return c;
+}
+
+/** Letters a text on the drawing, and gives the tight box of its lines. */
+function letter(g, lines, cx, cy, size, { color = '#111', outline, lh = 1.16, font } = {}) {
+  g.save();
+  g.font = font ?? FONT(size);
+  g.textAlign = 'center';
+  g.textBaseline = 'alphabetic';
+  const total = lines.length * size * lh;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  lines.forEach((line, i) => {
+    const y = cy - total / 2 + size * lh * (i + 0.5) + size * 0.33;
+    if (outline) {
+      g.lineJoin = 'round';
+      g.lineWidth = size * 0.22;
+      g.strokeStyle = outline;
+      g.strokeText(line, cx, y);
+    }
+    g.fillStyle = color;
+    g.fillText(line, cx, y);
+    const m = g.measureText(line);
+    x0 = Math.min(x0, cx - m.actualBoundingBoxLeft);
+    x1 = Math.max(x1, cx + m.actualBoundingBoxRight);
+    y0 = Math.min(y0, y - m.actualBoundingBoxAscent);
+    y1 = Math.max(y1, y + m.actualBoundingBoxDescent);
+  });
+  g.restore();
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+function oval(g, x, y, rx, ry, { fill = '#fff', stroke = '#111', lw = 3, tail } = {}) {
+  g.save();
+  g.fillStyle = fill;
+  g.strokeStyle = stroke;
+  g.lineWidth = lw;
+  g.beginPath();
+  if (tail) {
+    g.moveTo(x - 18, y + ry * 0.7);
+    g.lineTo(x + tail[0], y + ry + tail[1]);
+    g.lineTo(x + 18, y + ry * 0.7);
+  }
+  g.stroke();
+  g.fill();
+  g.beginPath();
+  g.ellipse(x, y, rx, ry, 0, 0, 7);
+  g.fill();
+  g.stroke();
+  if (tail) {
+    g.beginPath();
+    g.moveTo(x - 16, y + ry * 0.75);
+    g.lineTo(x + tail[0], y + ry + tail[1] - 4);
+    g.lineTo(x + 16, y + ry * 0.75);
+    g.fill();
+  }
+  g.restore();
+}
+
+function spiky(g, x, y, rx, ry, n, depth, { fill = '#fff', stroke = '#111', lw = 3 } = {}) {
+  g.save();
+  g.beginPath();
+  for (let i = 0; i <= n * 2; i++) {
+    const a = (i / (n * 2)) * Math.PI * 2;
+    const k = i % 2 ? 1 : 1 + depth * (0.7 + 0.6 * Math.abs(Math.sin(i * 7.3)));
+    const px = x + Math.cos(a) * rx * k;
+    const py = y + Math.sin(a) * ry * k;
+    if (i) g.lineTo(px, py);
+    else g.moveTo(px, py);
+  }
+  g.closePath();
+  g.fillStyle = fill;
+  g.strokeStyle = stroke;
+  g.lineWidth = lw;
+  g.fill();
+  g.stroke();
+  g.restore();
+}
+
+function box(g, x, y, w, h, r, { fill = '#fff', stroke = '#111', lw = 3 } = {}) {
+  g.save();
+  g.beginPath();
+  g.roundRect(x, y, w, h, r);
+  g.fillStyle = fill;
+  g.strokeStyle = stroke;
+  g.lineWidth = lw;
+  g.fill();
+  if (lw) g.stroke();
+  g.restore();
+}
+
+function panel(g, lib, x, y, w, h, kind, seed, who) {
+  const c = canvas(w, h);
+  const k = c.getContext('2d');
+  lib.scene ? lib.scene(k, w, h, kind, seed) : fallback(k, w, h, kind);
+  if (who === 'face') lib.face(k, w * 0.5, h * 0.5, Math.min(w, h) / 420, '#ffe0cf', '#3b2140', '#7a4bd6', true);
+  if (who === 'hero') lib.hero(k, w * 0.5, h * 0.6, Math.min(w, h) / 380, '#171122', '#ffcf87');
+  g.drawImage(c, x, y);
+  g.strokeStyle = '#111';
+  g.lineWidth = 4;
+  g.strokeRect(x, y, w, h);
+}
+function fallback(k, w, h, kind) {
+  const p = { night: ['#1a1446', '#c35ba3'], forge: ['#1b0d14', '#e0662c'], ice: ['#0e2145', '#86c8ec'], sakura: ['#4a1d49', '#f7a8b8'], forest: ['#06281f', '#6bbf87'], arena: ['#2a1208', '#e3a34a'] }[kind];
+  const s = k.createLinearGradient(0, 0, w, h);
+  s.addColorStop(0, p[0]);
+  s.addColorStop(1, p[1]);
+  k.fillStyle = s;
+  k.fillRect(0, 0, w, h);
+  let seed = w * 31 + h;
+  for (let i = 0; i < 40; i++) {
+    seed = (seed * 16807) % 2147483647;
+    const a = seed / 2147483647;
+    seed = (seed * 16807) % 2147483647;
+    const b = seed / 2147483647;
+    k.strokeStyle = `rgba(255,255,255,${0.05 + a * 0.16})`;
+    k.lineWidth = 1 + b * 5;
+    k.beginPath();
+    k.moveTo(a * w, 0);
+    k.lineTo(b * w, h);
+    k.stroke();
+  }
+}
+
+export async function drawPages(lib) {
+  const pages = [];
+  const make = (name, W, H, paper, draw) => {
+    if (globalThis.__only && !globalThis.__only.some((o) => name.startsWith(o))) return;
+    const c = canvas(W, H);
+    const g = c.getContext('2d');
+    g.fillStyle = paper;
+    g.fillRect(0, 0, W, H);
+    const texts = [];
+    const say = (nameOf, lines, fr, cx, cy, size, opts = {}) => {
+      const b = letter(g, lines, cx, cy, size, opts);
+      texts.push({ name: nameOf, text: lines.join(' '), fr, size, ...b, kind: opts.kind, forgotten: opts.forgotten, lost: opts.lost });
+    };
+    say.add = (nameOf, text, fr, b, size, kind, more = {}) => texts.push({ name: nameOf, text, fr, size, ...b, kind, ...more });
+    draw(g, say);
+    pages.push({ name, canvas: c, texts });
+  };
+
+  make('1-rondes', 800, 1900, '#fff', (g, say) => {
+    panel(g, lib, 30, 60, 740, 520, 'night', 3, 'face');
+    oval(g, 230, 170, 170, 84, { tail: [60, 40] });
+    say('ronde courte', ['WHAT ARE YOU', 'DOING HERE?!'], 'QU’EST-CE QUE TU FABRIQUES ICI ?!', 230, 170, 30);
+    oval(g, 600, 470, 130, 74);
+    say('ronde petite', ['I SEE...'], 'JE VOIS…', 600, 470, 30);
+    panel(g, lib, 30, 660, 740, 560, 'forge', 5, 'hero');
+    oval(g, 150, 900, 74, 178);
+    say('étroite et haute', ['I', 'DON’T', 'WANT', 'TO DIE', 'IN A', 'PLACE', 'LIKE', 'THIS!'], 'JE NE VEUX SURTOUT PAS MOURIR DANS UN ENDROIT PAREIL !', 150, 900, 29);
+    oval(g, 590, 780, 150, 84);
+    say('longue traduction', ['IT CAN’T', 'BE HELPED.'], 'ON N’Y PEUT VRAIMENT RIEN, MALHEUREUSEMENT.', 590, 780, 30);
+    oval(g, 590, 1130, 160, 60, { fill: '#fdf6e3' });
+    say('crème', ['SO THAT WAS IT.'], 'C’ÉTAIT DONC ÇA.', 590, 1130, 27);
+    // Without any panel behind: on the white of the page.
+    oval(g, 260, 1360, 190, 90, { lw: 2.5 });
+    say('sur page blanche', ['MASTER, WE FOUND', 'THE LEGENDARY', 'BLACKSMITH!'], 'MAÎTRE, NOUS AVONS TROUVÉ LE FORGERON LÉGENDAIRE !', 260, 1360, 27);
+    say('sans bulle, sur blanc', ['(MY HEART WON’T', 'STOP RACING.)'], '(MON CŒUR N’ARRÊTE PAS DE S’EMBALLER.)', 610, 1380, 26, { kind: 'thought' });
+    panel(g, lib, 30, 1500, 740, 360, 'sakura', 8, 'face');
+    oval(g, 210, 1590, 150, 74);
+    oval(g, 330, 1700, 150, 74);
+    g.fillStyle = '#fff';
+    g.beginPath();
+    g.ellipse(270, 1645, 60, 30, 0.7, 0, 7);
+    g.fill();
+    say('soudée 1', ['LISTEN TO ME', 'CAREFULLY.'], 'ÉCOUTE-MOI BIEN ATTENTIVEMENT.', 210, 1586, 27);
+    say('soudée 2', ['I’LL ONLY SAY', 'IT ONCE.'], 'JE NE LE DIRAI QU’UNE SEULE FOIS.', 330, 1704, 27);
+  });
+
+  make('2-cris-et-boites', 800, 1950, '#fff', (g, say) => {
+    panel(g, lib, 30, 40, 740, 560, 'arena', 4, 'hero');
+    spiky(g, 230, 190, 160, 90, 15, 0.22);
+    say('pointue', ['GET OUT', 'OF MY WAY!!'], 'DÉGAGE DE MON CHEMIN !!', 230, 190, 34);
+    spiky(g, 600, 480, 110, 62, 12, 0.3);
+    say('cri seul', ['MASTER!!'], 'MAÎTRE !!', 600, 480, 34);
+    box(g, 60, 640, 680, 92, 4);
+    say('boîte narration', ['THE GAME ‘SATISFY’ WAS RELEASED', 'TWO YEARS AGO.'], 'LE JEU « SATISFY » EST SORTI IL Y A MAINTENANT DEUX ANS DE CELA.', 400, 686, 27, { kind: 'narration' });
+    panel(g, lib, 30, 780, 740, 520, 'ice', 6, 'face');
+    box(g, 60, 810, 330, 120, 0, { fill: '#0d0d12', stroke: '#0d0d12' });
+    say('boîte noire', ['I HAD NOTHING', 'LEFT TO LOSE.'], 'JE N’AVAIS PLUS RIEN À PERDRE.', 225, 870, 28, { color: '#fff', kind: 'narration' });
+    // A game window: blue, translucent, light border, light letters.
+    g.save();
+    g.fillStyle = 'rgba(20,60,130,.86)';
+    g.fillRect(250, 1060, 480, 200);
+    g.strokeStyle = '#8fd3ff';
+    g.lineWidth = 4;
+    g.strokeRect(258, 1068, 464, 184);
+    g.restore();
+    say('fenêtre de jeu', ['[YOU HAVE LEVELED UP!]', 'STRENGTH HAS RISEN', 'BY 10 POINTS.'], '[VOUS AVEZ GAGNÉ UN NIVEAU !] LA FORCE A AUGMENTÉ DE 10 POINTS.', 490, 1160, 28, { color: '#eaf7ff', kind: 'sign' });
+    panel(g, lib, 30, 1360, 740, 540, 'forest', 7, 'hero');
+    say('sur le dessin, contour noir', ['HOW LONG HAS', 'IT BEEN...?'], 'ÇA FAIT COMBIEN DE TEMPS… ?', 220, 1450, 32, { color: '#fff', outline: '#111', kind: 'thought' });
+    say('sur le dessin, contour blanc', ['MY BODY WON’T MOVE.'], 'MON CORPS REFUSE DE BOUGER.', 520, 1840, 28, { color: '#111', outline: '#fff', kind: 'thought' });
+    oval(g, 610, 1450, 120, 58, { fill: '#e9e9ef', stroke: '#555' });
+    say('grise', ['THIS IS BAD.'], 'ÇA SENT MAUVAIS.', 610, 1450, 27);
+  });
+
+  make('3-difficiles', 800, 2000, '#101018', (g, say) => {
+    panel(g, lib, 20, 40, 680, 520, 'night', 9, 'hero');
+    oval(g, 190, 150, 140, 80);
+    say('forgeron', ['GRID! BEHIND', 'YOU!'], 'GRID ! DERRIÈRE TOI !', 190, 150, 28);
+    oval(g, 540, 460, 128, 66, { fill: '#16161d', stroke: '#d9d9e8' });
+    say('bulle noire ronde', ['KNEEL BEFORE', 'ME, HUMAN.'], 'À GENOUX DEVANT MOI, HUMAIN.', 540, 460, 27, { color: '#fff' });
+    panel(g, lib, 20, 600, 680, 460, 'sakura', 2, 'face');
+    spiky(g, 200, 720, 120, 66, 11, 0.28, { stroke: '#c01d2e', lw: 4 });
+    say('cri rouge', ['NO WAY!'], 'IMPOSSIBLE !', 200, 720, 36, { color: '#c01d2e' });
+    oval(g, 520, 930, 150, 90);
+    say('mot très long', ['UNFORTUNATELY,', 'THAT’S', 'IMPOSSIBLE.'], 'MALHEUREUSEMENT, C’EST RIGOUREUSEMENT IMPOSSIBLE.', 520, 930, 27);
+    panel(g, lib, 20, 1110, 680, 420, 'forge', 3, 'hero');
+    oval(g, 180, 1220, 120, 60);
+    say('nom seul crié', ['PASCAL!'], 'PASCAL !!', 180, 1220, 30);
+    oval(g, 520, 1420, 140, 70);
+    say('oubliée', ['WAIT FOR ME,', 'PLEASE!'], 'ATTENDS-MOI, S’IL TE PLAÎT !', 520, 1420, 28);
+    // Tilted lettering on the drawing.
+    g.save();
+    g.translate(220, 1450);
+    g.rotate(-0.16);
+    const tilted = letter(g, ['TODAY I WILL', 'SURPASS YOU.'], 0, 0, 30, { color: '#fff', outline: '#111' });
+    g.restore();
+    say.add('penché sur le dessin', 'TODAY I WILL SURPASS YOU.', 'AUJOURD’HUI, JE VAIS TE SURPASSER.', { x: 220 - 102, y: 1450 - 48, w: 204, h: 96 }, 30, 'thought');
+    panel(g, lib, 20, 1580, 680, 380, 'ice', 12, 'face');
+    box(g, 60, 1620, 300, 70, 35);
+    say('pilule', ['HMPH. FINE.'], 'HMPF. TRÈS BIEN.', 210, 1655, 28);
+    box(g, 380, 1860, 300, 80, 2, { fill: '#f4ecd8', stroke: '#7b6a45' });
+    say('panneau', ['ROYAL SMITHY'], 'FORGE ROYALE', 530, 1900, 30, { kind: 'sign' });
+  });
+
+  // Texts without any bubble: on the drawing, on characters, on objects.
+  make('4-sans-bulle', 800, 2000, '#fff', (g, say) => {
+    panel(g, lib, 0, 0, 800, 560, 'night', 3, 'face');
+    say('blanc sur le personnage', ['I SWORE THAT DAY...', 'THAT I WOULD NEVER', 'LOSE AGAIN.'], 'CE JOUR-LÀ, J’AI JURÉ… QUE JE NE PERDRAIS PLUS JAMAIS.', 400, 470, 30, { color: '#fff', outline: '#111', kind: 'thought' });
+    say('blanc sans contour', ['IS THIS REALLY', 'A GAME?'], 'C’EST VRAIMENT UN JEU ?', 170, 110, 28, { color: '#fff', kind: 'thought' });
+    say('noir sur la peau', ['HUH?'], 'HEIN ?', 402, 372, 24, { color: '#111', kind: 'thought' });
+    panel(g, lib, 0, 600, 800, 560, 'forest', 7, 'hero');
+    // Across the whole width.
+    say('toute la largeur', ['AND SO THE LEGEND OF THE BLACKSMITH BEGAN.'], 'ET C’EST AINSI QUE COMMENÇA LA LÉGENDE DU FORGERON.', 400, 660, 32, { color: '#fff', outline: '#111', kind: 'narration' });
+    say('noir sur la cape', ['HE’S STRONG...'], 'IL EST FORT…', 400, 940, 30, { color: '#ffdf8a', kind: 'thought' });
+    // Two texts very close to each other.
+    say('serré 1', ['TOO SLOW.'], 'TROP LENT.', 640, 1040, 30, { color: '#fff', outline: '#111', kind: 'dialogue' });
+    say('serré 2', ['WAY TOO SLOW!'], 'BEAUCOUP TROP LENT !', 640, 1076, 30, { color: '#fff', outline: '#111', kind: 'dialogue' });
+    panel(g, lib, 0, 1200, 800, 420, 'forge', 3, null);
+    // A shop sign, a phone, a book.
+    box(g, 60, 1240, 260, 96, 4, { fill: '#5b3a1e', stroke: '#2b1a0c', lw: 6 });
+    say('enseigne en bois', ['WEAPON SHOP'], 'ARMURERIE', 190, 1288, 32, { color: '#ffd98a', kind: 'sign' });
+    box(g, 420, 1230, 200, 340, 26, { fill: '#15161c', stroke: '#333', lw: 6 });
+    say('téléphone', ['MOM:', 'WHERE ARE YOU?', 'DINNER IS READY.'], 'MAMAN : T’ES OÙ ? LE DÎNER EST PRÊT.', 520, 1330, 21, { color: '#e8ecff', kind: 'sign' });
+    g.save();
+    g.translate(200, 1470);
+    g.rotate(0.14);
+    box(g, -110, -80, 220, 160, 6, { fill: '#8c1f2d', stroke: '#3d0a12', lw: 5 });
+    letter(g, ['BASIC', 'SWORDSMANSHIP'], 0, 0, 24, { color: '#ffe9c0' });
+    g.restore();
+    say.add('livre penché', 'BASIC SWORDSMANSHIP', 'ESCRIME DE BASE', { x: 200 - 106, y: 1470 - 40, w: 212, h: 80 }, 24, 'sign');
+    // White narration on a plain black stretch.
+    g.fillStyle = '#000';
+    g.fillRect(0, 1640, 800, 360);
+    say('narration blanche sur noir', ['THAT WAS THE FIRST TIME', 'I FELT TRUE FEAR.'], 'C’ÉTAIT LA PREMIÈRE FOIS QUE JE RESSENTAIS UNE VRAIE PEUR.', 400, 1720, 30, { color: '#fff', kind: 'narration' });
+    say('cri blanc sur noir', ['RUN!!'], 'FUYEZ !!', 400, 1900, 54, { color: '#fff', kind: 'dialogue' });
+  });
+
+  // Only light texts, no bubble at all: were such passages read?
+  make('5-texte-clair-seul', 800, 1200, '#05050a', (g, say) => {
+    panel(g, lib, 0, 300, 800, 600, 'ice', 5, 'hero');
+    say('ligne sur noir', ['TEN YEARS AGO,', 'EVERYTHING WAS TAKEN FROM ME.'], 'IL Y A DIX ANS, ON M’A TOUT PRIS.', 400, 150, 29, { color: '#f4f4ff', kind: 'narration' });
+    say('pensée sur le dessin', ['I WILL TAKE IT ALL BACK.'], 'JE REPRENDRAI TOUT.', 420, 820, 30, { color: '#fff', outline: '#111', kind: 'thought' });
+  });
+  // --- pages in the manga format: tall narrow bubbles, one word a line, slanted panels, small letters ---
+  /** A slanted panel: its picture cut to a polygon. */
+  const slanted = (g, pts, kind, seed, who, at = [0.5, 0.5], k = 1) => {
+    const xs = pts.map((q) => q[0]);
+    const ys = pts.map((q) => q[1]);
+    const [x, y] = [Math.min(...xs), Math.min(...ys)];
+    const [w, h] = [Math.max(...xs) - x, Math.max(...ys) - y];
+    const c = canvas(w, h);
+    const d = c.getContext('2d');
+    fallback(d, w, h, kind);
+    if (who === 'face') lib.face(d, w * at[0], h * at[1], (Math.min(w, h) / 420) * k, '#ffe0cf', '#5a3a26', '#3a2a20', true);
+    if (who === 'hero') lib.hero(d, w * at[0], h * at[1], (Math.min(w, h) / 380) * k, '#171122', '#ffcf87');
+    g.save();
+    g.beginPath();
+    pts.forEach((q, n) => (n ? g.lineTo(...q) : g.moveTo(...q)));
+    g.closePath();
+    g.clip();
+    g.drawImage(c, x, y);
+    g.restore();
+    g.beginPath();
+    pts.forEach((q, n) => (n ? g.lineTo(...q) : g.moveTo(...q)));
+    g.closePath();
+    g.strokeStyle = '#0a0a0a';
+    g.lineWidth = 7;
+    g.stroke();
+  };
+  const inside = (g, pts, draw) => {
+    g.save();
+    g.beginPath();
+    pts.forEach((q, n) => (n ? g.lineTo(...q) : g.moveTo(...q)));
+    g.closePath();
+    g.clip();
+    draw();
+    g.restore();
+    g.beginPath();
+    pts.forEach((q, n) => (n ? g.lineTo(...q) : g.moveTo(...q)));
+    g.closePath();
+    g.strokeStyle = '#0a0a0a';
+    g.lineWidth = 7;
+    g.stroke();
+  };
+  const mangaPage = (name, k, quality) => {
+    make(name, Math.round(840 * k), Math.round(1240 * k), '#fff', (g, say0) => {
+      g.scale(k, k);
+      const say = (n, lines, fr, x, y, size, o = {}) => {
+        const b = letter(g, lines, x, y, size, o);
+        say0.add(n, lines.join(' '), fr, { x: b.x * k, y: b.y * k, w: b.w * k, h: b.h * k }, size * k, o.kind);
+      };
+      // A white corner of a slanted panel, open on the drawing: no bubble outline of its own.
+      const P1 = [[60, 30], [560, 30], [585, 420], [130, 420]];
+      slanted(g, P1, 'sakura', 3, 'face', [0.68, 0.45], 1.05);
+      inside(g, P1, () => {
+        g.fillStyle = '#fff';
+        g.beginPath();
+        g.moveTo(40, 20);
+        g.lineTo(265, 20);
+        g.quadraticCurveTo(292, 210, 270, 430);
+        g.lineTo(40, 430);
+        g.closePath();
+        g.fill();
+        g.strokeStyle = '#1a1020';
+        g.lineWidth = 2;
+        g.stroke();
+      });
+      say('coin blanc', ['I’LL', 'FORGE', 'YOU', 'AN', 'EVEN', 'BETTER', 'SWORD.'], 'JE VAIS TE FORGER UNE ÉPÉE ENCORE PLUS PUISSANTE.', 188, 215, 27);
+      // A tall panel on the right, a tall oval.
+      slanted(g, [[600, 30], [805, 30], [805, 420], [622, 420]], 'ice', 5, 'hero', [0.5, 0.72], 1.1);
+      oval(g, 712, 150, 62, 108);
+      say('ovale haute', ['WHERE', 'HAVE', 'YOU', 'BEEN?'], 'OÙ EST-CE QUE TU ÉTAIS PASSÉ ?', 712, 150, 25);
+      // Two narrow bubbles drawn joined, side by side.
+      const P2 = [[30, 450], [420, 450], [398, 830], [30, 830]];
+      slanted(g, P2, 'forest', 7, 'face', [0.62, 0.62], 1);
+      oval(g, 105, 570, 62, 104);
+      oval(g, 205, 610, 66, 112);
+      g.fillStyle = '#fff';
+      g.beginPath();
+      g.ellipse(154, 590, 18, 62, 0, 0, 7);
+      g.fill();
+      say('jumelle gauche', ['DID', 'YOU', 'REALLY', 'THINK'], 'TU CROYAIS VRAIMENT', 100, 566, 24);
+      say('jumelle droite', ['I', 'WOULD', 'LET', 'YOU', 'WIN?'], 'QUE JE TE LAISSERAIS GAGNER ?', 210, 614, 24);
+      // A small bubble cut by the panel's edge.
+      const P3 = [[440, 450], [805, 470], [805, 830], [418, 830]];
+      slanted(g, P3, 'ice', 9, 'face', [0.42, 0.6], 1.15);
+      inside(g, P3, () => oval(g, 778, 520, 52, 40, { lw: 2.5 }));
+      say('petite au bord', ['OKAY?'], 'D’ACCORD ?', 770, 520, 17);
+      // An aside beside the face, no bubble, small letters.
+      say('aparté', ['(HE’S SO', 'LOUD...)'], '(IL EST TELLEMENT BRUYANT…)', 730, 740, 18, { color: '#111', outline: '#fff', kind: 'thought' });
+      // Bubbles cut by the edge of the page, and one half on the white between panels.
+      slanted(g, [[0, 860], [500, 860], [470, 1210], [0, 1210]], 'arena', 4, 'hero', [0.62, 0.62], 1);
+      oval(g, 32, 1010, 100, 122);
+      say('coupée par la page', ['YOU', 'CAN’T', 'STOP', 'ME', 'NOW!'], 'TU NE PEUX PLUS M’ARRÊTER MAINTENANT !', 64, 1010, 25);
+      oval(g, 512, 930, 58, 74);
+      say('à cheval', ['HURRY', 'UP!'], 'DÉPÊCHE-TOI !', 512, 930, 24);
+      slanted(g, [[590, 860], [840, 860], [840, 1210], [560, 1210]], 'forge', 6, 'face', [0.4, 0.55], 1.1);
+      oval(g, 770, 1060, 56, 118, { fill: '#ffeef3', stroke: '#b3476f' });
+      say('rosée', ['PLEASE', 'LISTEN', 'TO', 'WHAT', 'I', 'SAY.'], 'S’IL TE PLAÎT, ÉCOUTE CE QUE JE DIS.', 770, 1060, 23);
+    });
+  };
+  mangaPage('6-manga', 1);
+  mangaPage('7-manga-petit', 0.78);
+
+  // Small open bubbles, whispers, letters tight against the rim, lower case.
+  make('8-manga-serre', 840, 1240, '#fff', (g, say) => {
+    slanted(g, [[30, 30], [810, 30], [810, 400], [30, 430]], 'night', 3, 'face', [0.5, 0.55], 1.1);
+    oval(g, 130, 170, 78, 118);
+    say('texte serré contre le bord', ['EVERYONE', 'IS', 'WATCHING', 'US...'], 'TOUT LE MONDE NOUS REGARDE…', 130, 170, 26);
+    oval(g, 700, 130, 84, 66);
+    say('minuscules', ['Is that', 'really you?'], 'C’est vraiment toi ?', 700, 130, 26);
+    oval(g, 690, 320, 70, 60, { lw: 2 });
+    say('un mot long', ['SERIOUSLY?'], 'SÉRIEUSEMENT ?', 690, 320, 21);
+    slanted(g, [[30, 460], [400, 440], [400, 830], [30, 830]], 'sakura', 11, 'hero', [0.6, 0.6], 1);
+    spiky(g, 125, 590, 66, 98, 13, 0.24);
+    say('pointue et haute', ['GIVE', 'IT', 'BACK', 'TO', 'ME!!'], 'RENDS-LE-MOI TOUT DE SUITE !!', 125, 590, 26);
+    say('sans bulle, étroit', ['WHY', 'IS', 'MY', 'HEART', 'BEATING', 'SO FAST?'], 'POURQUOI MON CŒUR BAT-IL SI VITE ?', 330, 560, 22, { color: '#fff', outline: '#5a2148', kind: 'thought' });
+    slanted(g, [[430, 440], [810, 440], [810, 830], [430, 830]], 'forest', 12, 'face', [0.5, 0.5], 1.1);
+    box(g, 446, 456, 74, 230, 0, { lw: 2.5 });
+    say('case étroite', ['THE', 'NEXT', 'MORN-', 'ING...'], 'LE LENDEMAIN MATIN…', 483, 571, 21, { kind: 'narration' });
+    oval(g, 745, 700, 56, 92, { fill: '#fff' });
+    say('trois points', ['...', 'UM...', 'SORRY.'], '… EUH… PARDON.', 745, 700, 22);
+    slanted(g, [[30, 860], [810, 860], [810, 1210], [30, 1210]], 'arena', 13, 'hero', [0.5, 0.6], 1);
+    oval(g, 140, 1000, 70, 110);
+    oval(g, 236, 1090, 66, 96);
+    say('se touchent 1', ['I', 'KNEW', 'IT WAS', 'YOU.'], 'JE SAVAIS QUE C’ÉTAIT TOI.', 136, 996, 24);
+    say('se touchent 2', ['WHO', 'ELSE', 'COULD', 'IT BE?'], 'QUI D’AUTRE, SINON ?', 240, 1094, 24);
+    oval(g, 720, 1010, 72, 112);
+    say('cri en italique', ['STAY', 'AWAY', 'FROM', 'HIM!!'], 'NE T’APPROCHE PAS DE LUI !!', 720, 1010, 27, { font: 'italic 700 27px "Comic Neue", "Comic Sans MS", sans-serif' });
+  });
+  return pages;
+}
