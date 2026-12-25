@@ -1835,6 +1835,31 @@ export function findBareText(px: Pixels): { light: TextBlock[]; big: TextBlock[]
   return { light: blocksOfMarks(light, W * 0.045, true), big: [...blocksOfMarks(light, W * 0.09, true, W * 0.03), ...blocksOfMarks(dark, W * 0.09, true, W * 0.03)] };
 }
 
+/**
+ * Short cries on an even ground ("RUN!!" on a black panel), which the finders
+ * above leave out: three marks in a row are too little to be told from the
+ * drawing, unless there is nothing around them.
+ */
+export function findCries(px: Pixels): TextBlock[] {
+  const W = px.width;
+  const out: TextBlock[] = [];
+  for (const light of [false, true]) {
+    const marks = letterMarks(px, light, 165);
+    for (const b of blocksOfMarks(marks, W * 0.09)) {
+      if (b.lines !== 1 || b.h < W * 0.02 || b.marks > 14) continue;
+      const on = marks.filter((m) => m.x >= b.x && m.y >= b.y && m.x + m.w <= b.x + b.w && m.y + m.h <= b.y + b.h);
+      // The letters, and the strokes of "!" and "?" beside them: from one line at the top.
+      const tall = on.filter((m) => m.h >= b.h * 0.55);
+      const letters = tall.filter((m) => m.h >= b.h * 0.85 && m.w >= m.h * 0.3 && m.w <= m.h * 1.5);
+      if (letters.length < 2 || tall.length < 3 || tall.some((m) => m.y - b.y > b.h * 0.15)) continue;
+      // Nothing right around them, nor half a letter away.
+      if (sampleBackground(px, b, 3).uniformity < 0.97 || sampleBackground(px, b, Math.round(b.h * 0.5)).uniformity < 0.97) continue;
+      out.push(b);
+    }
+  }
+  return out;
+}
+
 export interface TextBlock extends Box {
   /** Marks it is made of (letters, more or less). */
   marks: number;

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { MessageKey } from '../i18n';
 import { getChapter, getPage, getPages, patchChapter, patchPage, resetStalePages, uid } from './db';
 import { bitmapPixels, context2d, createCanvas, decodeImage, pixelsToCanvas, type DecodedImage } from './image';
-import { cleanBubble, cleanPaper, contrastColor, luminance, detectAllBubbles, enclosingBubble, boxSkew, boxSlant, findBareText, findTextBlocks, fitShift, growToLetters, growToText, innerBox, letterColor, letterHeight, letterHeightByEdges, negative, opposite, paperShape, plainAround, plainPaper, toHex, trimStrokes, maskedCrop, meanLuminance, regionFill, snapToText, type BubbleRegion, type Pixels } from './imageproc';
+import { cleanBubble, cleanPaper, contrastColor, luminance, detectAllBubbles, enclosingBubble, boxSkew, boxSlant, findBareText, findCries, findTextBlocks, fitShift, growToLetters, growToText, innerBox, letterColor, letterHeight, letterHeightByEdges, negative, opposite, paperShape, plainAround, plainPaper, toHex, trimStrokes, maskedCrop, meanLuminance, regionFill, snapToText, type BubbleRegion, type Pixels } from './imageproc';
 import { eraseLetters, findLetters, type Letters } from './letters';
 import { otherTabIsProcessing, setProcessing } from './keepalive';
 import {
@@ -408,6 +408,8 @@ export async function visionPage(
     known?: { f: VisionBubble; box: Box }[];
     /** Texts of the page not in `known`: their place is not free. */
     others?: Box[];
+    /** What the device read on the whole page, translated: put on the page as an answer of the AI would be, nothing is asked. */
+    read?: VisionBubble[];
   } = {},
 ): Promise<Bubble[]> {
   const W = bitmap.width;
@@ -443,7 +445,7 @@ export async function visionPage(
     return slice;
   };
   const slices: Slice[] = [];
-  for (let top = 0; top < H && !opts.known; top += sliceH - overlap) {
+  for (let top = 0; top < H && !opts.known && !opts.read; top += sliceH - overlap) {
     const h = Math.min(sliceH, H - top);
     slices.push(makeSlice(top, h));
     if (top + h >= H) break;
@@ -482,6 +484,10 @@ export async function visionPage(
     }
   };
   await Promise.all(Array.from({ length: Math.min(VISION_PARALLEL, slices.length) }, worker));
+  if (opts.read) {
+    slices.push({ top: 0, h: H, image: '', width: W, height: H });
+    results.push({ bubbles: opts.read.map((f) => ({ ...f })) });
+  }
 
   const detected = normaliseSourceCode(results.find((r) => r.sourceLanguage)?.sourceLanguage);
   // Only while the language is not known yet: one page the model took for
@@ -596,9 +602,10 @@ export async function visionPage(
     // Far more texts than places with lettering: the model made some up
     // (26 texts for a page of ten, lines that are on no page). Its texts that
     // land on no lettering are then left out, never moved onto a bubble.
-    const doubtful = dialogue.length > (sliceBubbles.length + sliceBlocks.length) * 1.5 + 4;
+    const doubtful = !opts.read && dialogue.length > (sliceBubbles.length + sliceBlocks.length) * 1.5 + 4;
     if (doubtful) logWarn('ocr', `Morceau ${i + 1} : ${dialogue.length} textes pour ${sliceBlocks.length} blocs de lettrage, textes inventés écartés`);
-    const mapping = alignToBubbles(dialogue, [...sliceBubbles, ...sliceBlocks], { top, bottom: top + h });
+    // (What the device read is where its letters are.)
+    const mapping = alignToBubbles(opts.read ? [] : dialogue, [...sliceBubbles, ...sliceBlocks], { top, bottom: top + h });
     if (mapping.a !== 1 || mapping.b !== 0) {
       logInfo('ocr', `Cadres de l’IA replacés sur les bulles (échelle ${mapping.a.toFixed(2)}, décalage ${Math.round(mapping.b)} px)`, {
         morceau: i + 1,
@@ -615,7 +622,7 @@ export async function visionPage(
     // of the slice and corrected for all of them, bubbles included.
     const ys: { at: number; shift: number }[] = [];
     const xs: { at: number; shift: number }[] = [];
-    for (const f of results[i].bubbles) {
+    for (const f of opts.read ? [] : results[i].bubbles) {
       const b = toPage(f.box);
       if (b.w * scale < 6 || b.h * scale < 4) continue;
       const snapped = snapToText(px, { x: b.x * scale, y: b.y * scale, w: b.w * scale, h: b.h * scale }, { y: 2.5, x: 0.6, minY: h * scale * 0.04 });
@@ -760,7 +767,7 @@ export async function visionPage(
       }
     return all > 0 && dark / all >= 0.08 && mid / all <= 0.25;
   };
-  const onceOnly = opts.once || opts.known !== undefined;
+  const onceOnly = opts.once || opts.known !== undefined || opts.read !== undefined;
   const missed = pageBlocks.filter((b) => {
     if (onceOnly || b.h > W * 0.25 || b.w < W * 0.05) return false;
     const cx = b.x + b.w / 2;
@@ -814,7 +821,7 @@ export async function visionPage(
       break;
     }
   }
-  if (untranslated.length > 0 && !signal.aborted) {
+  if (untranslated.length > 0 && !opts.read && !signal.aborted) {
     try {
       const translations = await translateApart(untranslated.map((f) => f.text), chapter, signal);
       untranslated.forEach((f, k) => (f.translation = translations[k]));
@@ -920,8 +927,8 @@ export async function visionPage(
     }
   }
   let lastY = -Infinity;
-  // (Where the reader put them, they stay.)
-  for (const t of opts.known ? [] : loose.sort((a, b) => a.box.y - b.box.y)) {
+  // (Where the reader put them, or the device read them, they stay.)
+  for (const t of opts.known || opts.read ? [] : loose.sort((a, b) => a.box.y - b.box.y)) {
     // The same text already placed (read twice by overlapping slices): the
     // copy is not moved onto another bubble's lettering, it goes. So does a
     // text of a slice where the model made texts up.
@@ -1058,7 +1065,7 @@ export async function visionPage(
   // nearest bubble that has no text of its own, instead of being lettered
   // over the artwork while the bubble stays untranslated.
   const claimed = new Set(found.map((t) => t.region).filter(Boolean));
-  for (const t of opts.known ? [] : found) {
+  for (const t of opts.known || opts.read ? [] : found) {
     if (t.region || t.letters) continue;
     // Free models sometimes place a box a bubble's height away (on a shirt,
     // on a sound effect): a bubble holding untranslated lettering up to
@@ -2308,7 +2315,23 @@ async function readWithoutImages(image: DecodedImage, chapter: Chapter, signal: 
   const bubbles = detected.map((d) => toBubble(d, ''));
   if (bubbles.length === 0) return { bubbles };
   setJob(chapter.id, { phase: 'translate' });
-  return translateBubbles(bubbles, chapter, signal, { provider: 'llm', context });
+  const done = await translateBubbles(bubbles, chapter, signal, { provider: 'llm', context });
+  return { ...done, bubbles: await placeRead(image, chapter, signal, done.bubbles) };
+}
+
+/**
+ * Texts read on the device put on the page like those the AI reads: on their
+ * own letters, taken off the drawing one by one, in their colours and at
+ * their size; the drawn sound effects and the watermarks left as they are.
+ */
+export async function placeRead(image: DecodedImage, chapter: Chapter, signal: AbortSignal, read: Bubble[]): Promise<Bubble[]> {
+  const { width: W, height: H } = image;
+  const items = read.map((b): VisionBubble => ({
+    box: [(b.y / H) * 1000, (b.x / W) * 1000, ((b.y + b.h) / H) * 1000, ((b.x + b.w) / W) * 1000],
+    text: b.original,
+    translation: b.translation,
+  }));
+  return visionPage(image, chapter, signal, undefined, { read: items });
 }
 
 /** The busy rows of each page, and the rows not to cut through (each page decoded once). */
@@ -2444,7 +2467,7 @@ export function hasLettering(image: DecodedImage): boolean {
     // White lettering on black or on the drawing: such a passage was taken
     // for one without text, and its narration stayed in English.
     const bare = findBareText(px);
-    if (bare.light.length > 0 || bare.big.length > 0) return true;
+    if (bare.light.length > 0 || bare.big.length > 0 || findCries(px).length > 0) return true;
     return detectAllBubbles(px).some((r) => maskedCrop(px, r).ink !== null);
   } catch {
     return true;

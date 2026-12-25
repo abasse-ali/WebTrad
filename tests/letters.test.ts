@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findBareText, findTextBlocks, lettersAlone, negative, opposite, enclosingBubble, type Pixels } from '../src/lib/imageproc';
+import { findBareText, findCries, findTextBlocks, lettersAlone, negative, opposite, enclosingBubble, type Pixels } from '../src/lib/imageproc';
 import { letteringSeen } from '../src/lib/ocr';
 import { eraseLetters, findLetters } from '../src/lib/letters';
 import type { Box } from '../src/lib/text';
@@ -201,6 +201,34 @@ describe('lettering seen without the AI', () => {
     expect(findBareText(px)).toEqual({ light: [], big: [] });
     letter(px, ['HOW LONG HAS', 'IT BEEN'], 400, 150, 3, [255, 255, 255], [15, 15, 15]);
     expect(findBareText(px).light.length).toBeGreaterThan(0);
+  });
+});
+
+describe('short cries with no bubble', () => {
+  it('sees one on an even ground, white on black or black on white', () => {
+    for (const [ground, ink] of [[[12, 12, 14], [255, 255, 255]], [[250, 250, 250], [15, 15, 15]]] as [RGB, RGB][]) {
+      const px = drawing(800, 300, ground, ground);
+      // (The drawing's thick strokes off: an even ground.)
+      for (let i = 0; i < px.data.length; i += 4) px.data.set([...ground, 255], i);
+      const truth = letter(px, ['RUN'], 400, 120, 6, ink);
+      const seen = findCries(px);
+      expect(seen).toHaveLength(1);
+      near(seen[0], truth, 2);
+      expect(letteringSeen(px)).toHaveLength(1);
+    }
+  });
+
+  it('takes no marks of a drawing for one', () => {
+    const px = drawing(800, 300);
+    letter(px, ['RUN'], 400, 120, 6, [255, 255, 255]);
+    expect(findCries(px)).toHaveLength(0);
+    expect(findCries(drawing(800, 300))).toHaveLength(0);
+    // Two dots and a line are no word.
+    const face = drawing(800, 300);
+    for (let i = 0; i < face.data.length; i += 4) face.data.set([250, 220, 205, 255], i);
+    for (const x of [360, 440]) for (let dy = 0; dy < 24; dy++) for (let dx = 0; dx < 24; dx++) paint(face, x + dx, 100 + dy, [20, 20, 20]);
+    for (let dx = 0; dx < 50; dx++) for (let dy = 0; dy < 5; dy++) paint(face, 385 + dx, 160 + dy, [20, 20, 20]);
+    expect(findCries(face)).toHaveLength(0);
   });
 });
 
