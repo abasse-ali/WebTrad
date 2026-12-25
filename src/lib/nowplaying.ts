@@ -9,6 +9,8 @@ export interface PlayingButtons {
   pause: () => void;
   next: () => void;
   previous: () => void;
+  /** The progress bar moved to so many seconds. */
+  seek: (seconds: number) => void;
 }
 
 function session(): MediaSession | undefined {
@@ -35,15 +37,37 @@ export function showPlaying(what: { title: string; series: string; cover?: strin
   on('pause', buttons.pause);
   on('nexttrack', buttons.next);
   on('previoustrack', buttons.previous);
+  try {
+    ms.setActionHandler('seekto', (e) => e.seekTime !== undefined && buttons.seek(e.seekTime));
+  } catch {
+    /* no progress bar to move in this browser */
+  }
   return () => {
-    for (const action of ['play', 'pause', 'nexttrack', 'previoustrack'] as const) on(action, null);
+    for (const action of ['play', 'pause', 'nexttrack', 'previoustrack', 'seekto'] as const) on(action, null);
     try {
+      ms.setPositionState?.();
       ms.metadata = null;
       ms.playbackState = 'none';
     } catch {
       /* nothing was shown */
     }
   };
+}
+
+/** About how long a text takes to say at the usual speed, with the silence after it (seconds). */
+export function sayingTime(text: string): number {
+  return 0.7 + text.length / 15;
+}
+
+/** How far the reading is, for the progress bar of the lock screen (seconds, estimated). */
+export function playingAt(position: number, duration: number, rate: number): void {
+  const ms = session();
+  if (!(duration > 0)) return;
+  try {
+    ms?.setPositionState?.({ duration, position: Math.min(Math.max(0, position), duration), playbackRate: rate > 0 ? rate : 1 });
+  } catch {
+    /* no progress bar in this browser */
+  }
 }
 
 export function playingState(playing: boolean): void {

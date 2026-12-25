@@ -473,6 +473,10 @@ const PROOF_MODELS = [
   /gpt-oss-120b/i,
   /llama-4-maverick/i,
   /nemotron[^/]*ultra/i,
+  // The ones offered at the end of 2026, should Nemotron go as well.
+  /minimax-m[3-9]/i,
+  /kimi-k[3-9]/i,
+  /glm-[5-9]/i,
 ];
 /** Thinking, coding or image models: slow or no better at French. */
 const NOT_PROOF = /r1|qwq|think|reason|coder|-vl|vision|guard|embed|distill/i;

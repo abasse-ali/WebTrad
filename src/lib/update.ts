@@ -15,7 +15,7 @@
 import { CapacitorHttp, WebView } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import JSZip from 'jszip';
-import { isProcessing } from './keepalive';
+import { isProcessing, isReadingAloud } from './keepalive';
 import { logInfo, logWarn } from './log';
 import { isNativeApp } from './native';
 
@@ -118,10 +118,10 @@ export async function installNow(): Promise<boolean> {
   return true;
 }
 
-/** Starts the downloaded version, unless a chapter is being translated. */
+/** Starts the downloaded version, unless a chapter is being translated or read aloud (the app starts again: the voice stopped as the phone was locked). */
 async function applyIfIdle(): Promise<void> {
   const ready = read<Ready>(READY_KEY);
-  if (!ready || isProcessing() || !newer(ready.build, __WEB_BUILD__)) return;
+  if (!ready || isProcessing() || isReadingAloud() || !newer(ready.build, __WEB_BUILD__)) return;
   write(TO_KEEP_KEY, ready.path);
   write(READY_KEY, undefined);
   logInfo('app', `Passage à la version ${ready.build}`);

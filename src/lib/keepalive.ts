@@ -1,6 +1,7 @@
 /**
  * Keeps a running job alive: translating a chapter takes minutes, long enough
- * for a phone to dim, lock and suspend the page half-way.
+ * for a phone to dim, lock and suspend the page half-way. Reading aloud goes
+ * on the same way, with the phone locked or another app on screen.
  *  - a screen wake lock is held while pages are being processed;
  *  - a shared Web Lock tells the other tabs that a job is alive here, so they
  *    do not mistake its in-flight pages for leftovers of a dead session.
@@ -22,7 +23,8 @@ const JOB_LOCK = 'webtrad-job';
 // later the page's sound is made "ambient" (mixed with other apps' sound);
 // on older ones WebKit takes the audio for it and would stop a video
 // playing in Safari or YouTube, so it is only played while nothing else
-// plays.
+// plays. While the voice reads, the sound is the reader's: "ambient" would
+// have it cut by the ring switch and by the lock.
 
 /** One second of silence, as a WAV data URL. */
 function silentWav(): string {
@@ -59,18 +61,25 @@ function silenceElement(): HTMLAudioElement {
     // Paused by another app's video or music: played again while a chapter
     // is being translated (the native side keeps the app itself alive).
     silence.addEventListener('pause', () => {
-      if (processing && getSettings().background !== false) setTimeout(() => void playPageSilence(), 1500);
+      if (awake()) setTimeout(() => void playPageSilence(), 1500);
     });
   }
   return silence;
 }
 
+/** Does something keep the app running out of sight: a chapter being translated, the voice reading? */
+function awake(): boolean {
+  return (processing || voice) && getSettings().background !== false;
+}
+
+function audioSession(): { type: string } | undefined {
+  return (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+}
+
 /** Plays the page's silence, unless another app is playing sound (it would be cut). */
 async function playPageSilence(): Promise<void> {
-  if (!processing || getSettings().background === false) return;
-  // Already playing: nothing to do.
-  if (silence && !silence.paused) return;
-  const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+  if (!awake()) return;
+  const session = audioSession();
   if (session) {
     // The Audio Session API (iOS 17): the page's silence is always mixed
     // with other sounds, so it never stops a video or music, and nothing
@@ -79,12 +88,16 @@ async function playPageSilence(): Promise<void> {
     // one (a video was said to be playing when nothing was).
     // WebKit refuses the change while iOS holds the audio ("The object is
     // in an invalid state"): the silence plays anyway.
+    const type = voice ? 'playback' : 'ambient';
     try {
-      if (session.type !== 'ambient') session.type = 'ambient';
+      if (session.type !== type) session.type = type;
     } catch {
       /* kept as it is */
     }
-  } else if (await otherAudioPlaying()) {
+  }
+  // Already playing: nothing more to do.
+  if (silence && !silence.paused) return;
+  if (!session && !voice && (await otherAudioPlaying())) {
     // Older iOS: the page's sound would take the place of the other one.
     logInfo('app', 'Son d’une autre appli en cours : la traduction ne le coupe pas');
     return;
@@ -96,10 +109,10 @@ async function playPageSilence(): Promise<void> {
 let hiddenSince = 0;
 if (typeof document !== 'undefined' && isNativeApp()) {
   document.addEventListener('visibilitychange', () => {
-    if (!processing) return;
+    if (!processing && !voice) return;
     if (document.hidden) {
       hiddenSince = Date.now();
-      logInfo('app', 'Appli quittée pendant une traduction : le travail continue en arrière-plan');
+      logInfo('app', voice ? 'Appli quittée pendant la lecture à voix haute : la voix continue' : 'Appli quittée pendant une traduction : le travail continue en arrière-plan');
     } else if (hiddenSince) {
       logInfo('app', `Retour dans l’appli après ${Math.round((Date.now() - hiddenSince) / 1000)} s en arrière-plan`);
       hiddenSince = 0;
@@ -121,7 +134,7 @@ if (typeof window !== 'undefined' && isNativeApp()) {
       .then(() => {
         audio.pause();
         audio.muted = false;
-        if (processing) void playPageSilence();
+        void playPageSilence();
       })
       .catch(() => {
         audio.muted = false;
@@ -131,24 +144,29 @@ if (typeof window !== 'undefined' && isNativeApp()) {
   window.addEventListener('pointerdown', unlock, true);
 }
 
-function backgroundWork(on: boolean): void {
+let running = false;
+
+/** Starts or stops what keeps the app running, after a change of what needs it. */
+function backgroundWork(): void {
   if (!isNativeApp()) return;
-  const wanted = on && getSettings().background !== false;
+  const wanted = awake();
   void nativeKeepAlive(wanted);
   if (wanted) {
     void playPageSilence();
-    logInfo('app', 'Travail en arrière-plan activé (son silencieux)', { pour: [...holders].map((h) => (h === 'batch' ? 'téléchargement' : 'traduction')).join(', ') });
+    const why = [...holders].map((h) => (h === 'batch' ? 'téléchargement' : 'traduction'));
+    if (!running) logInfo('app', 'Travail en arrière-plan activé (son silencieux)', { pour: (voice ? [...why, 'lecture à voix haute'] : why).join(', ') });
   } else {
     silence?.pause();
     // Back to the usual audio once the work is done (reading aloud is then
     // heard even with the ring switch on silent).
-    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    const session = audioSession();
     try {
       if (session && session.type === 'ambient') session.type = 'auto';
     } catch {
       /* kept as it is */
     }
   }
+  running = wanted;
 }
 
 let processing = false;
@@ -190,14 +208,51 @@ export function keepWorking(owner: string, active: boolean): void {
   if (next) {
     letSleep ??= keepScreenOn();
     holdJobLock();
-    backgroundWork(true);
+    backgroundWork();
   } else {
-    backgroundWork(false);
+    backgroundWork();
     letSleep?.();
     letSleep = null;
     releaseJobLock?.();
     releaseJobLock = null;
   }
+}
+
+// --- the voice ---------------------------------------------------------------------
+
+/** Reading aloud, or stopped a moment ago. */
+let voice = false;
+let readers = 0;
+let voiceEnds: ReturnType<typeof setTimeout> | undefined;
+/** From one chapter to the next, a reader closes and another opens: the app is not let go in between. */
+const BETWEEN_MS = 8_000;
+/** Paused from the lock screen or the headphones: their play button is still answered for a while. */
+const PAUSED_MS = 5 * 60_000;
+
+/** The voice reads: the app goes on with the phone locked, until the function returned is called. */
+export function keepVoice(): () => void {
+  readers++;
+  clearTimeout(voiceEnds);
+  if (!voice) {
+    voice = true;
+    backgroundWork();
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--readers > 0) return;
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    voiceEnds = setTimeout(() => {
+      voice = false;
+      backgroundWork();
+    }, hidden ? PAUSED_MS : BETWEEN_MS);
+  };
+}
+
+/** Is a chapter being read aloud (or was it, a moment ago)? */
+export function isReadingAloud(): boolean {
+  return voice;
 }
 
 /** True when another tab of the app is processing a chapter right now. */

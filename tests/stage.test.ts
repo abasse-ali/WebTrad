@@ -17,16 +17,30 @@ class FakeContext {
   hold() {
     this.heldAt = Date.now();
     this.state = 'interrupted';
+    this.onstatechange?.();
   }
   release() {
     this.held += Date.now() - this.heldAt;
     this.state = 'running';
+    this.onstatechange?.();
   }
   async resume() {
     this.resumes++;
   }
+  onstatechange: (() => void) | null = null;
+  /** Where the mix goes: the loudspeaker, or an <audio> element. */
+  out: unknown = null;
+  gains = 0;
   createGain() {
-    return { gain: { value: 1, cancelScheduledValues() {}, setTargetAtTime() {} }, connect() {}, disconnect() {} };
+    const first = this.gains++ === 0;
+    return {
+      gain: { value: 1, cancelScheduledValues() {}, setTargetAtTime() {} },
+      connect: (to: unknown) => first && (this.out = to),
+      disconnect: () => first && (this.out = null),
+    };
+  }
+  createMediaStreamDestination() {
+    return { stream: 'mix' };
   }
   createBuffer(_c: number, length: number, rate: number) {
     return { duration: length / rate, numberOfChannels: 1, length, sampleRate: rate };
@@ -123,5 +137,92 @@ describe('a line said', () => {
     void stage.playTogether([{ buffer: line }], new AbortController().signal).then(() => (said = true));
     await vi.advanceTimersByTimeAsync(3600);
     expect(said).toBe(true);
+  });
+});
+
+describe('the phone locked', () => {
+  /** An <audio> element of paper; `refuse` as iOS does during a call. */
+  class FakeAudio {
+    static all: FakeAudio[] = [];
+    static refuse = false;
+    paused = true;
+    srcObject: unknown = null;
+    constructor() {
+      FakeAudio.all.push(this);
+    }
+    setAttribute() {}
+    async play() {
+      if (FakeAudio.refuse) throw new Error('NotAllowedError');
+      this.paused = false;
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+  const page = Object.assign(new EventTarget(), { hidden: false, documentElement: { dataset: {}, style: {} } });
+  const lock = (hidden: boolean) => {
+    page.hidden = hidden;
+    page.dispatchEvent(new Event('visibilitychange'));
+  };
+  beforeEach(() => {
+    FakeAudio.all = [];
+    FakeAudio.refuse = false;
+    page.hidden = false;
+    vi.stubGlobal('document', page);
+    vi.stubGlobal('Audio', FakeAudio);
+  });
+
+  it('leaves the sound as it is while iOS lets it go on', async () => {
+    const stage = await open();
+    void stage.playTogether([{ buffer: line }], new AbortController().signal);
+    lock(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(ctx.out).toBe(ctx.destination);
+    expect(FakeAudio.all).toHaveLength(0);
+  });
+
+  it('goes through an audio element when iOS holds it, and back on screen', async () => {
+    const stage = await open();
+    void stage.playTogether([{ buffer: line }], new AbortController().signal);
+    lock(true);
+    ctx.hold();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctx.out).toEqual({ stream: 'mix' });
+    expect(FakeAudio.all[0]).toMatchObject({ paused: false, srcObject: 'mix' });
+    expect(ctx.resumes).toBeGreaterThan(0);
+    ctx.release();
+    // Stopped by a call, then given back: the element plays again.
+    FakeAudio.all[0].paused = true;
+    ctx.hold();
+    ctx.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeAudio.all[0].paused).toBe(false);
+    lock(false);
+    expect(ctx.out).toBe(ctx.destination);
+    expect(FakeAudio.all[0].paused).toBe(true);
+    expect(FakeAudio.all).toHaveLength(1);
+  });
+
+  it('waits as on screen when the element is refused too', async () => {
+    const stage = await open();
+    FakeAudio.refuse = true;
+    let said = false;
+    void stage.playTogether([{ buffer: line }], new AbortController().signal).then(() => (said = true));
+    lock(true);
+    ctx.hold();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(said).toBe(false);
+    expect(ctx.out).toBe(ctx.destination);
+    ctx.release();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(said).toBe(true);
+    expect(ctx.out).toBe(ctx.destination);
+  });
+
+  it('is not touched by a pause on screen', async () => {
+    await open();
+    ctx.hold();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctx.out).toBe(ctx.destination);
   });
 });

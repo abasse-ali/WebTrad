@@ -5,7 +5,8 @@ import { castOf, isNarrator, resetVoices, roleOf, updateMember } from '../lib/ca
 import { logInfo } from '../lib/log';
 import { bringNext, makeReady } from '../lib/batch';
 import { glideTime, glideTo, stopGliding } from '../lib/glide';
-import { playingState, showPlaying } from '../lib/nowplaying';
+import { keepVoice } from '../lib/keepalive';
+import { playingAt, playingState, sayingTime, showPlaying } from '../lib/nowplaying';
 import { ensureText, isRunning, needsText, textLanguage } from '../lib/pipeline';
 import { savePosition } from '../lib/progress';
 import { keepScreenOn } from '../lib/screen';
@@ -565,8 +566,17 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
   }, []);
 
   // Nobody touches the screen while the voice reads: it stays on (the phone
-  // went to sleep in the middle of a chapter, and the voice with it).
-  useEffect(() => (state === 'play' ? keepScreenOn() : undefined), [state]);
+  // went to sleep in the middle of a chapter, and the voice with it). Locked
+  // by the reader, or another app opened: the voice goes on, as a podcast.
+  useEffect(() => {
+    if (state !== 'play') return;
+    const letSleep = keepScreenOn();
+    const letGo = keepVoice();
+    return () => {
+      letSleep();
+      letGo();
+    };
+  }, [state]);
 
   // Starts on mount (the tap that opened it unlocked the speech), stops on unmount.
   useEffect(() => {
@@ -697,9 +707,26 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
     readFrom(page < 0 ? { page: 0, item: 0 } : { page, item });
   };
 
+  /** The bubbles of the chapter with their place in time, as if it were a recording. */
+  const timeline = () => {
+    let time = 0;
+    const lines: { page: number; item: number; id: string; at: number }[] = [];
+    for (const [page, p] of pagesRef.current.entries())
+      for (const [item, b] of readable(p.bubbles, chapter.layout).entries()) {
+        lines.push({ page, item, id: b.id, at: time });
+        time += sayingTime(b.translation);
+      }
+    return { lines, length: time };
+  };
+  /** The progress bar of the lock screen moved: read from the bubble there. */
+  const seek = (seconds: number) => {
+    const at = timeline().lines.filter((l) => l.at <= seconds).pop();
+    if (at) readFrom({ page: at.page, item: at.item });
+  };
+
   // The lock screen and the headphones: what is read, and their buttons.
-  const buttons = useRef({ toggle, step });
-  buttons.current = { toggle, step };
+  const buttons = useRef({ toggle, step, seek, timeline });
+  buttons.current = { toggle, step, seek, timeline };
   const cover = chapter.seriesCover ?? chapter.cover;
   useEffect(
     () =>
@@ -710,13 +737,20 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
           pause: () => stateRef.current === 'play' && buttons.current.toggle(),
           next: () => buttons.current.step(1),
           previous: () => buttons.current.step(-1),
+          seek: (seconds) => buttons.current.seek(seconds),
         },
       ),
     [chapter.title, cover],
   );
   useEffect(() => playingState(state === 'play'), [state]);
-
   const rate = settings.voiceRate;
+  useEffect(() => {
+    if (!now) return;
+    const { lines, length } = buttons.current.timeline();
+    const line = lines.find((l) => l.id === now.bubble.id);
+    if (line) playingAt(line.at, length, rate);
+  }, [now, rate]);
+
   const rateIndex = RATES.reduce((best, r, i) => (Math.abs(r - rate) < Math.abs(RATES[best] - rate) ? i : best), 3);
   const changeRate = (by: number) => updateSettings({ voiceRate: RATES[Math.min(RATES.length - 1, Math.max(0, rateIndex + by))] });
 
