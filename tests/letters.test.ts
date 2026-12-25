@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { findBareText, findTextBlocks, negative, opposite, enclosingBubble, type Pixels } from '../src/lib/imageproc';
+import { findBareText, findTextBlocks, lettersAlone, negative, opposite, enclosingBubble, type Pixels } from '../src/lib/imageproc';
+import { letteringSeen } from '../src/lib/ocr';
 import { eraseLetters, findLetters } from '../src/lib/letters';
 import type { Box } from '../src/lib/text';
 
@@ -217,5 +218,87 @@ describe('dark bubbles', () => {
     const found = enclosingBubble(negative(px), ink)!;
     near(found, { x: 70, y: 80, w: 261, h: 141 }, 3);
     expect(opposite('#ebebe5')).toBe('#14141a');
+  });
+});
+
+/** A page turned clockwise around its centre; what comes in from outside is `ground`. */
+function turned(px: Pixels, degrees: number, ground: RGB): Pixels {
+  const t = (degrees * Math.PI) / 180;
+  const [cx, cy] = [px.width / 2, px.height / 2];
+  const out: Pixels = { data: new Uint8ClampedArray(px.data.length), width: px.width, height: px.height };
+  for (let y = 0; y < px.height; y++)
+    for (let x = 0; x < px.width; x++) {
+      const sx = Math.round(cx + (x - cx) * Math.cos(t) + (y - cy) * Math.sin(t));
+      const sy = Math.round(cy - (x - cx) * Math.sin(t) + (y - cy) * Math.cos(t));
+      const i = (y * px.width + x) * 4;
+      const j = (sy * px.width + sx) * 4;
+      const inside = sx >= 0 && sy >= 0 && sx < px.width && sy < px.height;
+      for (let k = 0; k < 3; k++) out.data[i + k] = inside ? px.data[j + k] : ground[k];
+      out.data[i + 3] = 255;
+    }
+  return out;
+}
+
+/** Dark pixels of a picture. */
+const inkOf = (px: Pixels) => {
+  let n = 0;
+  for (let i = 0; i < px.data.length; i += 4) if (px.data[i] < 110) n++;
+  return n;
+};
+
+describe('the letters of a text alone, for a second reading', () => {
+  it('takes white letters off a drawing: black on white, nothing of what is behind', () => {
+    const px = drawing(420, 260);
+    const truth = letter(px, ['THE KING', 'HAS FALLEN'], 210, 90, 3, [255, 255, 255], [15, 15, 15]);
+    const seen = letteringSeen(px);
+    expect(seen).toHaveLength(1);
+    const alone = lettersAlone(px, seen[0], true)!;
+    near(alone.box, truth, 2);
+    expect(alone.letters).toBe(16);
+    expect(alone.angle).toBe(0);
+    // The same letters drawn on a white page have as much ink.
+    const page = drawing(420, 260, [255, 255, 255], [255, 255, 255]);
+    letter(page, ['THE KING', 'HAS FALLEN'], 210, 90, 3, [0, 0, 0]);
+    let white = 0;
+    for (let i = 0; i < page.data.length; i += 4) if (page.data[i] < 110) white++;
+    expect(Math.abs(inkOf(alone.pixels) - white) / white).toBeLessThan(0.05);
+  });
+
+  it('follows the line to its ends from the piece that was seen', () => {
+    const px = drawing(520, 160, [250, 220, 205], [255, 228, 214]);
+    const truth = letter(px, ['MY BODY WONT MOVE'], 260, 60, 3, [17, 17, 17]);
+    const piece = { x: truth.x + truth.w * 0.4, y: truth.y, w: truth.w * 0.25, h: truth.h, marks: 4, lines: 1 };
+    near(lettersAlone(px, piece, false)!.box, truth, 2);
+  });
+
+  it('tells the tilt of a line, and takes the lines above and below with it', () => {
+    const ground: RGB = [250, 250, 250];
+    const level = drawing(460, 320, ground, ground);
+    letter(level, ['TODAY I WILL', 'SURPASS YOU'], 230, 130, 3, [20, 20, 20]);
+    for (const degrees of [-9, 12]) {
+      const px = turned(level, degrees, ground);
+      const pieces = letteringSeen(px);
+      expect(pieces.length).toBeGreaterThan(0);
+      const alone = pieces.map((b) => lettersAlone(px, b, false)).find((a) => a && a.letters === 20)!;
+      expect(alone).toBeDefined();
+      expect(Math.abs(alone.angle - degrees)).toBeLessThan(1.5);
+    }
+  });
+
+  it('leaves out the specks and strokes of the drawing beside the letters', () => {
+    const px = drawing(420, 160, [40, 60, 90], [60, 70, 100]);
+    const truth = letter(px, ['TOO SLOW'], 210, 60, 3, [255, 255, 255], [15, 15, 15]);
+    // A grey speck against the last letter, and a thick white band just after it.
+    for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) paint(px, truth.x + truth.w + 5 + x, truth.y + 8 + y, [188, 188, 188]);
+    for (let y = 0; y < 22; y++) for (let x = 0; x < 22; x++) paint(px, truth.x + truth.w + 16 + x, truth.y + y, [255, 255, 255]);
+    const alone = lettersAlone(px, { ...truth, marks: 7, lines: 1 }, true)!;
+    near(alone.box, truth, 2);
+    expect(alone.letters).toBe(7);
+  });
+
+  it('gives nothing where there is no row of letters', () => {
+    const px = drawing(420, 260);
+    expect(lettersAlone(px, { x: 80, y: 80, w: 200, h: 24, marks: 5, lines: 1 }, true)).toBeNull();
+    expect(lettersAlone(px, { x: 80, y: 80, w: 200, h: 24, marks: 5, lines: 1 }, false)).toBeNull();
   });
 });

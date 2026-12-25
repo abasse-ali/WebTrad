@@ -1841,15 +1841,281 @@ export interface TextBlock extends Box {
   lines: number;
 }
 
-/** Marks the size of letters, dark on light or (`light`) light on dark, with what is around them at least `ring` light (or dark). */
-function letterMarks(px: Pixels, light: boolean, ringMin: number): Box[] {
+/** The letters of a text alone, black on white (see lettersAlone). */
+export interface LettersAlone {
+  pixels: Pixels;
+  /** Where these pixels are on the page. */
+  x: number;
+  y: number;
+  /** The box of the letters themselves, on the page. */
+  box: Box;
+  /** Marks the size of a letter. */
+  letters: number;
+  /** Height of the capitals. */
+  letter: number;
+  /** Tilt of the lines in degrees, clockwise; 0 when they are level. */
+  angle: number;
+}
+
+/** A mark, the pixels it is made of, how thick its strokes are and how dark it is at its darkest. */
+type Mark = Box & { path: Int32Array; stroke: number; tone: number };
+
+/**
+ * The letters of the text seen at `block`, alone, black on white: what a
+ * reader of printed pages wants. White letters on a drawing, on someone's
+ * clothes or on a sign were skipped, or read with bits of what is behind.
+ * The rows are followed to both ends (a letter that touches the drawing cut
+ * them), level or not, and only what stands on them is taken. Null when there
+ * is no row. Boxes in the pixels of `px`.
+ */
+export function lettersAlone(px: Pixels, block: TextBlock, light: boolean): LettersAlone | null {
+  const line = block.h / block.lines;
+  const x0 = Math.max(0, Math.floor(block.x - line * 14));
+  const y0 = Math.max(0, Math.floor(block.y - line * 4));
+  const w = Math.min(px.width, Math.ceil(block.x + block.w + line * 14)) - x0;
+  const h = Math.min(px.height, Math.ceil(block.y + block.h + line * 4)) - y0;
+  if (w < 8 || h < 8) return null;
+  const crop = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) crop.set(px.data.subarray(((y0 + y) * px.width + x0) * 4, ((y0 + y) * px.width + x0 + w) * 4), y * w * 4);
+  const lum = (p: number) => (light ? 255 - luminance(crop, p * 4) : luminance(crop, p * 4));
+  const all: Mark[] = [];
+  letterMarks({ data: crop, width: w, height: h }, light, 120, px.width, (m, pixels, n) => {
+    const path = pixels.slice(0, n);
+    let edge = 0;
+    let tone = 255;
+    for (const p of path) {
+      if (p < w || p >= w * (h - 1) || [p - 1, p + 1, p - w, p + w].some((q) => lum(q) >= 110)) edge++;
+      tone = Math.min(tone, lum(p));
+    }
+    all.push({ ...m, path, stroke: (2 * n) / Math.max(1, edge), tone });
+  });
+
+  // The letters seen: their height, their colour and how thick they are drawn.
+  const within = (m: Box) => {
+    const cx = x0 + m.x + m.w / 2;
+    const cy = y0 + m.y + m.h / 2;
+    return cx >= block.x && cx <= block.x + block.w && cy >= block.y && cy <= block.y + block.h;
+  };
+  const middle = (values: number[]) => [...values].sort((p, q) => p - q)[values.length >> 1];
+  const seen = all.filter((m) => within(m) && m.h >= line * 0.35);
+  if (seen.length < 3) return null;
+  const letter = middle(seen.map((m) => m.h));
+  const thick = middle(seen.map((m) => m.stroke));
+  const tone = middle(seen.map((m) => m.tone)) + 40;
+  // (The strokes of the drawing are thinner, thicker or of another colour.)
+  const inked = all.filter((m) => m.tone <= tone && m.stroke <= thick * 2);
+  const letters = inked.filter((m) => m.h >= letter * 0.7 && m.h <= letter * 1.35 && m.stroke >= thick * 0.5);
+  const start = letters.filter(within);
+  if (start.length < 3) return null;
+
+  // The line they are on, letter by letter to both ends: level, or tilted.
+  const slope = slopeOfRow(letters, start, letter);
+  const foot = (m: Box) => m.y + m.h - slope * (m.x + m.w / 2);
+  const rows: { feet: number[]; from: number; to: number }[] = [];
+  const rowOf = (m: Box) => rows.find((r) => Math.abs(middle(r.feet) - foot(m)) <= letter * 0.4);
+  for (const m of [...start].sort((p, q) => foot(p) - foot(q))) {
+    const row = rowOf(m);
+    if (row) {
+      row.feet.push(foot(m));
+      row.from = Math.min(row.from, m.x);
+      row.to = Math.max(row.to, m.x + m.w);
+    } else rows.push({ feet: [foot(m)], from: m.x, to: m.x + m.w });
+  }
+  // Tilted lines are only seen in pieces: the ones above and below with them.
+  if (slope) {
+    for (let k = 0; k < rows.length && rows.length < 12; k++) {
+      const r = rows[k];
+      if (r.feet.length < 2) continue;
+      const base = middle(r.feet);
+      const middleX = (r.from + r.to) / 2;
+      for (const side of [-1, 1]) {
+        const near = letters.filter((m) => {
+          const d = (foot(m) - base) * side;
+          return d > letter * 1.05 && d < letter * 2.1 && m.x + m.w > r.from - letter && m.x < r.to + letter && !rowOf(m);
+        });
+        if (near.length < 2) continue;
+        const next = near.reduce((p, q) => (Math.abs(q.x - middleX) < Math.abs(p.x - middleX) ? q : p));
+        const same = near.filter((m) => Math.abs(foot(m) - foot(next)) <= letter * 0.4);
+        if (same.length >= 2) rows.push({ feet: same.map(foot), from: next.x, to: next.x + next.w });
+      }
+    }
+  }
+  const taken = new Set<Mark>();
+  for (const r of rows) {
+    if (r.feet.length < 2) continue;
+    const base = middle(r.feet);
+    const on = letters.filter((m) => Math.abs(foot(m) - base) <= letter * 0.4);
+    // A space, not more, between two letters.
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const m of on) {
+        if (m.x < r.from && m.x + m.w >= r.from - letter * 1.1) (r.from = m.x), (grew = true);
+        if (m.x + m.w > r.to && m.x <= r.to + letter * 1.1) (r.to = m.x + m.w), (grew = true);
+      }
+    }
+    for (const m of on) if (m.x >= r.from && m.x + m.w <= r.to) taken.add(m);
+    // The points, commas and dots beside them.
+    for (const m of inked) {
+      if (m.h >= letter * 0.7) continue;
+      if (m.x + m.w < r.from - letter * 0.5 || m.x > r.to + letter * 0.9) continue;
+      const above = base - foot(m);
+      if (above >= -letter * 0.4 && above + m.h <= letter * 1.35) taken.add(m);
+    }
+  }
+  const count = letters.filter((m) => taken.has(m)).length;
+  if (count < 3) return null;
+  const marks = [...taken];
+  const bx0 = Math.min(...marks.map((m) => m.x));
+  const by0 = Math.min(...marks.map((m) => m.y));
+  const bx1 = Math.max(...marks.map((m) => m.x + m.w));
+  const by1 = Math.max(...marks.map((m) => m.y + m.h));
+
+  const pad = Math.max(6, Math.round(letter * 0.7));
+  const ow = bx1 - bx0 + pad * 2;
+  const oh = by1 - by0 + pad * 2;
+  const out = new Uint8ClampedArray(ow * oh * 4).fill(255);
+  const put = (p: number, value: number) => {
+    const x = (p % w) - bx0 + pad;
+    const y = Math.floor(p / w) - by0 + pad;
+    if (x < 0 || y < 0 || x >= ow || y >= oh) return;
+    const i = (y * ow + x) * 4;
+    out[i] = out[i + 1] = out[i + 2] = Math.min(out[i], value);
+  };
+  for (const m of marks)
+    for (const p of m.path) {
+      put(p, Math.max(0, lum(p) - 40));
+      // Its soft edge.
+      for (const q of [p - 1, p + 1, p - w, p + w]) if (q >= 0 && q < w * h) put(q, Math.max(110, lum(q)));
+    }
+  return {
+    pixels: { data: out, width: ow, height: oh },
+    x: x0 + bx0 - pad,
+    y: y0 + by0 - pad,
+    box: { x: x0 + bx0, y: y0 + by0, w: bx1 - bx0, h: by1 - by0 },
+    letters: count,
+    letter,
+    angle: Math.round(((Math.atan(slope) * 180) / Math.PI) * 10) / 10,
+  };
+}
+
+/** The letter that comes after `m` on its line (before it for `side` -1), level or tilted. */
+function nextLetter(letters: Box[], m: Box, side: 1 | -1, letter: number): Box | undefined {
+  let next: Box | undefined;
+  let least = Infinity;
+  for (const c of letters) {
+    const dx = (c.x + c.w / 2 - (m.x + m.w / 2)) * side;
+    if (dx <= 0 || dx > letter * 4) continue;
+    const gap = side > 0 ? c.x - (m.x + m.w) : m.x - (c.x + c.w);
+    const dy = Math.abs(c.y + c.h - (m.y + m.h));
+    if (gap > letter * 1.1 || gap < -letter * 0.3 || dy > dx * 0.4 + letter * 0.12) continue;
+    const d = dx + dy * 2;
+    if (d < least) {
+      least = d;
+      next = c;
+    }
+  }
+  return next;
+}
+
+/** Slope of the line the feet of these letters are on; undefined when they are not on one line. */
+function slopeOf(row: Box[], letter: number): number | undefined {
+  const n = row.length;
+  const xs = row.map((m) => m.x + m.w / 2);
+  const ys = row.map((m) => m.y + m.h);
+  const mx = xs.reduce((s, v) => s + v, 0) / n;
+  const my = ys.reduce((s, v) => s + v, 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  for (let i = 0; i < n; i++) {
+    sxy += (xs[i] - mx) * (ys[i] - my);
+    sxx += (xs[i] - mx) ** 2;
+  }
+  const slope = sxx > 0 ? sxy / sxx : 0;
+  const off = Math.sqrt(xs.reduce((s, x, i) => s + (ys[i] - my - slope * (x - mx)) ** 2, 0) / n);
+  return off <= letter * 0.15 ? slope : undefined;
+}
+
+/** Slope from which a line is tilted: under it, letters of uneven feet. */
+const TILTED = 0.044;
+
+/**
+ * Slope of the line the letters of `start` are on, followed from letter to
+ * letter: the feet of the letters of a tilted line go down (or up) evenly.
+ * 0 when they are level, or do not make one line.
+ */
+function slopeOfRow(letters: Box[], start: Box[], letter: number): number {
+  let best: Box[] = [];
+  for (const first of start) {
+    if (best.includes(first)) continue;
+    const chain = [first];
+    for (const side of [1, -1] as const) {
+      for (let m: Box | undefined = first; chain.length < 80; chain.push(m)) {
+        m = nextLetter(letters, m, side, letter);
+        if (!m || chain.includes(m)) break;
+      }
+    }
+    if (chain.length > best.length) best = chain;
+  }
+  const slope = best.length >= 5 ? (slopeOf(best, letter) ?? 0) : 0;
+  return Math.abs(slope) >= TILTED ? slope : 0;
+}
+
+/**
+ * Tilted lines of letters (a sign seen from the side, the cover of a book, a
+ * shout), of which the finders of level rows see nothing: the middle of each,
+ * from which `lettersAlone` finds the rest.
+ */
+export function findTiltedText(px: Pixels): TextBlock[] {
+  const out: TextBlock[] = [];
+  for (const light of [false, true]) {
+    const marks = letterMarks(px, light, 120).filter((m) => m.h >= 9 && m.w <= m.h * 1.8);
+    marks.sort((a, b) => a.x - b.x);
+    const used = new Set<Box>();
+    for (let i = 0; i < marks.length; i++) {
+      if (used.has(marks[i])) continue;
+      const chain = [marks[i]];
+      for (let j = i; chain.length < 80; ) {
+        const m = marks[j];
+        // Those just after it, from left to right.
+        const after: Box[] = [];
+        for (let k = j + 1; k < marks.length && marks[k].x <= m.x + m.w + m.h * 1.3; k++) if (marks[k].h >= m.h * 0.72 && marks[k].h <= m.h * 1.4) after.push(marks[k]);
+        const next = nextLetter(after, m, 1, m.h);
+        if (!next || used.has(next)) break;
+        chain.push(next);
+        j = marks.indexOf(next, j + 1);
+      }
+      if (chain.length < 6) continue;
+      const letter = [...chain].sort((a, b) => a.h - b.h)[chain.length >> 1].h;
+      const slope = slopeOf(chain, letter);
+      if (slope === undefined || Math.abs(slope) < TILTED) continue;
+      // Letters are of different widths; windows, teeth and scales are not.
+      const widths = chain.map((m) => m.w).sort((a, b) => a - b);
+      if (widths[widths.length - 1] < widths[0] * 1.25) continue;
+      for (const m of chain) used.add(m);
+      const from = Math.max(0, (chain.length >> 1) - 2);
+      const piece = chain.slice(from, from + 4);
+      const x = Math.min(...piece.map((m) => m.x));
+      const y = Math.min(...piece.map((m) => m.y));
+      out.push({ x, y, w: Math.max(...piece.map((m) => m.x + m.w)) - x, h: Math.max(...piece.map((m) => m.y + m.h)) - y, marks: piece.length, lines: 1 });
+    }
+  }
+  return out;
+}
+
+/**
+ * Marks the size of letters, dark on light or (`light`) light on dark, with
+ * what is around them at least `ring` light (or dark). `pageW`: the width of
+ * the page the pixels are cut from. `onMark` is given the pixels of each.
+ */
+function letterMarks(px: Pixels, light: boolean, ringMin: number, pageW = px.width, onMark?: (box: Box, path: Int32Array, n: number) => void): Box[] {
   const { data, width: W, height: H } = px;
+  const path = onMark ? new Int32Array(W * H) : undefined;
   const lum = new Uint8Array(W * H);
   for (let p = 0, i = 0; p < lum.length; p++, i += 4) lum[p] = light ? 255 - luminance(data, i) : luminance(data, i);
   const seen = new Uint8Array(W * H);
   const stack = new Int32Array(W * H);
-  const minH = Math.max(3, Math.round(W * 0.006));
-  const maxH = Math.max(12, Math.round(W * 0.09));
+  const minH = Math.max(3, Math.round(pageW * 0.006));
+  const maxH = Math.max(12, Math.round(pageW * 0.09));
   const marks: Box[] = [];
   for (let start = 0; start < lum.length; start++) {
     if (seen[start] || lum[start] >= 110) continue;
@@ -1862,6 +2128,7 @@ function letterMarks(px: Pixels, light: boolean, ringMin: number): Box[] {
       const p = stack[--sp];
       const x = p % W;
       const y = (p - x) / W;
+      if (path) path[n] = p;
       n++;
       if (x < x0) x0 = x;
       if (x > x1) x1 = x;
@@ -1891,6 +2158,7 @@ function letterMarks(px: Pixels, light: boolean, ringMin: number): Box[] {
     }
     if (ring / ringN < ringMin || n < 3) continue;
     marks.push({ x: x0, y: y0, w, h });
+    onMark?.(marks[marks.length - 1], path!, n);
   }
   return marks.sort((a, b) => a.y - b.y || a.x - b.x);
 }

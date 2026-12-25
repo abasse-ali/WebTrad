@@ -109,7 +109,7 @@ export function trimStrayTokens(text: string): string {
 }
 
 const INTERJECTION =
-  /^(?:[A-Z]{1,2}-)*(?:H+M+|H+N+G*H*|M+|S+H+|P+S+T+|T+S+K+|B+R+|G+R+|Z+|A+R*G+H+|U+G+H+|N+G+H*|E+H+|A+H+|O+H+|U+H+|H+U+H+|H+A+H+|H+E+H+|O+W+|W+O+W+|O+U+C+H+|H+E+Y+|N+O+|I|A|O)$/;
+  /^(?:[A-Z]{1,2}-)*(?:H+M+(?:P+H*)?|T+C+H+|P+F+T+|H+N+G*H*|M+|S+H+|P+S+T+|T+S+K+|B+R+|G+R+|Z+|A+R*G+H+|U+G+H+|N+G+H*|E+H+|A+H+|O+H+|U+H+|H+U+H+|H+A+H+|H+E+H+|O+W+|W+O+W+|O+U+C+H+|H+E+Y+|N+O+|I|A|O)$/;
 
 /**
  * Text that reads like comic lettering: capitals only, every word either a
