@@ -2069,6 +2069,11 @@ export async function stopChapter(chapterId: string): Promise<void> {
   await runs.get(chapterId);
 }
 
+/** Starts the pages still to do once the job under way, if any, is over. */
+export function startWhenIdle(chapterId: string): void {
+  void (runs.get(chapterId) ?? Promise.resolve()).then(() => startChapter(chapterId));
+}
+
 let recovery: Promise<void> | null = null;
 
 /**
@@ -2524,7 +2529,12 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
   const run = ocrQueue.then(async () => {
     setJob(chapterId, { queued: false });
     const chapter = await getChapter(chapterId);
-    if (!chapter) return;
+    if (!chapter) {
+      // Deleted while it waited its turn.
+      setJob(chapterId, { running: false, phase: 'idle' });
+      controllers.delete(chapterId);
+      return;
+    }
     const pages = await getPages(chapterId);
     const todo = pages.filter((p) => (opts.pageIds ? opts.pageIds.includes(p.id) : p.status !== 'done'));
     setJob(chapterId, { total: todo.length });
@@ -2808,7 +2818,8 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
   const settled = run.catch((err) => {
     setOcrStatusListener(null);
     controllers.delete(chapterId);
-    setJob(chapterId, { running: false, phase: 'idle', message: (err as Error).message });
+    // Stopped by the reader while it was getting ready: not an error to show.
+    setJob(chapterId, { running: false, phase: 'idle', message: (err as Error).name === 'AbortError' ? undefined : (err as Error).message });
   });
   runs.set(chapterId, settled);
   void settled.then(() => runs.get(chapterId) === settled && runs.delete(chapterId));

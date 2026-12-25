@@ -15,7 +15,8 @@ import MediaPlayer
  * session (cookies, user agent, referer), as the page itself would.
  *
  * JavaScript API (src/lib/native.ts):
- *   open({ url?, labels, auto? }) -> { cancelled: true } | { images, title, page, next }
+ *   open({ url?, labels, auto? }) -> { cancelled: true } | { images, title, page, next, scripts }
+ *     scripts: the ones of the page that name images (the list of its pages)
  *     auto: the page is opened behind a progress card and its images are taken
  *     as soon as they show up (paste a link and read). The browser itself only
  *     appears when the website asks for a check the reader has to tap.
@@ -395,12 +396,28 @@ public class WebTradBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         // The cookies of the in-app browser (Cloudflare clearance included) go with the requests.
         DispatchQueue.main.async {
-            Self.privateStore.httpCookieStore.getAllCookies { cookies in
-                Task {
-                    let result = await self.fetchAll(urls: urls, referer: referer, cookies: cookies)
-                    call.resolve(result)
+            self.withUserAgent {
+                Self.privateStore.httpCookieStore.getAllCookies { cookies in
+                    Task {
+                        let result = await self.fetchAll(urls: urls, referer: referer, cookies: cookies)
+                        call.resolve(result)
+                    }
                 }
             }
+        }
+    }
+
+    /// Before the in-app browser was ever opened, the downloads said they came
+    /// from "Mes Applis/45 CFNetwork": some websites refuse that. They come
+    /// from the phone's own browser engine, and say so.
+    private func withUserAgent(_ go: @escaping () -> Void) {
+        guard userAgent == nil, let web = bridge?.webView else {
+            go()
+            return
+        }
+        web.evaluateJavaScript("navigator.userAgent") { [weak self] value, _ in
+            if self?.userAgent == nil { self?.userAgent = value as? String }
+            go()
         }
     }
 
@@ -462,7 +479,7 @@ public class WebTradBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private static func fetchOne(url: URL, index: Int, folder: URL, referer: String?, cookies: [HTTPCookie], agent: String?) async -> String? {
-        var request = URLRequest(url: url, timeoutInterval: 60)
+        var request = URLRequest(url: url, timeoutInterval: 30)
         request.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
         if let referer = referer { request.setValue(referer, forHTTPHeaderField: "Referer") }
         if let agent = agent { request.setValue(agent, forHTTPHeaderField: "User-Agent") }
@@ -474,25 +491,44 @@ public class WebTradBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
         for (name, value) in HTTPCookie.requestHeaderFields(with: matching) {
             request.setValue(value, forHTTPHeaderField: name)
         }
-        do {
-            let (data, response) = try await Self.downloads.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else { return nil }
-            let mime = http.mimeType ?? ""
-            if !mime.hasPrefix("image/") && mime != "application/octet-stream" && mime != "binary/octet-stream" { return nil }
-            let ext: String
-            switch mime {
-            case "image/png": ext = "png"
-            case "image/webp": ext = "webp"
-            case "image/gif": ext = "gif"
-            case "image/avif": ext = "avif"
-            default: ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension.lowercased()
+        // A website asked for too much at once refuses for a moment, and a
+        // phone's connection drops: once was not enough, and the page was
+        // left out of the chapter.
+        for attempt in 0..<4 {
+            if attempt > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(wait(before: attempt)) * 1_000_000)
             }
-            let file = folder.appendingPathComponent(String(format: "%03d.%@", index + 1, ext))
-            try data.write(to: file)
-            return file.absoluteString
-        } catch {
-            return nil
+            do {
+                let (data, response) = try await Self.downloads.data(for: request)
+                guard let http = response as? HTTPURLResponse else { return nil }
+                // Too many requests, or a server in trouble: worth asking again. Any other answer is final.
+                if http.statusCode == 408 || http.statusCode == 425 || http.statusCode == 429 || http.statusCode >= 500 { continue }
+                guard (200..<300).contains(http.statusCode) else { return nil }
+                if data.isEmpty || (http.expectedContentLength > 0 && Int64(data.count) < http.expectedContentLength && http.value(forHTTPHeaderField: "Content-Encoding") == nil) { continue }
+                let mime = http.mimeType ?? ""
+                if !mime.hasPrefix("image/") && mime != "application/octet-stream" && mime != "binary/octet-stream" { return nil }
+                let ext: String
+                switch mime {
+                case "image/png": ext = "png"
+                case "image/webp": ext = "webp"
+                case "image/gif": ext = "gif"
+                case "image/avif": ext = "avif"
+                default: ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension.lowercased()
+                }
+                let file = folder.appendingPathComponent(String(format: "%03d.%@", index + 1, ext))
+                try data.write(to: file)
+                return file.absoluteString
+            } catch {
+                // No answer at all: once more, no longer (the page tries another way).
+                if attempt >= 1 { return nil }
+            }
         }
+        return nil
+    }
+
+    /// Milliseconds before each new try.
+    private static func wait(before attempt: Int) -> Int {
+        return [0, 700, 2000, 5000][min(3, attempt)] + Int.random(in: 0...300)
     }
 }
 
@@ -515,6 +551,7 @@ final class BrowserViewController: UIViewController, WKNavigationDelegate, WKUID
     private var probing = false
     private var probeTimer: Timer?
     private var giveUpTimer: Timer?
+    private var gaveUpAsked = 0
     private let overlay = UIView()
     private let overlayLabel = UILabel()
     private let completion: ([String: Any]?, String?) -> Void
@@ -650,6 +687,12 @@ final class BrowserViewController: UIViewController, WKNavigationDelegate, WKUID
 
     private func giveUp() {
         guard auto else { return }
+        // Still going through a long page: what it finds is waited for.
+        if probing && !checking && gaveUpAsked < 3 {
+            gaveUpAsked += 1
+            giveUpTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in self?.giveUp() }
+            return
+        }
         // Out of sight, on a page that loaded but holds no chapter (the one
         // after the last, a page that moved): none here, the reader is not
         // disturbed. Only the website's check needs them.
@@ -756,48 +799,77 @@ final class BrowserViewController: UIViewController, WKNavigationDelegate, WKUID
         }
     }
 
-    /// Scrolls through the page so lazy images get their address, then lists the images.
+    /// Scrolls through the page to its end, so that the images it adds on the
+    /// way (and their addresses) are all there, then lists them in order. It
+    /// used to stop after 80 screens, or as soon as the page took a moment to
+    /// grow: the end of long chapters was missing.
     private static let collector = """
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const startY = window.scrollY;
-    for (let i = 0; i < 80; i++) {
-      const before = window.scrollY;
-      window.scrollBy(0, window.innerHeight * 0.9);
-      await sleep(120);
-      if (window.scrollY === before) break;
-    }
-    await sleep(300);
-    window.scrollTo(0, startY);
-    const seen = new Set();
+    // The page draws what a scroll brings at its next frame, late when it is busy.
+    const drawn = () => Promise.race([sleep(400), new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))]);
     const images = [];
+    const known = new Set();
+    const wide = new Set();
     const last = (s) => (s ? s.split(',').pop().trim().split(/\\s+/)[0] : '');
-    const add = (v) => {
-      if (!v) return;
-      v = v.trim();
-      if (!v || v.startsWith('data:') || v.startsWith('blob:')) return;
-      try { v = new URL(v, location.href).href; } catch (e) { return; }
-      if (/^https?:/.test(v) && !seen.has(v)) { seen.add(v); images.push(v); }
+    const lazyNames = ['data-src', 'data-original', 'data-lazy-src', 'data-url', 'data-lazy', 'data-cfsrc', 'data-full', 'data-image'];
+    const addressOf = (img) => {
+      const lazy = lazyNames.map((n) => img.getAttribute(n)).find((v) => v && !/^\\s*(data|blob):/.test(v)) || last(img.getAttribute('data-srcset'));
+      // Icons. A low image can be a slice of the strip: only the width tells.
+      if (!lazy && img.complete && img.naturalWidth && img.naturalWidth < 200) return '';
+      const v = (lazy || img.currentSrc || last(img.getAttribute('srcset')) || img.src || '').trim();
+      if (!v || /^(data|blob):/.test(v)) return '';
+      try { const u = new URL(v, location.href).href; return /^https?:/.test(u) ? u : ''; } catch (e) { return ''; }
     };
-    for (const img of document.querySelectorAll('img')) {
-      const d = img.dataset;
-      const lazy = d.src || d.lazySrc || d.original || d.url || last(d.srcset);
-      if (!lazy && img.complete && img.naturalWidth && (img.naturalWidth < 200 || img.naturalHeight < 200)) continue;
-      add(lazy || img.currentSrc || last(img.getAttribute('srcset')) || img.src);
+    // Some readers take the pages gone by out of the page: what was seen is
+    // kept, a new image goes after the one it follows now.
+    const look = () => {
+      let at = -1;
+      for (const img of document.querySelectorAll('img')) {
+        const u = addressOf(img);
+        if (!u) continue;
+        if (img.getBoundingClientRect().width >= innerWidth * 0.6) wide.add(u);
+        if (known.has(u)) { at = images.indexOf(u); continue; }
+        known.add(u);
+        images.splice(++at, 0, u);
+      }
+    };
+    const page = document.scrollingElement || document.documentElement;
+    const startY = window.scrollY;
+    const until = Date.now() + 75000;
+    look();
+    for (let still = 0; still < 5 && Date.now() < until; ) {
+      const y = window.scrollY, height = page.scrollHeight, count = images.length;
+      window.scrollBy(0, window.innerHeight * 0.9);
+      await drawn();
+      await sleep(70);
+      look();
+      if (window.scrollY > y + 1 || page.scrollHeight > height + 1 || images.length > count) still = 0;
+      // At the bottom: the page is given time to add what follows.
+      else { still++; await sleep(260); }
     }
+    look();
+    window.scrollTo(0, startY);
     const nx = document.querySelector('link[rel~=next][href],a[rel~=next][href]') ||
       [...document.querySelectorAll('a[href]')].find((a) =>
         /(^|[\\s_-])next/i.test(a.className + ' ' + a.id) ||
         /^\\s*(next|suivant|chapitre suivant|next chapter|다음|次|下一)/i.test(a.textContent || ''));
     const next = nx && /^https?:/.test(nx.href) ? nx.href : '';
-    // A chapter: at least 3 images in one folder (logos and ads live elsewhere).
-    const folders = {};
-    for (const u of images) { const f = u.slice(0, u.lastIndexOf('/') + 1); folders[f] = (folders[f] || 0) + 1; }
-    const ready = Object.values(folders).some((n) => n >= 3);
-    const blocked = /^(just a moment|attention required|access denied|checking your browser|ddos-guard)/i.test(document.title.trim());
+    // A chapter: at least 3 images of one kind that fill the screen (the
+    // covers of other series, in a grid, do not), or a strip in one or two
+    // very long ones. The number of the server and of the folder may change.
+    const kinds = {};
+    for (const u of wide) { const f = u.slice(0, u.lastIndexOf('/') + 1).replace(/\\d+/g, '#'); kinds[f] = (kinds[f] || 0) + 1; }
+    const ready = Object.values(kinds).some((n) => n >= 3) || (wide.size > 0 && page.scrollHeight > innerHeight * 12);
+    // The website's check, in the language of the phone ("Un instant…"): taken
+    // for a page without a chapter, it ended the download of a series.
+    const blocked = /^(just a moment|attention required|access denied|checking your browser|ddos-guard|un instant|un momento|um momento|einen moment)/i.test(document.title.trim()) ||
+      typeof window._cf_chl_opt !== 'undefined' || !!document.querySelector('#challenge-form,#challenge-running,#challenge-stage');
     const cv = document.querySelector('meta[property="og:image"],meta[name="twitter:image"]');
     let cover = '';
     try { cover = cv && cv.content ? new URL(cv.content, location.href).href : ''; } catch (e) {}
-    return JSON.stringify({ images, title: document.title, page: location.href, next, ready, blocked, cover });
+    // The list of the pages, when the reader of the website keeps it in a script.
+    const scripts = [...document.scripts].map((s) => s.textContent || '').filter((t) => /\\.(jpe?g|png|webp|avif)/i.test(t)).join('\\n').slice(0, 2000000);
+    return JSON.stringify({ images, title: document.title, page: location.href, next, ready, blocked, cover, scripts });
     """
 
     /// Runs the collector in the page and returns what it found.

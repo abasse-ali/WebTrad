@@ -1867,6 +1867,18 @@ svg.spin {
   touch-action: none;
 }
 
+/* A page of the website that did not come: shown where it should be. */
+.page-hole {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 20px;
+  text-align: center;
+  background: var(--surface);
+  border-block: 1px dashed var(--border);
+}
+
 .page-chip {
   position: absolute;
   top: 10px;

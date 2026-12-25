@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import { pageCount, useT } from '../i18n';
 import { useChapters } from '../hooks';
+import { completeChapter } from '../lib/complete';
 import { newChapter } from '../lib/fresh';
+import { isImageUrl } from '../lib/importers';
 import { useJobs } from '../lib/pipeline';
 import { loadPosition } from '../lib/progress';
 import { quickImport } from '../lib/quick';
@@ -22,6 +24,8 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
   const [coverOpen, setCoverOpen] = useState(false);
   const [actionsFor, setActionsFor] = useState<Chapter | null>(null);
   const batch = useBatch();
+  /** What the last "Check the pages" found. */
+  const [checked, setChecked] = useState<string | null>(null);
 
   const group = useMemo(() => groupBySeries(chapters ?? []).find((g) => g.key === seriesKey), [chapters, seriesKey]);
   const positions = useMemo(() => new Map((group?.items ?? []).map((c) => [c.id, loadPosition(c.id)])), [group]);
@@ -87,6 +91,11 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
             <Icon name="swap" size={14} /> {newestFirst ? t('library.order.newest') : t('library.order.oldest')}
           </button>
         </div>
+        {checked && (
+          <p className="notice" role="status">
+            {checked}
+          </p>
+        )}
         <ul className="list">
           {items.map((c) => {
             const pos = positions.get(c.id);
@@ -133,6 +142,19 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
           <a className="sheet-item" href={`#/read/${encodeURIComponent(actionsFor.id)}`}>
             <Icon name="play" size={18} /> {t('library.open')}
           </a>
+          {actionsFor.origin && !isImageUrl(actionsFor.origin) && (
+            <button
+              className="sheet-item"
+              onClick={() => {
+                const { id } = actionsFor;
+                setActionsFor(null);
+                setChecked(t('missing.trying'));
+                void completeChapter(id, true).then(({ result, added, left }) => setChecked(t(`missing.${result}`, { n: result === 'added' ? added : left })));
+              }}
+            >
+              <Icon name="image" size={18} /> {t('missing.check')}
+            </button>
+          )}
           <button
             className="sheet-item danger"
             onClick={async () => {

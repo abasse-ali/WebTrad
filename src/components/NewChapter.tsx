@@ -9,12 +9,14 @@ import {
   isImageUrl,
   urlsToImages,
   type ImportedImage,
+  type MissingPage,
   type PageHandoff,
   type UrlImportResult,
 } from '../lib/importers';
 import { bookmarkletCode, currentAppUrl } from '../lib/bookmarklet';
 import { importFromBrowser, isNativeApp } from '../lib/native';
 import { browserLabels, isKnownBlocked, rememberBlocked } from '../lib/quick';
+import { completeLater } from '../lib/complete';
 import { startChapter } from '../lib/pipeline';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { warmUpTranslator } from '../lib/translate';
@@ -44,6 +46,8 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
   const settings = useSettings();
   const [tab, setTab] = useState<'files' | 'urls'>(initialUrl || handoff ? 'urls' : 'files');
   const [images, setImages] = useState<ImportedImage[]>([]);
+  /** Pages of the website that did not come: tried again once the chapter is made. */
+  const [missing, setMissing] = useState<MissingPage[]>([]);
   const [title, setTitle] = useState('');
   const [raw, setRaw] = useState(false);
   const [source, setSource] = useState(settings.sourceLang);
@@ -117,6 +121,7 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
       const page = found.page ?? pageUrl;
       if (found.images.length === 0) setError(t('new.noImages'));
       setImages((prev) => [...prev, ...found.images]);
+      setMissing(found.missing ?? []);
       if (found.coverBlob) setCoverBlob((prev) => prev ?? found.coverBlob);
       setTitle((prev) => prev || found.title || fallbackTitle);
       if (found.images.length > 0 && page) setLink((prev) => ({ origin: prev.origin ?? page, next: found.nextUrl ?? prev.next }));
@@ -206,8 +211,10 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
         origin: link.origin,
         nextUrl: link.next,
         coverBlob,
+        missing,
         raw,
       });
+      if (missing.length > 0) completeLater(chapter.id);
       if (!raw) void startChapter(chapter.id);
       navigate(`/read/${encodeURIComponent(chapter.id)}`);
     } catch (err) {
@@ -330,6 +337,8 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
       )}
       {tab === 'urls' && !isNativeApp() && <BookmarkHelp open={blockedUrl !== null} pageUrl={blockedUrl} />}
 
+      {missing.length > 0 && images.length > 0 && <p className="notice">{t('missing.import', { n: missing.length, total: images.length + missing.length })}</p>}
+
       {images.length > 0 && (
         <section className="selection">
           <div className="section-head">
@@ -338,6 +347,7 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
               className="btn ghost small"
               onClick={() => {
                 setImages([]);
+                setMissing([]);
                 setLink({});
               }}
             >

@@ -34,6 +34,10 @@ export interface Chapter {
   sameLanguage?: boolean;
   /** Downloaded ahead ("download the rest"): translated when it is first opened. */
   deferred?: boolean;
+  /** Pages of the website that could not be downloaded (their place in its list, from 1): asked for again (complete.ts). */
+  missing?: { n: number; url: string }[];
+  /** When its pages were last compared with the ones of the website (complete.ts). */
+  checkedAt?: number;
 }
 
 export type ComicLayout = 'webtoon' | 'manga' | 'comic';
@@ -159,7 +163,10 @@ export interface Page {
   id: string;
   chapterId: string;
   index: number;
+  /** Name of the image file; downloaded from a website, its place in the list of that page comes first ("007-…"). */
   name: string;
+  /** Address the image was downloaded from. */
+  src?: string;
   width: number;
   height: number;
   blob: Blob;

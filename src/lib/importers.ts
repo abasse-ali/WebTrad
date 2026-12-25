@@ -1,14 +1,16 @@
 import JSZip from 'jszip';
 import { saveChapter, savePages, uid } from './db';
 import { seriesCoverOf, shareSeriesCover } from './cover';
+import { downloadPages, type Candidate, type ImportedImage, type MissingPage } from './download';
 import { imageSize, makeCover, makeThumbnail } from './image';
 import { logInfo, logWarn, since } from './log';
+import { fetchAny, fetchRendered } from './net';
+import { isPageRun, notAPage, pickChapterImages, urlsInScripts } from './pick';
 import type { Chapter, Page } from './types';
 
-export interface ImportedImage {
-  name: string;
-  blob: Blob;
-}
+export type { ImportedImage, MissingPage } from './download';
+export { blockedBy, fetchAny, ImportError, proxied, routesFor } from './net';
+export { pickChapterImages } from './pick';
 
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|avif|bmp)$/i;
 const ARCHIVE_EXT = /\.(zip|cbz)$/i;
@@ -63,189 +65,42 @@ export async function filesToImages(files: File[]): Promise<ImportedImage[]> {
 
 // --- URL import -----------------------------------------------------------------
 
-/**
- * Builds the proxied address. The template may contain `{url}` and
- * `{referer}`; without `{url}` the encoded address is appended.
- */
-export function proxied(url: string, proxy: string, referer?: string): string {
-  const p = proxy.trim();
-  if (!p) return url;
-  const withReferer = p.replace('{referer}', encodeURIComponent(referer ?? url));
-  return withReferer.includes('{url}')
-    ? withReferer.replace('{url}', encodeURIComponent(url))
-    : withReferer + encodeURIComponent(url);
-}
-
-// Free public services used when a website does not allow cross-site reads:
-// r.jina.ai renders the page (JavaScript included) and returns its HTML,
-// wsrv.nl relays images with the CORS header that lets us read their pixels.
-// allorigins / codetabs are last-resort generic relays.
-const PAGE_RELAY = 'https://r.jina.ai/';
-const IMAGE_RELAY = 'https://wsrv.nl/?url=';
-const GENERIC_RELAYS = ['https://api.allorigins.win/raw?url=', 'https://api.codetabs.com/v1/proxy?quest='];
-
-type Kind = 'page' | 'image';
-
-interface Route {
-  id: string;
-  url: string;
-  init?: RequestInit;
-  /** Public relays are shared and sometimes refuse a burst: worth one retry. */
-  retry?: boolean;
-}
-
-export function routesFor(url: string, kind: Kind, proxy: string, referer?: string): Route[] {
-  const routes: Route[] = [{ id: 'direct', url, init: { referrerPolicy: 'no-referrer' } }];
-  if (proxy.trim()) routes.push({ id: 'proxy', url: proxied(url, proxy, referer) });
-  routes.push(
-    kind === 'page'
-      ? { id: 'jina', url: PAGE_RELAY + url, init: { headers: { 'X-Return-Format': 'html' } }, retry: true }
-      : { id: 'wsrv', url: IMAGE_RELAY + encodeURIComponent(url), retry: true },
-  );
-  GENERIC_RELAYS.forEach((r, i) => routes.push({ id: `relay${i + 1}`, url: r + encodeURIComponent(url) }));
-  return routes;
-}
-
-/** Remembers which route works for each host so we don't retry dead ends. */
-const preferredRoute = new Map<string, string>();
+/** Attributes in which websites keep the address of an image shown only when the reader comes to it. */
+const LAZY = ['data-src', 'data-original', 'data-lazy-src', 'data-url', 'data-lazy', 'data-cfsrc', 'data-full', 'data-image'];
+const lastOf = (srcset: string | null) => srcset?.split(',').pop()?.trim().split(/\s+/)[0];
 
 /**
- * Recognises the page an anti-bot service shows instead of the website
- * (Cloudflare "Just a moment…" / "Access denied", DDoS-Guard…). Relays get
- * these with a 200 status: without this check the block page was taken for
- * the chapter and its title ("Access denied | … used Cloudflare to restrict
- * access") became the chapter title. Returns the service name, or null.
- */
-export function blockedBy(html: string): string | null {
-  const title = html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.trim() ?? '';
-  if (
-    /^(just a moment\.*|attention required!?.*cloudflare.*|access denied \|.*cloudflare.*|.*used cloudflare to restrict access.*|checking your browser.*)$/i.test(title) ||
-    /cf_chl_opt|cf-error-details|id="challenge-error-text"|cf-browser-verification/i.test(html)
-  ) {
-    return 'Cloudflare';
-  }
-  if (/^ddos-guard$/i.test(title) || /ddos-guard\.net\/(?:js|images)/i.test(html)) return 'DDoS-Guard';
-  return null;
-}
-
-export class ImportError extends Error {
-  constructor(
-    readonly code: 'PAGE_UNREACHABLE' | 'PAGE_BLOCKED' | 'IMAGE_UNREACHABLE',
-    readonly url: string,
-    detail: string,
-  ) {
-    super(`${code}: ${url} (${detail})`);
-    this.name = 'ImportError';
-  }
-}
-
-/** Aborts when the caller cancels or after `ms` (a hung route must not block the import). */
-function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
-  const timeout = AbortSignal.timeout(ms);
-  const any = (AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }).any;
-  return signal && any ? any([signal, timeout]) : (signal ?? timeout);
-}
-
-const DIRECT_TIMEOUT = 15_000;
-const RELAY_TIMEOUT = 60_000;
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-export async function fetchAny(url: string, kind: Kind, proxy: string, signal?: AbortSignal, referer?: string): Promise<{ res: Response; route: string }> {
-  const host = `${kind}:${new URL(url).host}`;
-  const routes = routesFor(url, kind, proxy, referer);
-  const preferred = preferredRoute.get(host);
-  if (preferred) routes.sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred));
-  const errors: string[] = [];
-  let blocked: string | null = null;
-  for (const route of routes) {
-    for (let attempt = 0; attempt < (route.retry ? 2 : 1); attempt++) {
-      if (attempt > 0) await sleep(1500);
-      try {
-        const timeout = route.id === 'direct' ? DIRECT_TIMEOUT : RELAY_TIMEOUT;
-        const res = await fetch(route.url, { ...route.init, signal: withTimeout(signal, timeout) });
-        const type = res.headers.get('content-type') ?? '';
-        if (!res.ok) {
-          errors.push(`${route.id}: HTTP ${res.status}`);
-          // Only rate limits and server hiccups are worth a second try.
-          if (res.status === 401 || res.status === 429 || res.status >= 500) continue;
-          break;
-        }
-        if (kind === 'image' && !type.startsWith('image/') && !type.startsWith('application/octet-stream')) {
-          errors.push(`${route.id}: ${type || 'not an image'}`);
-          break;
-        }
-        if (kind === 'page' && !type.startsWith('image/')) {
-          const by = blockedBy(await res.clone().text());
-          if (by) {
-            // The anti-bot page, not the chapter: another route may get through.
-            blocked = by;
-            errors.push(`${route.id}: ${by}`);
-            break;
-          }
-        }
-        preferredRoute.set(host, route.id);
-        if (kind === 'page') logInfo('import', `Page lue via ${route.id} : ${url}`);
-        return { res, route: route.id };
-      } catch (err) {
-        if (signal?.aborted) throw err;
-        errors.push(`${route.id}: ${(err as Error).message}`);
-      }
-    }
-  }
-  logWarn('import', `${kind === 'page' ? 'Page' : 'Image'} illisible${blocked ? ` (bloquée par ${blocked})` : ''} : ${url}`, { essais: errors.join(' · ').slice(0, 280) });
-  throw new ImportError(kind === 'page' ? (blocked ? 'PAGE_BLOCKED' : 'PAGE_UNREACHABLE') : 'IMAGE_UNREACHABLE', url, errors.join(' · '));
-}
-
-const SKIP_URL = /(logo|icon|avatar|banner|sprite|emoji|button|thumb|badge|\.svg)(\W|$)/i;
-
-function directoryOf(url: string): string {
-  const u = new URL(url);
-  return u.origin + u.pathname.slice(0, u.pathname.lastIndexOf('/') + 1);
-}
-
-/**
- * Extracts the probable chapter images of an HTML page, in document order.
- * Chapter pages almost always live in one folder: when a folder holds at
- * least 3 images, logos and ads stored elsewhere are dropped.
+ * Extracts the probable chapter images of an HTML page, in document order:
+ * the ones shown, or the list the reader of the website keeps in a script
+ * when it is longer (it puts in the page only the first ones, the others as
+ * the reader scrolls).
  */
 export function extractImageUrls(html: string, pageUrl: string): string[] {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const urls: string[] = [];
-  const seen = new Set<string>();
   const add = (raw: string | null | undefined) => {
-    if (!raw) return;
-    const value = raw.trim();
-    if (!value || value.startsWith('data:')) return;
+    const value = raw?.trim();
+    if (!value || /^(?:data|blob):/.test(value)) return;
     try {
       const abs = new URL(value, pageUrl).href;
-      if (seen.has(abs) || SKIP_URL.test(abs) || !/^https?:/.test(abs)) return;
-      seen.add(abs);
-      urls.push(abs);
+      if (/^https?:/.test(abs)) urls.push(abs);
     } catch {
       /* invalid URL */
     }
   };
   doc.querySelectorAll('img').forEach((img) => {
-    const lazy =
-      img.getAttribute('data-src') ??
-      img.getAttribute('data-original') ??
-      img.getAttribute('data-lazy-src') ??
-      img.getAttribute('data-url') ??
-      img.getAttribute('data-srcset')?.split(',').pop()?.trim().split(/\s+/)[0];
-    const srcset = img.getAttribute('srcset')?.split(',').pop()?.trim().split(/\s+/)[0];
-    add(lazy ?? srcset ?? img.getAttribute('src'));
+    const lazy = LAZY.map((name) => img.getAttribute(name)).find((v) => v && !v.startsWith('data:')) ?? lastOf(img.getAttribute('data-srcset'));
+    add(lazy ?? lastOf(img.getAttribute('srcset')) ?? img.getAttribute('src'));
   });
-  return pickChapterImages(urls);
+  return fullerList(pickChapterImages(urls), pickChapterImages(urlsInScripts(html, pageUrl)));
 }
 
-/** Keeps the images of the folder holding most of them (the chapter pages), when it holds at least 3. */
-export function pickChapterImages(urls: string[]): string[] {
-  const list = [...new Set(urls)].filter((u) => /^https?:/i.test(u) && !SKIP_URL.test(u));
-  const counts = new Map<string, number>();
-  for (const u of list) counts.set(directoryOf(u), (counts.get(directoryOf(u)) ?? 0) + 1);
-  const [mainDir, mainCount] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
-  return mainCount >= 3 ? list.filter((u) => directoryOf(u) === mainDir) : list;
+/** The images shown by the page, or the ones listed in its scripts when that list is the same one, longer. */
+export function fullerList(shown: string[], written: string[]): string[] {
+  if (written.length <= shown.length) return shown;
+  const both = shown.filter((u) => written.includes(u)).length;
+  const same = shown.length >= 3 ? both * 2 >= shown.length : both === shown.length && written.length >= 3 && (both > 0 || isPageRun(written));
+  return same ? written : shown;
 }
 
 /**
@@ -261,7 +116,7 @@ export function coverFromHtml(html: string, pageUrl: string): string | undefined
   if (!raw) return undefined;
   try {
     const url = new URL(raw.trim(), pageUrl).href;
-    return /^https?:/.test(url) && !SKIP_URL.test(url) ? url : undefined;
+    return /^https?:/.test(url) && !notAPage(url) ? url : undefined;
   } catch {
     return undefined;
   }
@@ -338,11 +193,40 @@ export interface UrlImportProgress {
 
 export interface UrlImportResult {
   images: ImportedImage[];
+  /** Pages of the website that could not be downloaded. */
+  missing?: MissingPage[];
   title: string;
   /** Artwork of the series (cover), when the page names one and it could be downloaded. */
   coverBlob?: Blob;
   /** Link to the following chapter found in the page, if any. */
   nextUrl?: string;
+}
+
+export interface ChapterPageFound {
+  /** Addresses of the pages of the chapter, in order. */
+  images: string[];
+  title: string;
+  nextUrl?: string;
+  cover?: string;
+}
+
+/** Reads the page of a chapter: the addresses of its images, nothing downloaded. Null when the address is an image itself. */
+export async function readChapterPage(url: string, proxy: string, signal?: AbortSignal): Promise<ChapterPageFound | null> {
+  const { res, route } = await fetchAny(url, 'page', proxy, signal);
+  if ((res.headers.get('content-type') ?? '').startsWith('image/')) return null;
+  let html = await res.text();
+  let images = extractImageUrls(html, url);
+  // Images put in the page by its scripts: the relay that runs them is asked for the page.
+  if (images.length < 3 && route !== 'jina') {
+    const rendered = await fetchRendered(url, signal);
+    const more = rendered ? extractImageUrls(rendered, url) : [];
+    if (more.length > images.length) {
+      html = rendered!;
+      images = more;
+    }
+  }
+  const cover = coverFromHtml(html, url);
+  return { images, title: titleFromHtml(html), nextUrl: findNextChapterUrl(html, url), cover: cover && !images.includes(cover) ? cover : undefined };
 }
 
 /**
@@ -358,7 +242,7 @@ export async function urlsToImages(
   onPage?: (url: string) => void,
 ): Promise<UrlImportResult> {
   const start = performance.now();
-  const candidates: { url: string; fromPage: boolean; referer?: string }[] = [];
+  const candidates: Candidate[] = [];
   let title = '';
   let nextUrl: string | undefined;
   let cover: { url: string; referer: string } | undefined;
@@ -368,45 +252,26 @@ export async function urlsToImages(
       continue;
     }
     onPage?.(line);
-    let { res, route } = await fetchAny(line, 'page', proxy, signal);
-    if ((res.headers.get('content-type') ?? '').startsWith('image/')) {
+    const page = await readChapterPage(line, proxy, signal);
+    if (!page) {
       candidates.push({ url: line, fromPage: false });
       continue;
     }
-    let html = await res.text();
-    let found = extractImageUrls(html, line);
-    // Images inserted by JavaScript: ask the relay for the rendered page.
-    if (found.length === 0 && route !== 'jina') {
-      res = await fetch(PAGE_RELAY + line, {
-        headers: { 'X-Return-Format': 'html' },
-        signal: withTimeout(signal, RELAY_TIMEOUT),
-      });
-      if (res.ok) {
-        const rendered = await res.text();
-        if (!blockedBy(rendered)) {
-          html = rendered;
-          found = extractImageUrls(html, line);
-          route = 'jina';
-        }
-      }
-    }
-    title ||= titleFromHtml(html);
-    nextUrl ??= findNextChapterUrl(html, line);
-    if (!cover) {
-      const url = coverFromHtml(html, line);
-      if (url && !found.includes(url)) cover = { url, referer: line };
-    }
-    found.forEach((url) => candidates.push({ url, fromPage: true, referer: line }));
+    title ||= page.title;
+    nextUrl ??= page.nextUrl;
+    if (!cover && page.cover) cover = { url: page.cover, referer: line };
+    page.images.forEach((url) => candidates.push({ url, fromPage: true, referer: line }));
   }
-  const images = await downloadImages(candidates, proxy, onProgress, signal);
+  const { images, missing } = await downloadPages(candidates, { proxy, signal, onProgress });
   const coverBlob = cover ? await downloadCover(cover.url, proxy, cover.referer, signal) : undefined;
   logInfo('import', `Import par lien : ${images.length} image(s) sur ${candidates.length} trouvée(s)`, {
     titre: title,
     suivant: nextUrl,
     couverture: coverBlob ? cover?.url : undefined,
+    manquantes: missing.length || undefined,
     ms: since(start),
   });
-  return { images, title, nextUrl, coverBlob };
+  return { images, missing, title, nextUrl, coverBlob };
 }
 
 /** What the "WebTrad" bookmark sends from a chapter page open in the browser. */
@@ -430,15 +295,12 @@ export async function importFromHandoff(
   onProgress?: UrlImportProgress,
   signal?: AbortSignal,
 ): Promise<UrlImportResult> {
-  const urls = pickChapterImages(handoff.images);
-  const images = await downloadImages(
-    urls.map((url) => ({ url, fromPage: true, referer: handoff.page })),
-    proxy,
-    onProgress,
-    signal,
+  const { images, missing } = await downloadPages(
+    pickChapterImages(handoff.images).map((url) => ({ url, fromPage: true, referer: handoff.page })),
+    { proxy, signal, onProgress },
   );
   const coverBlob = handoff.cover ? await downloadCover(handoff.cover, proxy, handoff.page, signal) : undefined;
-  return { images, title: cleanTitle(handoff.title ?? ''), nextUrl: handoff.next, coverBlob };
+  return { images, missing, title: cleanTitle(handoff.title ?? ''), nextUrl: handoff.next, coverBlob };
 }
 
 /**
@@ -465,45 +327,6 @@ export async function downloadCover(url: string, proxy: string, referer?: string
   }
 }
 
-async function downloadImages(
-  candidates: { url: string; fromPage: boolean; referer?: string }[],
-  proxy: string,
-  onProgress?: UrlImportProgress,
-  signal?: AbortSignal,
-): Promise<ImportedImage[]> {
-  const out: (ImportedImage | null)[] = new Array(candidates.length).fill(null);
-  let done = 0;
-  let cursor = 0;
-  let lastError: unknown = null;
-  const worker = async () => {
-    while (cursor < candidates.length) {
-      const i = cursor++;
-      const { url, fromPage, referer } = candidates[i];
-      try {
-        const { res } = await fetchAny(url, 'image', proxy, signal, referer);
-        const blob = await res.blob();
-        if (fromPage) {
-          const { width, height } = await imageSize(blob);
-          if (width < 300 || height < 300) continue; // icons, ads, avatars
-        }
-        const name = `${String(i + 1).padStart(3, '0')}-${decodeURIComponent(new URL(url).pathname.split('/').pop() ?? 'image')}`;
-        out[i] = { name, blob };
-      } catch (err) {
-        if ((err as Error).name === 'AbortError') throw err;
-        lastError = err;
-        if (!fromPage) throw err;
-      } finally {
-        done++;
-        onProgress?.(done, candidates.length);
-      }
-    }
-  };
-  await Promise.all([worker(), worker(), worker(), worker()]);
-  const images = out.filter((x): x is ImportedImage => x !== null);
-  if (images.length === 0 && lastError) throw lastError;
-  return images;
-}
-
 // --- chapter creation -----------------------------------------------------------
 
 export async function createChapter(input: {
@@ -521,15 +344,21 @@ export async function createChapter(input: {
   sameLanguage?: boolean;
   /** Translated when it is first opened (downloaded ahead). */
   deferred?: boolean;
+  /** Pages of the website that could not be downloaded: asked for again later (complete.ts). */
+  missing?: MissingPage[];
 }): Promise<Chapter> {
   const chapterId = uid();
   const pages: Page[] = [];
+  const missing = [...(input.missing ?? [])];
   for (const [index, image] of input.images.entries()) {
     let size: { width: number; height: number };
     try {
-      size = await imageSize(image.blob);
-    } catch {
-      continue; // undecodable file (HEIC, corrupted…)
+      size = image.width && image.height ? { width: image.width, height: image.height } : await imageSize(image.blob);
+    } catch (err) {
+      // A damaged file, or of a kind the device does not read: never without a word.
+      logWarn('import', `Image illisible laissée de côté : ${image.name}`, { type: image.blob.type, erreur: (err as Error).message });
+      if (image.src && image.n) missing.push({ n: image.n, url: image.src });
+      continue;
     }
     pages.push({
       id: uid(),
@@ -541,6 +370,7 @@ export async function createChapter(input: {
       blob: image.blob,
       status: input.raw ? 'done' : 'pending',
       bubbles: [],
+      ...(image.src ? { src: image.src } : {}),
     });
   }
   if (pages.length === 0) throw new Error('NO_IMAGES');
@@ -563,6 +393,9 @@ export async function createChapter(input: {
     ...(input.raw ? { raw: true, stats: { done: pages.length, errors: 0, total: pages.length } } : {}),
     ...(input.sameLanguage ? { sameLanguage: true } : {}),
     ...(input.deferred ? { deferred: true } : {}),
+    ...(missing.length > 0 ? { missing: missing.sort((a, b) => a.n - b.n) } : {}),
+    // Downloaded with what makes sure nothing is left out: not looked at again when it is opened.
+    ...(input.images.some((i) => i.src) ? { checkedAt: now } : {}),
   };
   const known = await seriesCoverOf(chapter.title).catch(() => undefined);
   if (known?.chosen || (known && !chapter.seriesCover)) {

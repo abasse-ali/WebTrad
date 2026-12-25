@@ -5,6 +5,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { translate, type MessageKey } from '../i18n';
+import { completeLater } from './complete';
 import { createChapter, guessTitle, ImportError, isImageUrl, urlsToImages, type UrlImportResult } from './importers';
 import { importFromBrowser, isNativeApp } from './native';
 import { logError, logInfo } from './log';
@@ -106,7 +107,7 @@ export async function fetchChapter(
   onPage?: () => void,
   background = false,
 ): Promise<(UrlImportResult & { page?: string }) | null> {
-  const viaBrowser = () => importFromBrowser(url, browserLabels(t), progress, true, background);
+  const viaBrowser = () => importFromBrowser(url, browserLabels(t), progress, true, background, signal);
   if (isNativeApp() && isKnownBlocked(url)) return viaBrowser();
   try {
     return await urlsToImages([url], getSettings().corsProxy, progress, signal, onPage);
@@ -176,9 +177,11 @@ export async function quickImport(url: string, options: QuickOptions = {}): Prom
       origin: found.page ?? (isImageUrl(url) ? undefined : url),
       nextUrl: found.nextUrl,
       coverBlob: found.coverBlob,
+      missing: found.missing,
       raw,
       sameLanguage: raw && !options.raw ? true : undefined,
     });
+    if (found.missing?.length) completeLater(chapter.id);
     if (!raw) void startChapter(chapter.id);
     set(null);
     navigate(`/read/${encodeURIComponent(chapter.id)}`);

@@ -13,6 +13,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { translate, type MessageKey } from '../i18n';
+import { completeLater } from './complete';
 import { listChapters, patchChapter } from './db';
 import { keepWorking } from './keepalive';
 import { createChapter, guessTitle, ImportError, isImageUrl } from './importers';
@@ -124,10 +125,12 @@ async function importFollowing(
     origin: found.page ?? url,
     nextUrl: found.nextUrl,
     coverBlob: found.coverBlob,
+    missing: found.missing,
     raw: way.raw,
     sameLanguage: way.sameLang || undefined,
     deferred: way.raw ? undefined : true,
   });
+  if (found.missing?.length) completeLater(chapter.id);
   const page = found.page ?? url;
   return { chapter, page, next: found.nextUrl ?? (isImageUrl(page) ? null : guessNextUrl(page)) };
 }
