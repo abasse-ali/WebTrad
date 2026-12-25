@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { findBareText, findCries, findTextBlocks, lettersAlone, negative, opposite, enclosingBubble, type Pixels } from '../src/lib/imageproc';
 import { letteringSeen } from '../src/lib/ocr';
-import { eraseLetters, findLetters } from '../src/lib/letters';
+import { eraseLetters, findLetters, lettersKept, underLetters } from '../src/lib/letters';
 import type { Box } from '../src/lib/text';
 
 /** Letters of 5 × 7 dots, enough to letter a few words on a page without a canvas. */
@@ -28,6 +28,11 @@ const DOTS: Record<string, string[]> = {
   V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
   W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
   Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  '!': ['1', '1', '1', '1', '1', '0', '1'],
+  '?': ['01110', '10001', '00001', '00010', '00100', '00000', '00100'],
+  '.': ['0', '0', '0', '0', '0', '0', '1'],
+  '[': ['11', '10', '10', '10', '10', '10', '11'],
+  ']': ['11', '01', '01', '01', '01', '01', '11'],
 };
 type RGB = [number, number, number];
 
@@ -52,8 +57,8 @@ const paint = (px: Pixels, x: number, y: number, c: RGB) => {
   px.data[i + 2] = c[2];
 };
 
-/** Letters lines on a page, each dot `k` pixels wide; gives the box of the letters. */
-function letter(px: Pixels, lines: string[], cx: number, y0: number, k: number, color: RGB, outline?: RGB): Box {
+/** Letters lines on a page, each dot `k` pixels wide, leaning right by `lean`; gives the box of the letters. */
+function letter(px: Pixels, lines: string[], cx: number, y0: number, k: number, color: RGB, outline?: RGB, lean = 0): Box {
   const width = (line: string) => [...line].reduce((a, ch) => a + (ch === ' ' ? 4 : DOTS[ch][0].length + 1) * k, -k);
   const dots: [number, number][] = [];
   lines.forEach((line, i) => {
@@ -69,9 +74,10 @@ function letter(px: Pixels, lines: string[], cx: number, y0: number, k: number, 
     }
   });
   const o = Math.max(2, k);
-  if (outline) for (const [x, y] of dots) for (let dy = -o; dy < k + o; dy++) for (let dx = -o; dx < k + o; dx++) paint(px, x + dx, y + dy, outline);
+  const at = (y: number) => Math.round((7 * k - ((y - y0) % (10 * k))) * lean);
+  if (outline) for (const [x, y] of dots) for (let dy = -o; dy < k + o; dy++) for (let dx = -o; dx < k + o; dx++) paint(px, x + dx + at(y + dy), y + dy, outline);
   // Dots a pixel wider than their step: strokes going aslant hold together.
-  for (const [x, y] of dots) for (let dy = 0; dy <= k; dy++) for (let dx = 0; dx <= k; dx++) paint(px, x + dx, y + dy, color);
+  for (const [x, y] of dots) for (let dy = 0; dy <= k; dy++) for (let dx = 0; dx <= k; dx++) paint(px, x + dx + at(y + dy), y + dy, color);
   const xs = dots.map((d) => d[0]);
   const ys = dots.map((d) => d[1]);
   const x = Math.min(...xs);
@@ -83,6 +89,166 @@ const near = (a: Box, b: Box, by: number) => {
   for (const k of ['x', 'y', 'w', 'h'] as const) expect(Math.abs(a[k] - b[k])).toBeLessThanOrEqual(by);
 };
 const loose = (b: Box): Box => ({ x: b.x - 9, y: b.y - 7, w: b.w + 24, h: b.h + 12 });
+const white = (v: number): RGB => [v, v, v];
+
+/** A page of dots (a screen tone) or of slanting strokes (hatching). */
+function printed(w: number, h: number, kind: 'tone' | 'hatching'): Pixels {
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const on = kind === 'tone' ? ((x % 6) - 2.5) ** 2 + ((y % 6) - 2.5) ** 2 < 4 : (x * 2 + y) % 14 < 3;
+      const i = (y * w + x) * 4;
+      data[i] = data[i + 1] = data[i + 2] = on ? 90 : 244;
+      data[i + 3] = 255;
+    }
+  return { data, width: w, height: h };
+}
+
+/** How many of the pixels given back show a trace: far from the drawing without the letters. */
+function traces(px: Pixels, clean: Pixels, e: { pixels: Pixels; x: number; y: number }, box: Box): number {
+  let n = 0;
+  let off = 0;
+  for (let y = box.y; y < box.y + box.h; y++)
+    for (let x = box.x; x < box.x + box.w; x++) {
+      const gx = x - e.x;
+      const gy = y - e.y;
+      const i = (y * px.width + x) * 4;
+      const inside = gx >= 0 && gy >= 0 && gx < e.pixels.width && gy < e.pixels.height;
+      const now = inside ? e.pixels.data : px.data;
+      const o = inside ? (gy * e.pixels.width + gx) * 4 : i;
+      n++;
+      if (Math.abs(now[o] - clean.data[i]) + Math.abs(now[o + 1] - clean.data[i + 1]) + Math.abs(now[o + 2] - clean.data[i + 2]) > 150) off++;
+    }
+  return off / n;
+}
+
+describe('how the letters are drawn', () => {
+  const white: RGB = [255, 255, 255];
+  const ink: RGB = [15, 15, 15];
+
+  it('tells italic letters from upright ones', () => {
+    const upright = drawing(420, 160);
+    const a = letter(upright, ['THE HERO FLED'], 210, 60, 3, white, ink);
+    expect(findLetters(upright, loose(a), 'THE HERO FLED')!.slant).toBe(0);
+    const leaning = drawing(420, 160);
+    const b = letter(leaning, ['THE HERO FLED'], 210, 60, 3, white, ink, 0.28);
+    const { slant } = findLetters(leaning, loose(b), 'THE HERO FLED')!;
+    expect(slant).toBeGreaterThan(0.15);
+    expect(slant).toBeLessThan(0.42);
+  });
+
+  it('tells a glow from an outline, and says how far it fades', () => {
+    const hard = drawing(420, 160, [30, 40, 70], [40, 50, 90]);
+    const a = letter(hard, ['STATUS'], 210, 60, 3, white, [30, 120, 230]);
+    const outline = findLetters(hard, loose(a), 'STATUS')!.outline!;
+    expect(outline.glow).toBeUndefined();
+    // The same letters with a light that fades over 12 pixels.
+    const px = drawing(420, 160, [10, 16, 34], [14, 20, 42]);
+    const lit = letter({ ...px, data: px.data.slice() }, ['STATUS'], 210, 60, 3, white);
+    const only = { data: new Uint8ClampedArray(px.data.length), width: px.width, height: px.height };
+    letter(only, ['STATUS'], 210, 60, 3, white);
+    for (let y = 0; y < px.height; y++)
+      for (let x = 0; x < px.width; x++) {
+        let far = 99;
+        for (let dy = -12; dy <= 12; dy++) for (let dx = -12; dx <= 12; dx++) if (only.data[((y + dy) * px.width + x + dx) * 4]) far = Math.min(far, Math.hypot(dx, dy));
+        if (far >= 12) continue;
+        const i = (y * px.width + x) * 4;
+        const share = far === 0 ? 0 : 1 - far / 12;
+        for (let k = 0; k < 3; k++) px.data[i + k] = far === 0 ? 255 : px.data[i + k] + ([70, 170, 255][k] - px.data[i + k]) * share;
+      }
+    const seen = findLetters(px, loose(lit), 'STATUS')!;
+    const glow = seen.outline!;
+    expect(glow.glow).toBeGreaterThan(5);
+    // It is taken off to where it ends.
+    expect(seen.reach).toBeGreaterThanOrEqual(10);
+    expect(glow.color[2]).toBeGreaterThan(glow.color[0] + 60);
+  });
+
+  it('does not take the shading around letters for an outline', () => {
+    // Black letters on a light that gets darker away from them.
+    const px = drawing(420, 200, white, white);
+    for (let y = 0; y < 200; y++)
+      for (let x = 0; x < 420; x++) {
+        const v = 250 - Math.min(110, Math.hypot(x - 210, (y - 80) * 2) * 0.45);
+        paint(px, x, y, [v, v, v]);
+      }
+    const a = letter(px, ['ANGER'], 210, 70, 3, ink);
+    const l = findLetters(px, loose(a), 'ANGER')!;
+    near(l.box, a, 2);
+    expect(l.outline).toBeUndefined();
+    expect(l.reach).toBeLessThanOrEqual(4);
+  });
+
+  it('sees a black outline on dark hair, and none where the ground only gets darker', () => {
+    const hair = drawing(420, 160, [40, 30, 48], [48, 36, 56]);
+    const a = letter(hair, ['NEVER AGAIN'], 210, 60, 3, white, [4, 4, 6]);
+    const { outline } = findLetters(hair, loose(a), 'NEVER AGAIN')!;
+    expect(outline).toBeDefined();
+    expect(Math.max(...outline!.color)).toBeLessThan(26);
+    const dusk = drawing(420, 160, [20, 24, 60], [120, 60, 110]);
+    const b = letter(dusk, ['NEVER AGAIN'], 210, 60, 3, white);
+    expect(findLetters(dusk, loose(b), 'NEVER AGAIN')!.outline).toBeUndefined();
+  });
+
+  it('takes the brackets of a window with its letters', () => {
+    const px = drawing(420, 160, [16, 24, 60], [20, 30, 74]);
+    const truth = letter(px, ['[ LEVEL UP ]'], 210, 60, 3, [190, 225, 255]);
+    near(findLetters(px, loose(truth), '[LEVEL UP]')!.box, truth, 2);
+  });
+
+  it('takes the marks at the end of the lines with the letters', () => {
+    const px = drawing(420, 220);
+    const truth = letter(px, ['WHO IS HE...', 'RUN!!'], 210, 80, 3, white, ink);
+    const l = findLetters(px, loose(truth), 'WHO IS HE... RUN!!')!;
+    near(l.box, truth, 2);
+    const again = findLetters(px, { x: truth.x, y: truth.y, w: truth.w - 30, h: truth.h }, 'WHO IS HE... RUN!!')!;
+    near(again.box, truth, 2);
+  });
+});
+
+describe('letters taken off what is printed under them', () => {
+  for (const kind of ['tone', 'hatching'] as const)
+    it(`leaves the ${kind} whole`, () => {
+      const clean = printed(420, 220, kind);
+      const px = { ...clean, data: clean.data.slice() };
+      const truth = letter(px, ['HE KNOWS', 'MY NAME'], 210, 70, 3, [12, 12, 12], [255, 255, 255]);
+      const l = findLetters(px, loose(truth), 'HE KNOWS MY NAME')!;
+      near(l.box, truth, 2);
+      expect(underLetters(px, l).drawn).toBeGreaterThan(0.1);
+      expect(lettersKept(px, l, { pixels: px, x: 0, y: 0 })).toBe(1);
+      const e = eraseLetters(px, l)!;
+      expect(lettersKept(px, l, e)).toBeLessThan(0.05);
+      expect(traces(px, clean, e, truth)).toBeLessThan(0.08);
+    });
+
+  it('leaves the dots of a tone where the letters have no outline, dots of the text or not', () => {
+    const clean = printed(420, 220, 'tone');
+    const px = { ...clean, data: clean.data.slice() };
+    const truth = letter(px, ['HE KNOWS', 'MY NAME...'], 210, 70, 3, [12, 12, 12]);
+    const l = findLetters(px, loose(truth), 'HE KNOWS MY NAME...')!;
+    expect(l.lines).toHaveLength(2);
+    near(l.lines[0], { ...truth, h: 22 }, 2);
+    // Hardly more than the letters: not one dot of the tone after the other.
+    expect(l.box.w * l.box.h).toBeLessThan(truth.w * truth.h * 1.35);
+    const e = eraseLetters(px, l)!;
+    expect(lettersKept(px, l, e)).toBeLessThan(0.05);
+    expect(traces(px, clean, e, truth)).toBeLessThan(0.08);
+  });
+
+  it('knows plain paper and a shaded bubble', () => {
+    const paper = drawing(420, 160, [255, 255, 255], [255, 255, 255]);
+    const a = letter(paper, ['GOOD'], 210, 60, 3, [12, 12, 12]);
+    const plain = underLetters(paper, findLetters(paper, loose(a), 'GOOD')!);
+    expect(plain.drawn).toBe(0);
+    expect(plain.shaded).toBe(0);
+    const shaded = drawing(420, 160, white(250), white(250));
+    for (let y = 0; y < 160; y++) for (let x = 0; x < 420; x++) paint(shaded, x, y, white(250 - y * 0.6));
+    const b = letter(shaded, ['GOOD'], 210, 60, 3, [12, 12, 12]);
+    const under = underLetters(shaded, findLetters(shaded, loose(b), 'GOOD')!);
+    expect(under.shaded).toBeGreaterThan(20);
+    expect(under.drawn).toBeLessThan(0.05);
+  });
+});
 
 describe('texts lettered on the drawing, with no bubble', () => {
   it('finds the letters of a text around the rough place the model gave, with their look', () => {
@@ -182,6 +348,42 @@ describe('texts lettered on the drawing, with no bubble', () => {
         checked++;
       }
     expect(checked).toBeGreaterThan(5);
+  });
+});
+
+describe('the rows of a text in its bubble', () => {
+  const paper = () => drawing(800, 400, [255, 255, 255], [255, 255, 255]);
+  const ink: RGB = [15, 15, 15];
+
+  it('keeps a letter alone on its row, and a row of dots', () => {
+    const px = paper();
+    const truth = letter(px, ['I', 'WANT TO', 'LIVE'], 400, 100, 3, ink);
+    const [block, ...more] = findTextBlocks(px);
+    expect(more).toHaveLength(0);
+    near(block, truth, 2);
+    const dots = paper();
+    const all = letter(dots, ['WANT TO', 'LIVE', '...'], 400, 100, 3, ink);
+    const seen = findTextBlocks(dots);
+    expect(seen).toHaveLength(1);
+    near(seen[0], all, 2);
+  });
+
+  it('does not take a mark of the drawing further away for one', () => {
+    const px = paper();
+    const truth = letter(px, ['WANT TO', 'LIVE'], 400, 160, 3, ink);
+    letter(px, ['I'], 400, 60, 3, ink);
+    letter(px, ['O'], 620, 160, 3, ink);
+    near(findTextBlocks(px)[0], truth, 2);
+  });
+
+  it('leaves each its letters to two bubbles drawn joined, their rows not quite level', () => {
+    const px = paper();
+    const a = letter(px, ['LEAVE', 'ME HERE'], 300, 100, 3, ink);
+    const b = letter(px, ['NEVER', 'BROTHER'], 300 + a.w / 2 + 27 + 62, 109, 3, ink);
+    const found = findTextBlocks(px).sort((p, q) => p.x - q.x);
+    expect(found).toHaveLength(2);
+    near(found[0], a, 2);
+    near(found[1], b, 2);
   });
 });
 

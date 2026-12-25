@@ -2,7 +2,7 @@ import { memo, useRef, useState, type CSSProperties, type PointerEvent as ReactP
 import type { MessageKey, Translate } from '../i18n';
 import { useNearViewport } from '../hooks';
 import { INTERRUPTED } from '../lib/db';
-import { LINE_HEIGHT, layoutBubble, type BubbleLayout, type LayoutOptions } from '../lib/layout';
+import { GLOW_PASSES, LINE_HEIGHT, layoutBubble, type BubbleLayout, type LayoutOptions } from '../lib/layout';
 import { shownAt } from '../lib/seams';
 import type { Box } from '../lib/text';
 import type { Bubble, Page } from '../lib/types';
@@ -12,6 +12,7 @@ const pct = (v: number, total: number) => `${(v / total) * 100}%`;
 
 function outlineShadow(l: BubbleLayout, width: number): string {
   const c = l.outlineColor;
+  if (l.glow) return Array.from({ length: GLOW_PASSES }, () => `0 0 ${(((l.fontSize * l.glow!) / width) * 100).toFixed(3)}cqw ${c}`).join(', ');
   // All around the letters: a thick outline has corners with eight copies only.
   const n = l.outlineWidth > 0.09 ? 16 : 8;
   return Array.from({ length: n }, (_, k) => {
@@ -55,10 +56,11 @@ function TranslatedLayer({
           textShadow: l.outline ? outlineShadow(l, W) : undefined,
           alignItems: l.align === 'left' ? 'flex-start' : l.align === 'right' ? 'flex-end' : 'center',
           textAlign: l.align,
-          transform:
-            [l.rotation ? `rotate(${l.rotation}deg)` : '', l.slant ? `skewX(${(-Math.atan(l.slant) * 180) / Math.PI}deg)` : ''].filter(Boolean).join(' ') ||
-            undefined,
+          transform: l.rotation ? `rotate(${l.rotation}deg)` : undefined,
         };
+        // Each line leans on its own, as it does on exported pages.
+        const lean = l.slant ? `skewX(${((-Math.atan(l.slant) * 180) / Math.PI).toFixed(2)}deg)` : '';
+        const place = (i: number) => [l.lineX?.[i] ? `translateX(${cq(l.lineX[i])})` : '', lean].filter(Boolean).join(' ') || undefined;
         return (
           <div
             key={b.id}
@@ -97,7 +99,7 @@ function TranslatedLayer({
             )}
             <div className="tb-text" dir={l.rtl ? 'rtl' : 'ltr'} style={textStyle}>
               {l.lines.map((line, i) => (
-                <span key={i} style={l.lineX?.[i] ? { transform: `translateX(${cq(l.lineX[i])})` } : undefined}>
+                <span key={i} style={place(i) ? { transform: place(i) } : undefined}>
                   {line}
                 </span>
               ))}
@@ -275,7 +277,7 @@ function PageViewImpl(props: PageViewProps) {
   return (
     <div
       ref={ref}
-      className={`page ${working ? 'working' : ''}`}
+      className="page"
       // The reading position is tracked on the interactive column only (compare mode shows two).
       id={interactive ? `page-${page.index}` : undefined}
       data-page={page.index}
@@ -306,9 +308,9 @@ function PageViewImpl(props: PageViewProps) {
               onCreate={(box) => props.onCreate(page.id, box)}
             />
           )}
-          {working && <div className="scanline" aria-hidden="true" />}
           {interactive && page.status !== 'done' && (
             <div className={`page-chip ${page.status}`} onClick={(e) => e.stopPropagation()}>
+              {working && <span className="spinner" aria-hidden="true" />}
               <span>{t(STATUS_KEY[page.status])}</span>
               {page.status === 'error' && (
                 <>

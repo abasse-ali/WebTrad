@@ -39,6 +39,7 @@ import {
   plausibility,
   scriptLetters,
   scriptStats,
+  textsApart,
   type Box,
   type LangRules,
   type OcrLine,
@@ -203,6 +204,69 @@ function intersect(a: Box, b: Box): Box | null {
   const x1 = Math.min(a.x + a.w, b.x + b.w);
   const y1 = Math.min(a.y + a.h, b.y + b.h);
   return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+}
+
+/** The part of the room `area` of a text that does not go past half way to another text of the same shape. */
+export function awayFrom(area: Box, text: Box, other: Box): Box {
+  const beside = Math.max(text.x, other.x) - Math.min(text.x + text.w, other.x + other.w);
+  const below = Math.max(text.y, other.y) - Math.min(text.y + text.h, other.y + other.h);
+  let { x, y } = area;
+  let x1 = area.x + area.w;
+  let y1 = area.y + area.h;
+  if (beside >= below) {
+    if (other.x > text.x) x1 = Math.min(x1, (text.x + text.w + other.x) / 2);
+    else x = Math.max(x, (other.x + other.w + text.x) / 2);
+  } else if (other.y > text.y) y1 = Math.min(y1, (text.y + text.h + other.y) / 2);
+  else y = Math.max(y, (other.y + other.h + text.y) / 2);
+  return { x, y, w: Math.max(0, x1 - x), h: Math.max(0, y1 - y) };
+}
+
+/**
+ * Whether one goes from the foot of a text to the head of the one under it
+ * without crossing a line of the drawing, the rim of a bubble first of all
+ * (both in the pixels of `px`).
+ */
+export function openBetween(px: Pixels, above: Box, under: Box): boolean {
+  const x0 = Math.max(0, Math.floor(Math.max(above.x, under.x)));
+  const x1 = Math.min(px.width, Math.ceil(Math.min(above.x + above.w, under.x + under.w)));
+  const y0 = Math.max(0, Math.floor(above.y + above.h));
+  const y1 = Math.min(px.height, Math.ceil(under.y));
+  const w = x1 - x0;
+  const h = y1 - y0;
+  if (w < 4) return false;
+  if (h < 2) return true;
+  const lum = (x: number, y: number) => {
+    const i = ((y0 + y) * px.width + x0 + x) * 4;
+    return px.data[i] * 0.299 + px.data[i + 1] * 0.587 + px.data[i + 2] * 0.114;
+  };
+  // The paper at the top and at the bottom: a shaded bubble gets darker on the
+  // way. (On a few rows: one alone may go through the dots of a tone.)
+  const rows = Math.min(h, 8);
+  const middle = (y: number) => Array.from({ length: w * rows }, (_, k) => lum(k % w, y + Math.floor(k / w))).sort((a, b) => a - b)[(w * rows) >> 1];
+  const [from, to] = [middle(0), middle(h - rows)];
+  const paper = (x: number, y: number) => Math.abs(lum(x, y) - from - ((to - from) * y) / (h - 1)) < 55;
+  const seen = new Uint8Array(w * h);
+  const stack: number[] = [];
+  const see = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= w || y >= h || seen[y * w + x] || !paper(x, y)) return;
+    seen[y * w + x] = 1;
+    stack.push(y * w + x);
+  };
+  for (let x = 0; x < w; x++) {
+    see(x, 0);
+    see(x, 1);
+  }
+  while (stack.length > 0) {
+    const p = stack.pop()!;
+    const x = p % w;
+    const y = (p - x) / w;
+    if (y >= h - 2) return true;
+    see(x, y + 1);
+    see(x - 1, y);
+    see(x + 1, y);
+    see(x, y - 1);
+  }
+  return false;
 }
 
 function unionBox(boxes: Box[]): Box {
@@ -379,6 +443,8 @@ export interface TextLook {
   outlineColor?: string;
   /** Its thickness, as a share of the size of the letters. */
   outlineWidth?: number;
+  /** It is a glow: how far it fades around the letters, as a share of their size. */
+  glow?: number;
 }
 
 /**
@@ -570,7 +636,6 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
     const preferVertical = Boolean(lang.vertical) && region.inkBox.h > region.inkBox.w * 1.15;
     const res = await recognizeBlock(canvas, lang, preferVertical, opts.minConfidence, scale * up, crop.x / scale, crop.y / scale, true);
     if (!res) continue;
-    const fontSize = fontSizeOf(res.lines, res.vertical);
     const readBox = unionBox(res.lines);
     // A bright region much bigger than its text is a white page background
     // holding artwork, not a speech bubble: only the text itself is used then.
@@ -583,13 +648,6 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
     const inkArea = (letterInk.w / scale) * (letterInk.h / scale);
     const roundish = region.area >= region.w * region.h * 0.6;
     const isBubble = regionArea <= readArea * 12 || (roundish && inkArea <= readArea * 4 + (fontSizeOf(res.lines, res.vertical) * 3) ** 2);
-    // Erase the dark pixels right around the text too (OCR boxes miss
-    // periods, dots, accents…) but never the artwork further away.
-    const margin = Math.max(6, fontSize * 0.8);
-    const ink = intersect(
-      { x: letterInk.x / scale, y: letterInk.y / scale, w: letterInk.w / scale, h: letterInk.h / scale },
-      { x: readBox.x - margin, y: readBox.y - margin, w: readBox.w + margin * 2, h: readBox.h + margin * 2 },
-    );
     // Measured on the ink itself: OCR boxes of enlarged, tilted text are cut
     // into level pieces and lose the slope.
     const skew = res.vertical ? 0 : textSkew(px, region);
@@ -613,47 +671,69 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
     // Tilted text (a poster, a sign) or text on a bright piece of artwork:
     // only what was read is replaced, by repairing the artwork under it.
     const flat = isBubble && rotation === undefined;
-    const box = ink && flat ? unionBox([textBox, ink]) : textBox;
-    let area: Box | undefined;
-    if (flat) {
-      const inner = innerBox(region, (box.x + box.w / 2) * scale, (box.y + box.h / 2) * scale, box.h * scale);
-      if (inner.w > 0) area = { x: inner.x / scale, y: inner.y / scale, w: inner.w / scale, h: inner.h / scale };
-      if (area && area.w * area.h < box.w * box.h * 0.6) area = undefined;
-    }
-    // A big bright region holding artwork is treated like text over artwork.
-    const look = lookOfText(px, box, scale, fontSize, flat, rotation);
-    if (flat) {
-      look.fill = regionFill(px, region);
-      if (look.color && contrastOf(look.color, look.fill) < 80) look.color = undefined;
-      // Erase within the bubble's own shape: every stray letter goes, the
-      // outline stays, and nothing square sticks out of a round bubble.
-      const pad = Math.max(2, fontSize * 0.5) * scale;
-      try {
-        const cleaned = cleanBubble(
-          px,
-          region,
-          { x: box.x * scale - pad, y: box.y * scale - pad, w: box.w * scale + pad * 2, h: box.h * scale + pad * 2 },
-          look.fill,
-        );
-        look.patch = pixelsToCanvas(cleaned.pixels).toDataURL('image/jpeg', 0.92);
-        look.patchBox = { x: cleaned.x / scale, y: cleaned.y / scale, w: cleaned.pixels.width / scale, h: cleaned.pixels.height / scale };
-      } catch {
-        /* the flat fill is used instead */
+    // Two bubbles drawn joined: a text in each.
+    const apart = flat && !res.vertical ? textsApart(res.lines, rules) : [];
+    const texts =
+      apart.length > 1
+        ? apart.map((b) => ({ text: isLatin(rules) ? trimStrayTokens(b.text) || b.text : b.text, confidence: b.confidence, textBox: unionBox(b.lines), lines: b.lines as RawLine[] }))
+        : [{ text, confidence, textBox, lines: res.lines }];
+    for (const t of texts) {
+      const fontSize = fontSizeOf(t.lines, res.vertical);
+      // Erase the dark pixels right around the text too (OCR boxes miss
+      // periods, dots, accents…) but never the artwork further away.
+      const margin = Math.max(6, fontSize * 0.8);
+      const around = texts.length > 1 ? t.textBox : readBox;
+      const ink = intersect(
+        { x: letterInk.x / scale, y: letterInk.y / scale, w: letterInk.w / scale, h: letterInk.h / scale },
+        { x: around.x - margin, y: around.y - margin, w: around.w + margin * 2, h: around.h + margin * 2 },
+      );
+      const box = ink && flat && texts.length === 1 ? unionBox([t.textBox, ink]) : t.textBox;
+      let area: Box | undefined;
+      if (flat) {
+        const inner = innerBox(region, (box.x + box.w / 2) * scale, (box.y + box.h / 2) * scale, box.h * scale);
+        if (inner.w > 0) area = { x: inner.x / scale, y: inner.y / scale, w: inner.w / scale, h: inner.h / scale };
+        if (area) for (const o of texts) if (o !== t) area = awayFrom(area, box, o.textBox);
+        if (area && area.w * area.h < box.w * box.h * 0.6) area = undefined;
       }
+      // A big bright region holding artwork is treated like text over artwork.
+      const look = lookOfText(px, box, scale, fontSize, flat, rotation);
+      if (flat) {
+        look.fill = regionFill(px, region);
+        if (look.color && contrastOf(look.color, look.fill) < 80) look.color = undefined;
+        // Erase within the bubble's own shape: every stray letter goes, the
+        // outline stays, and nothing square sticks out of a round bubble.
+        const pad = Math.max(2, fontSize * 0.5) * scale;
+        const erase = texts.length > 1 && ink ? unionBox([box, ink]) : box;
+        try {
+          const cleaned = cleanBubble(
+            px,
+            region,
+            { x: erase.x * scale - pad, y: erase.y * scale - pad, w: erase.w * scale + pad * 2, h: erase.h * scale + pad * 2 },
+            look.fill,
+          );
+          look.patch = pixelsToCanvas(cleaned.pixels).toDataURL('image/jpeg', 0.92);
+          look.patchBox = { x: cleaned.x / scale, y: cleaned.y / scale, w: cleaned.pixels.width / scale, h: cleaned.pixels.height / scale };
+        } catch {
+          /* the flat fill is used instead */
+        }
+      }
+      found.push({
+        box,
+        area,
+        text: t.text,
+        confidence: t.confidence,
+        vertical: res.vertical,
+        fontSize,
+        ...look,
+        outline: false,
+        rotation,
+      });
+      if (!isBubble) claimed.push(box);
     }
-    found.push({
-      box,
-      area,
-      text,
-      confidence,
-      vertical: res.vertical,
-      fontSize,
-      ...look,
-      outline: false,
-      rotation,
-    });
-    claimed.push(isBubble ? regionBox(region, scale) : box);
+    if (isBubble) claimed.push(regionBox(region, scale));
   }
+
+  const inBubbles = found.length;
 
   // 2. Sparse text pass, tile by tile.
   const lines: RawLine[] = [];
@@ -725,6 +805,36 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
       rotation: rotationOf(lineBoxes, vertical),
       align: alignOf(lineBoxes, vertical),
     });
+  }
+
+  // The light part of a shaded bubble was read alone, and its other lines as a
+  // text of their own: one text again.
+  for (let i = 0; i < inBubbles; i++) {
+    for (let j = inBubbles; j < found.length; j++) {
+      const [a, b] = [found[i], found[j]];
+      const [above, under] = a.box.y <= b.box.y ? [a, b] : [b, a];
+      const size = Math.max(a.fontSize, b.fontSize);
+      const gap = under.box.y - above.box.y - above.box.h;
+      const across = Math.min(a.box.x + a.box.w, b.box.x + b.box.w) - Math.max(a.box.x, b.box.x);
+      if (a.vertical || b.vertical || Math.min(a.fontSize, b.fontSize) < size * 0.72 || gap < -size * 0.4 || gap > size * 0.95) continue;
+      if (across < Math.min(a.box.w, b.box.w) * 0.5) continue;
+      const toPixels = (r: Box) => ({ x: r.x * scale, y: r.y * scale, w: r.w * scale, h: r.h * scale });
+      if (!openBetween(px, toPixels(above.box), toPixels(under.box))) continue;
+      const box = unionBox([a.box, b.box]);
+      const rotation = a.rotation ?? b.rotation;
+      found[i] = {
+        box,
+        text: joinLines([above.text, under.text], rules),
+        confidence: Math.min(a.confidence, b.confidence),
+        vertical: false,
+        fontSize: size,
+        ...lookOfText(px, box, scale, size, false, rotation),
+        rotation,
+      };
+      claimed.push(box);
+      found.splice(j, 1);
+      j = inBubbles - 1;
+    }
   }
 
   // 3. Lettering the page shows and the recogniser skipped, or read in pieces.

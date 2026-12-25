@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { balanceLines, isAllCaps, wrapText } from '../src/lib/layout';
+import { balanceLines, fitToShape, growable, isAllCaps, ovalOf, syllables, wrapText } from '../src/lib/layout';
 
 describe('lettering', () => {
   const measure = (s: string) => s.length * 10;
@@ -32,9 +32,78 @@ describe('lettering', () => {
   });
 });
 
+describe('long words cut at the end of a line', () => {
+  it('are cut by syllables, three letters or more on each side', () => {
+    expect(syllables('LENDEMAIN')).toEqual(['LEN', 'DEMAIN']);
+    expect(syllables('extraordinaire').join('')).toBe('extraordinaire');
+    for (const word of ['extraordinaire', 'IMMÉDIATEMENT', 'probablement', 'chuchoter', 'ENTRAÎNEMENT']) {
+      const cut = syllables(word);
+      expect(cut.length).toBeGreaterThan(1);
+      expect(cut.join('')).toBe(word);
+      for (const piece of cut) expect(piece.length).toBeGreaterThanOrEqual(3);
+    }
+    // Letters that go together stay so.
+    expect(syllables('probablement')).not.toContain('probab');
+  });
+
+  it('never when they are short, nor when they have a hyphen of their own', () => {
+    for (const word of ['MAISON', 'JAMAIS', 'VRAIMENT'.slice(0, 7), 'PEUT-ÊTRE', 'QU’EST-CE']) expect(syllables(word)).toEqual([word]);
+  });
+
+  it('only where the text asks for it', () => {
+    // Forty pixels at ten a letter: "MAGNIFIQUE" does not go in one piece.
+    const rows: number[] = [];
+    for (let i = 0; i < 20; i++) rows.push(100, 170);
+    const shape = { y: 100, step: 10, x: rows };
+    const measure = (s: string) => s.length * 10;
+    expect(fitToShape('MAGNIFIQUE', shape, 20, measure, 'fr', false, 200)).toBeNull();
+    const cut = fitToShape('MAGNIFIQUE', shape, 20, measure, 'fr', false, 200, 0, true)!;
+    expect(cut.lines.length).toBeGreaterThan(1);
+    expect(cut.lines[0].endsWith('-')).toBe(true);
+    expect(cut.lines.map((l) => l.replace(/-$/, '')).join('')).toBe('MAGNIFIQUE');
+  });
+});
+
+describe('a bubble that may be drawn again bigger', () => {
+  /** Rows of a shape every 4 px, 8 px in from its rim, with its body. */
+  const shaped = (half: (y: number) => number) => {
+    const x: number[] = [];
+    const body: number[] = [];
+    for (let y = 104; y <= 296; y += 4) {
+      const w = half(y);
+      body.push(Math.round(300 - w), Math.round(300 + w));
+      x.push(...(w > 12 ? [Math.round(300 - w + 8), Math.round(300 + w - 8)] : [0, -1]));
+    }
+    const first = x.findIndex((v, i) => i % 2 === 1 && v >= 0) >> 1;
+    const last = x.length / 2 - 1 - ([...x].reverse().findIndex((v, i) => i % 2 === 0 && v >= 0) >> 1);
+    return { y: 104 + first * 4, step: 4, x: x.slice(first * 2, last * 2 + 2), inset: 8, whole: true, body, bodyY: 104 };
+  };
+  const round = (y: number) => 140 * Math.sqrt(Math.max(0, 1 - ((y - 200) / 100) ** 2));
+  const text = { x: 220, y: 160, w: 160, h: 80 };
+
+  it('is an oval, found as one', () => {
+    const oval = shaped(round);
+    const o = ovalOf(oval)!;
+    expect(o.cx).toBeCloseTo(300, 0);
+    expect(o.cy).toBeCloseTo(200, 0);
+    expect(Math.abs(o.rx - 140)).toBeLessThan(2);
+    expect(Math.abs(o.ry - 100)).toBeLessThan(2);
+    expect(growable(oval, text)).toBe(true);
+  });
+
+  it('is no box, no burst and no bubble cut by its panel', () => {
+    expect(growable(shaped(() => 140), text)).toBe(false);
+    expect(growable(shaped((y) => round(y) * (Math.floor(y / 12) % 2 ? 1 : 0.7)), text)).toBe(false);
+    const cut = shaped(round);
+    for (let i = 1; i < cut.body.length; i += 2) cut.body[i] = Math.min(cut.body[i], 340);
+    expect(ovalOf(cut)).toBeNull();
+    // The lettering goes past what was found of the bubble.
+    expect(growable(shaped(round), { x: 220, y: 20, w: 160, h: 200 })).toBe(false);
+  });
+});
+
 describe('fitToShape', () => {
-  it('wraps the lines to the width a round bubble has at their height', async () => {
-    const { fitToShape } = await import('../src/lib/layout');
+  it('wraps the lines to the width a round bubble has at their height', () => {
     // A circle of radius 100 centred on (200, 200), rows every 4 px.
     const x: number[] = [];
     for (let y = 100; y <= 300; y += 4) {
@@ -69,16 +138,17 @@ describe('grownShape', () => {
     const x: number[] = [];
     for (let y = 100; y <= 200; y += 10) x.push(50, 250);
     const shape = { y: 100, step: 10, x, inset: 10, whole: true };
-    const g = grownShape(shape, 1.2, { width: 1000, height: 1000 });
+    const g = grownShape(shape, { cx: 150, cy: 150, rx: 110, ry: 60 }, 1.2, { width: 1000, height: 1000 });
     // The rim went from 40…260 to 18…282 (centre 150, ×1.2); the text room keeps 10 px off it.
     expect(g.shape.x[0]).toBe(28);
     expect(g.shape.x[1]).toBe(272);
     expect(g.shape.step).toBeCloseTo(12);
+    // The rim drawn is the oval itself, smooth.
     const xs = g.outline.filter((_, i) => i % 2 === 0);
     const ys = g.outline.filter((_, i) => i % 2 === 1);
     expect(Math.min(...xs)).toBe(18);
     expect(Math.max(...xs)).toBe(282);
-    expect(Math.min(...ys)).toBeLessThan(100);
-    expect(Math.max(...ys)).toBeGreaterThan(200);
+    expect(Math.min(...ys)).toBe(78);
+    expect(Math.max(...ys)).toBe(222);
   });
 });

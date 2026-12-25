@@ -4,11 +4,11 @@ import { dismissQuickImport, useQuickImport } from '../lib/quick';
 import { navigate } from '../router';
 import { Icon } from './Icon';
 
-/** Progress of a quick import, shown over any screen. */
-export function QuickStatus() {
+/** Progress of a quick import, shown over any screen; over the pages of a chapter (`quiet`), only what went wrong. */
+export function QuickStatus({ quiet = false }: { quiet?: boolean }) {
   const t = useT();
   const state = useQuickImport();
-  if (!state) return null;
+  if (!state || (quiet && !state.error)) return null;
   return (
     <div className={`quick-status ${state.error ? 'error' : ''}`} role={state.error ? 'alert' : 'status'}>
       {!state.error && <span className="spinner" aria-hidden="true" />}
@@ -31,7 +31,7 @@ export function QuickStatus() {
   );
 }
 
-/** Progress of "download the rest of the series", shown over any screen. */
+/** Progress of "download the rest of the series", over the library: the reader says it in its title, not over the pages. */
 export function BatchStatus() {
   const t = useT();
   const state = useBatch();
@@ -40,14 +40,12 @@ export function BatchStatus() {
     <div className={`quick-status batch-status ${state.error ? 'error' : ''}`} role={state.error ? 'alert' : 'status'}>
       {state.running && <span className="spinner" aria-hidden="true" />}
       <span className="quick-message">
-        <strong>{state.series}</strong> · {t('batch.count', { done: state.done })}
-        {state.skipped > 0 ? ` · ${t('batch.skipped', { n: state.skipped })}` : ''}
-        <br />
-        {state.message}
+        <strong>{state.series}</strong>
+        <small>{state.message}</small>
       </span>
       {state.running ? (
-        <button className="btn small" onClick={stopBatch}>
-          <Icon name="stop" size={14} /> {t('batch.stop')}
+        <button className="icon-btn" onClick={stopBatch} aria-label={t('batch.stop')} title={t('batch.stop')}>
+          <Icon name="stop" size={18} />
         </button>
       ) : (
         <button className="icon-btn" onClick={dismissBatch} aria-label={t('common.close')}>

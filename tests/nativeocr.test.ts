@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asTesseract, closedBracket, confidenceOf, inkRows } from '../src/lib/nativeocr';
+import { asTesseract, closedBracket, confidenceOf, inkRows, latinLetters } from '../src/lib/nativeocr';
 
 /** A white ground with black rows from `top` to `bottom`, between x 10 and 90. */
 const paper = (top: number, bottom: number) => (x: number, y: number) => (y >= top && y < bottom && x >= 10 && x < 90 && x % 4 < 2 ? 20 : 250);
@@ -17,6 +17,27 @@ describe('the iPhone’s text recogniser', () => {
     expect(closedBracket('[ ÉPÉE DU ROI (LÉGENDAIRE) 1')).toBe('[ ÉPÉE DU ROI (LÉGENDAIRE) ]');
     expect(closedBracket('[NIV. 250] PV 1')).toBe('[NIV. 250] PV 1');
     expect(closedBracket('IL EN RESTE 1')).toBe('IL EN RESTE 1');
+  });
+
+  it('gives back our letters to a word read in another alphabet', () => {
+    // Cyrillic letters that look like ours.
+    expect(latinLetters('\u041e\u041a\u0410\u0423?')).toBe('OKAY?');
+    expect(latinLetters('\u041c\u0423 BROTHER')).toBe('MY BROTHER');
+    expect(latinLetters('\u041d\u0415\u0423!')).toBe('HEY!');
+    // Really Russian, or already ours: as it is.
+    expect(latinLetters('\u041f\u0440\u0438\u0432\u0435\u0442')).toBe('\u041f\u0440\u0438\u0432\u0435\u0442');
+    expect(latinLetters('ÉPÉE DU ROI, Zoé')).toBe('ÉPÉE DU ROI, Zoé');
+  });
+
+  it('reads a page of our letters so, not a Russian one', () => {
+    const line = { text: '\u041e\u041a\u0410\u0423?', confidence: 0.3, box: [8, 102, 92, 132], height: 30, angle: 0, words: [{ text: '\u041e\u041a\u0410\u0423?', box: [8, 102, 92, 132] }] };
+    const of = (latin: boolean) => asTesseract([line], paper(105, 126), latin).data.blocks![0].paragraphs[0].lines[0];
+    expect(of(true).text).toBe('OKAY?');
+    expect(of(true).words[0].symbols.map((s) => s.text).join('')).toBe('OKAY?');
+    // Its shapes were read well: sure enough to stand alone.
+    expect(of(true).confidence).toBeGreaterThanOrEqual(80);
+    expect(of(false).text).toBe(line.text);
+    expect(of(false).confidence).toBeLessThan(60);
   });
 
   it('measures the letters, not the room around them', () => {
