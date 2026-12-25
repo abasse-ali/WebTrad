@@ -15,10 +15,11 @@
  * With Google's voices (a key), four voices: the narrator's (as above), the
  * hero's, one for every woman and one for every man (google.ts), save the
  * characters the reader gave a voice of their own. Pascal is the narrator's
- * alone: the reader wanted him for no character.
+ * alone: the reader wanted him for no character. While he cannot speak, the
+ * narrator borrows one of Google's calm voices rather than the device's.
  */
 import { NARRATOR, castOf, heroKey, isNarrator, roleOf, updateMember, type CastMember, type Role } from './cast';
-import { roleVoice, type VoiceRole } from './google';
+import { narratorVoice, roleVoice, type VoiceRole } from './google';
 import { SPEAKER_GENDER, magpieLocale } from './magpie';
 import { seriesOf } from './series';
 import type { Bubble } from './types';
@@ -144,12 +145,12 @@ export function groupOf(title: string, role: Role, member?: CastMember): VoiceRo
   return (member?.gender ?? role.gender) === 'female' ? 'women' : 'men';
 }
 
-/** Google's voice of a speaker: the one the reader gave them, else their group's. */
+/** Google's voice of a speaker: the one the reader gave them, else their group's (the narrator's own). */
 export function googleVoiceOf(title: string, b: Pick<Bubble, 'speaker' | 'gender' | 'kind'>): string {
   const role = roleOf(title, b);
   const member = role.unknown ? undefined : castOf(title).find((m) => m.key === role.key);
   if (member?.picked && member.via === 'google' && member.google) return member.google;
-  return roleVoice(groupOf(title, role, member));
+  return role.narrator ? narratorVoice() : roleVoice(groupOf(title, role, member));
 }
 
 function choose(title: string, role: Role, label: string | undefined, src: Sources): Choice | undefined {
@@ -161,6 +162,8 @@ function choose(title: string, role: Role, label: string | undefined, src: Sourc
   let kept = keptChoice(member);
   // Pascal given to a character before: given another voice.
   if (kept?.via === 'magpie' && NARRATOR_ONLY.has(kept.speaker ?? '') && !role.narrator && !member?.picked) kept = undefined;
+  // The narrator given a voice of the device while there was nothing better: the best there is now.
+  if (kept?.via === 'device' && role.narrator && !member?.picked) kept = undefined;
   if (kept && speaks(kept, src)) {
     session.delete(skey);
     return kept;
@@ -186,6 +189,7 @@ function choose(title: string, role: Role, label: string | undefined, src: Sourc
     const speaker = NARRATOR_SPEAKERS.find((s) => natives.includes(s)) ?? natives[0];
     const voice = device.find((v) => v.gender === 'male') ?? device[0];
     if (speaker) pick = { via: 'magpie', speaker };
+    else if (src.google) pick = { via: 'google', voice: narratorVoice() };
     else if (voice) pick = { via: 'device', voice: voice.voice.name };
     else if (src.eleven) pick = { via: 'eleven' };
     else if (src.magpie) pick = { via: 'magpie', speaker: NARRATOR_SPEAKERS[0] };
@@ -221,8 +225,8 @@ function choose(title: string, role: Role, label: string | undefined, src: Sourc
     }
   }
   if (!pick) return undefined;
-  if (role.unknown || kept) {
-    // Someone the AI could not tell, or a character whose own source cannot speak now: for this session.
+  if (role.unknown || kept || (role.narrator && pick.via !== 'magpie')) {
+    // Someone the AI could not tell, or a speaker whose own source cannot speak now: for this session.
     session.set(skey, pick);
   } else {
     updateMember(

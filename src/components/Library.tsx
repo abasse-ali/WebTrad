@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useT, type MessageKey } from '../i18n';
 import { useChapters } from '../hooks';
 import { deleteChapter } from '../lib/db';
+import { forgetResult, lookForNew, newChapter, useFresh } from '../lib/fresh';
 import { cancelChapter, useJobs, type JobState } from '../lib/pipeline';
 import { clearPosition, getLastRead, loadPosition, type ReadingPosition } from '../lib/progress';
 import { groupBySeries, seriesOf, type SeriesGroup } from '../lib/series';
 import { updateSettings, useSettings } from '../lib/settings';
 import type { Chapter } from '../lib/types';
 import { navigate } from '../router';
+import { BACKUP_LINK } from './BackupPanel';
 import { CoverDialog } from './CoverDialog';
 import { Icon } from './Icon';
 import { AddSheet, HelpSheet, type AddTab } from './AddSheet';
@@ -32,9 +34,9 @@ export function seriesCover(items: Chapter[], current?: Chapter): string | undef
   );
 }
 
-/** Where a manga opens: its page when it has several chapters, else the reader. */
+/** Where a manga opens: its page when it has several chapters or a new one to import, else the reader. */
 export function seriesHref(g: SeriesGroup<Chapter>): string {
-  return g.items.length > 1 ? `#/series/${encodeURIComponent(g.key)}` : `#/read/${encodeURIComponent(g.items[0].id)}`;
+  return g.items.length > 1 || newChapter(g.items) ? `#/series/${encodeURIComponent(g.key)}` : `#/read/${encodeURIComponent(g.items[0].id)}`;
 }
 
 /** Deletes chapters after one confirmation. */
@@ -78,6 +80,12 @@ export function Library() {
   const [adding, setAdding] = useState<AddTab | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const hasChapters = (chapters?.length ?? 0) > 0;
+  const fresh = useFresh();
+  useEffect(() => {
+    if (!hasChapters) return;
+    void lookForNew(false);
+    return forgetResult;
+  }, [hasChapters]);
   const sheets = (
     <>
       {adding && <AddSheet initialTab={adding} onClose={() => setAdding(null)} />}
@@ -165,6 +173,9 @@ export function Library() {
           <button className="link-btn where" onClick={() => setHelpOpen(true)}>
             <Icon name="help" size={18} /> {t('start.where')}
           </button>
+          <a className="link-btn where" href={BACKUP_LINK}>
+            <Icon name="upload" size={18} /> {t('backup.start')}
+          </a>
           <p className="muted small center">
             {t('features.private')} {t('common.free')}.
           </p>
@@ -189,6 +200,9 @@ export function Library() {
           >
             <Icon name="search" />
           </button>
+          <button className="icon-btn" disabled={fresh.running} onClick={() => void lookForNew(true)} aria-label={t('fresh.look')} title={t('fresh.look')}>
+            <Icon name="refresh" size={20} className={fresh.running ? 'spin' : undefined} />
+          </button>
           <button className="chip" onClick={changeSort} title={t('library.sort')}>
             <Icon name="swap" size={14} /> {t(`library.sort.${sort}`)}
           </button>
@@ -207,6 +221,14 @@ export function Library() {
             onChange={(e) => setQuery(e.target.value)}
           />
         </label>
+      )}
+
+      {(fresh.result || (fresh.running && fresh.total > 0)) && (
+        <p className="muted small" role="status">
+          {fresh.result
+            ? `${fresh.result.found.length > 0 ? t('fresh.found', { series: fresh.result.found.join(', ') }) : t('fresh.none')}${fresh.result.failed > 0 ? ` ${t('fresh.failed', { n: fresh.result.failed })}` : ''}`
+            : t('fresh.looking', { done: fresh.done, total: fresh.total })}
+        </p>
       )}
 
       {resume && !searching && (
@@ -267,6 +289,7 @@ export function Library() {
                       <Icon name="globe" size={13} /> {latest.targetLang.toUpperCase().slice(0, 2)}
                     </span>
                     {!single && unread > 0 && <span className="badge-pill accent">{unread}</span>}
+                    {newChapter(g.items) && <span className="badge-pill accent">{t('fresh.badge')}</span>}
                   </span>
                   <span className="card-meta">
                     {busy && job ? (

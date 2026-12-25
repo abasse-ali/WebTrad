@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { pageCount, useT } from '../i18n';
 import { useChapters } from '../hooks';
+import { newChapter } from '../lib/fresh';
 import { useJobs } from '../lib/pipeline';
 import { loadPosition } from '../lib/progress';
 import { quickImport } from '../lib/quick';
@@ -117,7 +118,7 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
         </ul>
         {last.nextUrl && !group.items.some((c) => c.origin === last.nextUrl) && (
           <button className="btn wide" onClick={() => void quickImport(last.nextUrl!)}>
-            <Icon name="download" size={18} /> {t('library.importNext', { number: (numberOf(last) ?? 0) + 1 })}
+            <Icon name="download" size={18} /> {t(newChapter(group.items) ? 'fresh.import' : 'library.importNext', { number: (numberOf(last) ?? 0) + 1 })}
           </button>
         )}
         {nextUrlOf(last) && (

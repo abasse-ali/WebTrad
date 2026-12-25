@@ -22,6 +22,8 @@ export interface Chapter {
   origin?: string;
   /** Address of the following chapter, when the source page links to it. */
   nextUrl?: string;
+  /** When a search found that following chapter (fresh.ts): it is new. */
+  nextFoundAt?: number;
   /** Page counters, refreshed while the chapter is processed. */
   stats?: { done: number; errors: number; total: number };
   /** How it is laid out: a vertical webtoon, a manga read right to left, a comic read left to right. */

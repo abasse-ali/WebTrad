@@ -12,6 +12,7 @@ import {
   type DetectedText,
 } from './ocr';
 import { logError, logInfo, logWarn, since } from './log';
+import { canReadText } from './native';
 import { LLM_PRESETS, getSettings } from './settings';
 import { mendCutWords, normaliseCase, tidyTranslation, type Box } from './text';
 import { translateTexts } from './translate';
@@ -2287,13 +2288,23 @@ export async function textLanguage(chapter: Chapter, pages: Page[], signal?: Abo
  * words shouted alone ("NON !") outside a bubble found.
  */
 export const TEXT_V = 3;
+/**
+ * Read by the iPhone's own reader (nativeocr.ts): it finds the shouts, the
+ * slanted and the small texts Tesseract leaves out, so the pages read
+ * without it are read again.
+ */
+const NATIVE_TEXT_V = 4;
+
+function textVersion(): number {
+  return canReadText() ? NATIVE_TEXT_V : TEXT_V;
+}
 
 /** A page of a chapter read as it is whose texts were not read yet (or read the older way). */
 export function needsText(page: Page, chapter: Chapter): boolean {
   return (
     Boolean(chapter.raw) &&
     page.status === 'done' &&
-    Number(page.textRead ?? 0) < TEXT_V &&
+    Number(page.textRead ?? 0) < textVersion() &&
     page.bubbles.every((b) => b.asDrawn)
   );
 }
@@ -2499,7 +2510,7 @@ async function readText(page: Page, lang: string, around: Around): Promise<Page>
     ms: since(start),
   });
   // A direction made while the page had no text (or other texts) is made again.
-  const patch = { bubbles, textRead: TEXT_V, direction: undefined };
+  const patch = { bubbles, textRead: textVersion(), direction: undefined };
   return (await patchPage(page.id, patch)) ?? { ...page, ...patch };
 }
 

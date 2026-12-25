@@ -128,6 +128,13 @@ export async function importFromBrowser(
   return { images, title: cleanTitle(found.title ?? ''), nextUrl: found.next || undefined, page: found.page, coverBlob };
 }
 
+/** iPhone app: a page opened out of sight only to see what it is (nothing downloaded); null when there is no chapter on it. */
+export async function peekWithBrowser(url: string, labels: Record<string, string>): Promise<{ title: string; next?: string; images: number } | null> {
+  const found = await WebTradBrowser.open({ url, labels, auto: true, background: true });
+  if (found.empty || found.cancelled) return null;
+  return { title: cleanTitle(found.title ?? ''), next: found.next || undefined, images: pickChapterImages(found.images ?? []).length };
+}
+
 /** iPhone app: files are handed to the share sheet (save to Files, send…). */
 export async function shareFile(blob: Blob, filename: string): Promise<void> {
   const [{ Filesystem, Directory }, { Share }] = await Promise.all([import('@capacitor/filesystem'), import('@capacitor/share')]);
