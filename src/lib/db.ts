@@ -50,7 +50,14 @@ async function again<T>(run: () => Promise<T>): Promise<T> {
 
 // --- change notifications so every view stays in sync -------------------
 
-type Listener = (chapterId: string | null) => void;
+/** What changed: one page of a chapter (`pageId`), its record alone (`record`), or all of it (null: every chapter). */
+export interface DbChange {
+  chapterId: string | null;
+  pageId?: string;
+  record?: boolean;
+}
+
+type Listener = (change: DbChange) => void;
 const listeners = new Set<Listener>();
 
 export function onDbChange(listener: Listener): () => void {
@@ -58,8 +65,8 @@ export function onDbChange(listener: Listener): () => void {
   return () => listeners.delete(listener);
 }
 
-function emit(chapterId: string | null): void {
-  listeners.forEach((l) => l(chapterId));
+function emit(chapterId: string | null, part: Pick<DbChange, 'pageId' | 'record'> = {}): void {
+  listeners.forEach((l) => l({ chapterId, ...part }));
 }
 
 // --- chapters -------------------------------------------------------------
@@ -87,7 +94,7 @@ export function saveChapter(chapter: Chapter): Promise<void> {
 
 async function saveChapterOnce(chapter: Chapter): Promise<void> {
   await (await db()).put('chapters', chapter);
-  emit(chapter.id);
+  emit(chapter.id, { record: true });
 }
 
 export function patchChapter(id: string, patch: Partial<Chapter>, touch = true): Promise<void> {
@@ -102,7 +109,7 @@ async function patchChapterOnce(id: string, patch: Partial<Chapter>, touch = tru
     await tx.store.put({ ...chapter, ...patch, ...(touch ? { updatedAt: Date.now() } : {}) });
   }
   await tx.done;
-  emit(id);
+  emit(id, { record: true });
 }
 
 export async function deleteChapter(id: string): Promise<void> {
@@ -207,7 +214,7 @@ async function patchPageOnce(id: string, patch: Partial<Page>): Promise<Page | u
     await database.put('pages', next);
   }
   if (!next) return undefined;
-  emit(next.chapterId);
+  emit(next.chapterId, { pageId: next.id });
   return fromStored(next);
 }
 

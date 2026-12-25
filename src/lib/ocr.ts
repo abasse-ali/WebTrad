@@ -18,6 +18,7 @@ import {
   type Pixels,
 } from './imageproc';
 import { sourceLanguage, type SourceLanguage } from './languages';
+import { recogniseNatively, type OcrResult } from './nativeocr';
 import {
   classifyScript,
   cleanLine,
@@ -96,8 +97,16 @@ function managed(lang: string): ManagedWorker {
   return entry;
 }
 
+/** Page segmentation of vertical text, which the iPhone's recogniser does not read. */
+const VERTICAL = '5';
+
+/** Reads an image: with the iPhone's own recogniser in the app, else with Tesseract. */
+async function recognize(lang: string, image: HTMLCanvasElement, psm: string): Promise<OcrResult> {
+  return (psm !== VERTICAL && (await recogniseNatively(lang, image))) || recognizeOnWorker(lang, image, psm);
+}
+
 /** Runs one recognition on a worker, serialised with other jobs on that worker. */
-function recognize(lang: string, image: HTMLCanvasElement, psm: string) {
+function recognizeOnWorker(lang: string, image: HTMLCanvasElement, psm: string): Promise<OcrResult> {
   const entry = managed(lang);
   const job = entry.queue.then(async () => {
     const worker = await entry.worker;
@@ -127,7 +136,7 @@ export async function terminateOcr(): Promise<void> {
 
 type RawLine = OcrLine;
 
-function linesOf(result: Awaited<ReturnType<typeof recognize>>, scale: number, dx: number, dy: number): RawLine[] {
+function linesOf(result: OcrResult, scale: number, dx: number, dy: number): RawLine[] {
   const out: RawLine[] = [];
   for (const block of result.data.blocks ?? []) {
     for (const para of block.paragraphs) {
@@ -140,6 +149,7 @@ function linesOf(result: Awaited<ReturnType<typeof recognize>>, scale: number, d
           text: line.text,
           confidence: line.confidence,
           angle: lineAngle(line),
+          ...(line.size ? { size: line.size / scale } : {}),
         });
       }
     }
@@ -235,7 +245,7 @@ async function recognizeBlock(
   let best: RecognizedText | null = null;
   for (const mode of modes) {
     const tessLang = mode.vertical ? lang.tesseract[1] : lang.tesseract[0];
-    const result = await recognize(tessLang, canvas, mode.vertical ? '5' : '6');
+    const result = await recognize(tessLang, canvas, mode.vertical ? VERTICAL : '6');
     const lines = keepLines(linesOf(result, scale, dx, dy), rules, minConfidence, lenient);
     if (lines.length === 0) continue;
     const text = joinLines(
@@ -256,7 +266,7 @@ async function recognizeBlock(
 }
 
 function fontSizeOf(lines: RawLine[], vertical: boolean): number {
-  return median(lines.map((l) => (vertical ? l.w : l.h))) || 20;
+  return median(lines.map((l) => (vertical ? l.w : (l.size ?? l.h)))) || 20;
 }
 
 /** Copy of a canvas scaled by `k` (smooth), or the canvas itself for k = 1. */
@@ -653,7 +663,7 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
     for (const line of linesOf(result, 1, 0, top)) {
       const cy = line.y + line.h / 2;
       if (cy < ownTop || cy >= ownBottom) continue;
-      lines.push({ ...line, x: line.x / scale, y: line.y / scale, w: line.w / scale, h: line.h / scale });
+      lines.push({ ...line, x: line.x / scale, y: line.y / scale, w: line.w / scale, h: line.h / scale, ...(line.size ? { size: line.size / scale } : {}) });
     }
     if (isLast) break;
   }
@@ -722,7 +732,7 @@ function worthRereading(block: TextBlock, rules: LangRules): boolean {
 /** Reads a small block again at a larger scale; keeps it only if now read confidently. */
 async function rereadEnlarged(bitmap: DecodedImage, block: TextBlock, lang: SourceLanguage): Promise<RecognizedText | null> {
   const rules = rulesFor(lang);
-  const lineH = median(block.lines.map((l) => l.h)) || block.h;
+  const lineH = median(block.lines.map((l) => l.size ?? l.h)) || block.h;
   const pad = Math.round(lineH * 0.5);
   const crop = clampBox({ x: block.x - pad, y: block.y - pad, w: block.w + pad * 2, h: block.h + pad * 2 }, bitmap.width, bitmap.height);
   const scale = Math.min(3, Math.max(1.5, 64 / lineH));
@@ -743,7 +753,7 @@ async function rereadEnlarged(bitmap: DecodedImage, block: TextBlock, lang: Sour
 
 const REREAD_LETTERS = 85;
 
-function letterConfidence(result: Awaited<ReturnType<typeof recognize>>, rules: LangRules): number {
+function letterConfidence(result: OcrResult, rules: LangRules): number {
   let sum = 0;
   let n = 0;
   for (const b of result.data.blocks ?? [])
@@ -818,7 +828,7 @@ function letterCount(text: string): number {
   return Object.values(scriptStats(text)).reduce((a, b) => a + b, 0);
 }
 
-function sampleText(result: Awaited<ReturnType<typeof recognize>>): string {
+function sampleText(result: OcrResult): string {
   return linesOf(result, 1, 0, 0)
     .filter((l) => l.confidence >= 50)
     .map((l) => l.text.trim())

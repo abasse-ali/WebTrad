@@ -17,6 +17,8 @@ export interface OcrLine extends Box {
   strong?: boolean;
   /** Slope of the baseline in degrees, clockwise (0 when unknown). */
   angle?: number;
+  /** Height of the letters, when the box is that of a tilted line. */
+  size?: number;
 }
 
 export interface TextBlock extends Box {

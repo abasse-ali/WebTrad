@@ -19,12 +19,26 @@ interface BrowserPage {
   empty?: boolean;
 }
 
+/** A line read by the iPhone's text recogniser; boxes in pixels: [x0, y0, x1, y1]. */
+export interface NativeLine {
+  text: string;
+  /** 0 to 1 (in practice 0.3, 0.5 or 1). */
+  confidence: number;
+  box: number[];
+  /** Height of the line itself (its box is higher when it is tilted). */
+  height: number;
+  /** Degrees, clockwise. */
+  angle: number;
+  words: { text: string; box: number[] }[];
+}
+
 interface WebTradBrowserPlugin {
   open(options: { url?: string; labels: Record<string, string>; auto?: boolean; background?: boolean }): Promise<BrowserPage>;
   download(options: { urls: string[]; referer?: string }): Promise<{ files: { url: string; path: string }[]; failed: number }>;
   readClipboard(): Promise<{ text: string }>;
   keepAlive(options: { on: boolean }): Promise<void>;
   otherAudio(): Promise<{ playing: boolean }>;
+  readText(options: { image: string; languages: string[] }): Promise<{ lines: NativeLine[] }>;
   volumeButtons(options: { on: boolean }): Promise<void>;
   addListener(event: 'progress', listener: (e: { done: number; total: number }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'volumeButton', listener: (e: { direction: 'up' | 'down' }) => void): Promise<PluginListenerHandle>;
@@ -34,6 +48,23 @@ const WebTradBrowser = registerPlugin<WebTradBrowserPlugin>('WebTradBrowser');
 
 export function isNativeApp(): boolean {
   return Capacitor.isNativePlatform();
+}
+
+/** Does the installed app have this method? (Its native code is older than the page after an update without a computer.) */
+function nativeHas(method: string): boolean {
+  if (!isNativeApp()) return false;
+  const headers = (Capacitor as unknown as { PluginHeaders?: { name: string; methods: { name: string }[] }[] }).PluginHeaders;
+  return Boolean(headers?.find((h) => h.name === 'WebTradBrowser')?.methods.some((m) => m.name === method));
+}
+
+/** The iPhone app reads text with the system's own recogniser (TextReader.swift): better than the web's, and nothing to download. */
+export function canReadText(): boolean {
+  return nativeHas('readText');
+}
+
+/** The lines of an image (base64); no language: the system tells which. Rejects for a language it does not read. */
+export async function readTextNatively(image: string, languages: string[]): Promise<NativeLine[]> {
+  return (await WebTradBrowser.readText({ image, languages })).lines;
 }
 
 export interface BrowserImport extends UrlImportResult {
