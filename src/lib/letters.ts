@@ -606,19 +606,21 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
   // Dots, commas, accents, quotes, hyphens: the small marks on the lines, right
   // above them and after them, that have around them what the letters have
   // (their outline, or a clear edge), and are not specks of the drawing.
-  const like = (m: Mark) => {
+  const edged = (m: Mark, off: number) => {
     let n = 0;
     let good = 0;
     const own = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && ids[y * w + x] === m.id;
-    for (let y = Math.max(0, m.y - 2); y < Math.min(h, m.y + m.h + 2); y++)
-      for (let x = Math.max(0, m.x - 2); x < Math.min(w, m.x + m.w + 2); x++) {
-        if (own(x, y) || !(own(x - 2, y) || own(x + 2, y) || own(x, y - 2) || own(x, y + 2))) continue;
+    for (let y = Math.max(0, m.y - off); y < Math.min(h, m.y + m.h + off); y++)
+      for (let x = Math.max(0, m.x - off); x < Math.min(w, m.x + m.w + off); x++) {
+        if (own(x, y) || !(own(x - off, y) || own(x + off, y) || own(x, y - off) || own(x, y + off))) continue;
         const i = ((area.y + y) * px.width + area.x + x) * 4;
         n++;
         if (outline ? apart(px.data, i, outline.color) < 170 : apart(px.data, i, color) > 130) good++;
       }
     return n > 0 && good / n >= (outline ? 0.7 : 0.8);
   };
+  // A dot of three pixels is mostly soft edge: its outline is a pixel further.
+  const like = (m: Mark) => edged(m, 2) || (outline !== undefined && outline.width >= 2 && edged(m, 3));
   const small = marks.filter((m) => !chosen.has(m.id) && !m.cut && m.n >= 2 && m.w <= height * 1.4 && m.h <= height * 1.5).sort((a, b) => a.x - b.x);
   const added = new Set<number>();
   for (const l of lines) {
