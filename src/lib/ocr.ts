@@ -4,6 +4,7 @@ import {
   cleanBubble,
   detectAllBubbles,
   findBareText,
+  findCries,
   findTextBlocks,
   findTiltedText,
   innerBox,
@@ -780,7 +781,7 @@ export function letteringSeen(px: Pixels): Lettering[] {
     }
     out.push(block);
   }
-  for (const b of findTiltedText(px)) if (!out.some((o) => shared(b, o) > 0.5)) out.push(b);
+  for (const b of [...findTiltedText(px), ...findCries(px)]) if (!out.some((o) => shared(b, o) > 0.5)) out.push(b);
   return out.sort((a, b) => a.y - b.y || a.x - b.x);
 }
 
