@@ -75,6 +75,10 @@ export interface Bubble {
   caps?: boolean;
   /** Colour of the outline around the letters, when the original has one of its own. */
   outlineColor?: string;
+  /** Thickness of that outline, as a share of the size of the letters. */
+  outlineWidth?: number;
+  /** Lettering on the artwork: the room free around it (page pixels), that a longer translation may take. */
+  room?: { x: number; y: number; w: number; h: number };
   /**
    * The inside of the bubble, row by row (page pixels, margin taken off):
    * rows from `y`, every `step` pixels, each `[left, right]` in `x`. The

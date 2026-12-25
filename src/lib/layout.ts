@@ -38,6 +38,8 @@ export interface BubbleLayout {
   slant: number;
   /** Colour of the stroke around outlined letters. */
   outlineColor: string;
+  /** Its thickness, as a share of the font size. */
+  outlineWidth: number;
   /** Turn of the plain band hiding tilted lettering on the artwork (degrees), drawn with soft edges. */
   eraseRotation?: number;
   /** Plain band over lettering on the artwork (no repaired artwork): drawn with soft edges. */
@@ -177,11 +179,86 @@ export function wrapText(
   return lines;
 }
 
+/** The pieces of a text that lines are made of, and where a line has to end. */
+interface Units {
+  /** Without their glue. */
+  text: string[];
+  /** Follows the previous one without a space. */
+  glued: boolean[];
+  /** A line break of the text comes after it. */
+  ends: boolean[];
+}
+
+function unitsOf(text: string, lang: string, noSpaces: boolean): Units {
+  const out: Units = { text: [], glued: [], ends: [] };
+  for (const paragraph of text.split(/\n+/)) {
+    for (const u of segments(paragraph, lang, noSpaces)) {
+      out.text.push(u.replace(GLUE, ''));
+      out.glued.push(noSpaces || u.startsWith(GLUE));
+      out.ends.push(false);
+    }
+    if (out.ends.length) out.ends[out.ends.length - 1] = true;
+  }
+  return out;
+}
+
 /**
- * Evens out the lines of a wrapped text: the narrowest width that still
- * gives the same number of lines. Greedy wrapping fills the first lines and
- * leaves an orphan word on the last one ("…si / tard ?"); lettering reads
- * better as a compact, centred block.
+ * A text cut into exactly as many lines as there are `rooms`, each within
+ * its room. Of all the ways to do it, the one whose lines fill their rooms
+ * most evenly, and that goes to the next line where the sentence pauses
+ * rather than after an article ("… QUE JE NE / PERDRAIS PLUS"). Null when it
+ * does not fit.
+ */
+function breakInto(units: Units, measure: Measure, rooms: number[]): { lines: string[]; cost: number } | null {
+  const u = units.text.length;
+  const n = rooms.length;
+  if (u === 0 || n > u) return null;
+  const space = measure('a a') - measure('aa');
+  const widths = units.text.map(measure);
+  // What ending a line after each unit costs.
+  const after = units.text.map((t, i) => {
+    if (i === u - 1 || units.ends[i]) return 0;
+    if (units.glued[i + 1]) return 0.06;
+    if (/[.!?…,:;»)\]}]["'”’]?$/u.test(t)) return -0.03;
+    return t.replace(/[^\p{L}\p{N}]/gu, '').length <= 3 ? 0.025 : 0;
+  });
+  // best[k][j]: the first j units on the first k lines.
+  const best: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(u + 1).fill(Infinity));
+  const from: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(u + 1).fill(-1));
+  best[0][0] = 0;
+  for (let k = 1; k <= n; k++) {
+    const room = rooms[k - 1];
+    for (let i = k - 1; i < u; i++) {
+      if (best[k - 1][i] === Infinity) continue;
+      let w = 0;
+      for (let j = i; j < u; j++) {
+        w += widths[j] + (j > i && !units.glued[j] ? space : 0);
+        if (w > room) break;
+        const slack = (room - w) / room;
+        // The last line may be shorter than the others.
+        const cost = best[k - 1][i] + slack * slack * (k === n && n > 1 ? 0.7 : 1) + after[j];
+        if (cost < best[k][j + 1]) {
+          best[k][j + 1] = cost;
+          from[k][j + 1] = i;
+        }
+        if (units.ends[j]) break;
+      }
+    }
+  }
+  if (best[n][u] === Infinity) return null;
+  const lines: string[] = [];
+  for (let k = n, j = u; k > 0; k--) {
+    const i = from[k][j];
+    lines.unshift(units.text.slice(i, j).reduce((line, t, x) => line + (x > 0 && !units.glued[i + x] ? ' ' : '') + t, '').trim());
+    j = i;
+  }
+  return { lines, cost: best[n][u] / n };
+}
+
+/**
+ * Evens out the lines of a wrapped text, in the same number. Greedy
+ * wrapping fills the first lines and leaves an orphan word on the last one
+ * ("…si / tard ?"); lettering reads better as a compact, centred block.
  */
 export function balanceLines(
   text: string,
@@ -192,6 +269,16 @@ export function balanceLines(
   noSpaces: boolean,
 ): string[] {
   if (lines.length < 2) return lines;
+  // About as wide as the lines have to be, not the whole room: lines of the
+  // same length, whatever is left on their sides.
+  const total = lines.reduce((a, l) => a + measure(l), 0);
+  const units = unitsOf(text, lang, noSpaces);
+  for (const k of [1.08, 1.2, 1.4, Infinity]) {
+    const room = Math.min(maxWidth, (total / lines.length) * k);
+    const even = breakInto(units, measure, lines.map(() => room));
+    if (even) return even.lines;
+    if (room === maxWidth) break;
+  }
   let best = lines;
   let lo = 0;
   let hi = Math.max(...lines.map(measure));
@@ -350,7 +437,8 @@ export function grownShape(
 /**
  * Lines of `text` at `size` fitted to the shape of a bubble: each line as
  * wide as the bubble is at its height, the block centred on `cy` (moved to
- * stay inside). The fewest lines that hold the text; null when it does not fit.
+ * stay inside), in the number of lines that fills it best. Null when it does
+ * not fit. `airy` (0 to 1): more room left between the text and the rim.
  */
 export function fitToShape(
   text: string,
@@ -360,19 +448,22 @@ export function fitToShape(
   lang: string,
   noSpaces: boolean,
   cy: number,
+  airy = 0,
 ): { lines: string[]; left: number[]; right: number[]; top: number; lineH: number } | null {
   const lh = size * LINE_HEIGHT;
   const rows = shape.x.length / 2;
   // Some air between the lines and the rim, as a letterer leaves: the
   // text touched the spikes of shouted bubbles at the top and the bottom.
-  const airY = lh * 0.4;
-  const airX = size * 0.25;
+  // Less of it in a box, as wide at its first line as anywhere.
+  const wide: number[] = [];
+  for (let i = 0; i < rows; i++) wide.push(shape.x[i * 2 + 1] - shape.x[i * 2]);
+  const widest = Math.max(...wide);
+  const box = wide.filter((w) => w >= widest * 0.92).length >= rows * 0.75;
+  const airY = lh * (0.4 + airy * 0.2) * (box ? 0.35 : 1);
+  const airX = size * (0.25 + airy * 0.35);
   const first = shape.y + airY;
   const last = shape.y + (rows - 1) * shape.step - airY;
-  const units = text
-    .split(/\n+/)
-    .flatMap((p, i) => (i > 0 ? ['\n', ...segments(p, lang, noSpaces)] : segments(p, lang, noSpaces)));
-  const sep = noSpaces ? '' : ' ';
+  const units = unitsOf(text, lang, noSpaces);
   const room = (y0: number, y1: number): [number, number] | null => {
     let l = -Infinity;
     let r = Infinity;
@@ -384,7 +475,10 @@ export function fitToShape(
     }
     return r > l ? [l, r] : null;
   };
-  for (let n = 1; n * lh <= last - first + shape.step; n++) {
+  let best: { lines: string[]; left: number[]; right: number[]; top: number; lineH: number } | null = null;
+  let bestCost = Infinity;
+  let fewest = 0;
+  for (let n = 1; n <= units.text.length && n * lh <= last - first + shape.step; n++) {
     const top = Math.min(Math.max(first, cy - (n * lh) / 2), last + shape.step - n * lh);
     const spans: [number, number][] = [];
     for (let i = 0; i < n; i++) {
@@ -393,53 +487,18 @@ export function fitToShape(
       spans.push(s);
     }
     if (spans.length < n) continue;
-    // Each line takes the words it has room for, filled from the top, and
-    // also from the bottom: the block whose least filled line is the fuller
-    // wins (a lone "DIS" on the first line of a round bubble looked dropped).
-    const pack = (fromBottom: boolean): string[] | null => {
-      const width = (k: number) => {
-        const s = spans[fromBottom ? n - 1 - k : k];
-        return s[1] - s[0];
-      };
-      const seq = fromBottom ? [...units].reverse() : units;
-      const out: string[] = [];
-      let line = '';
-      let k = 0;
-      // From the bottom a unit goes before the line: glued, the line's
-      // first unit takes no space after it.
-      const join = (a: string, b: string) => (fromBottom ? (a.startsWith(GLUE) ? b + a.slice(1) : b + sep + a) : joinUnit(a, b, sep));
-      for (const u of seq) {
-        if (u === '\n') {
-          out.push(drawn(line));
-          line = '';
-          if (++k >= n) return null;
-          continue;
-        }
-        const candidate = line ? join(line, u) : u;
-        if (measure(drawn(candidate)) <= width(k)) {
-          line = candidate;
-          continue;
-        }
-        if (!line) return null;
-        out.push(drawn(line));
-        if (++k >= n || measure(drawn(u)) > width(k)) return null;
-        line = u;
-      }
-      if (drawn(line)) out.push(drawn(line));
-      if (out.length !== n) return null;
-      return fromBottom ? out.reverse() : out;
-    };
-    const fill = (ls: string[]) => Math.min(...ls.map((l, i) => measure(l) / Math.max(1, spans[i][1] - spans[i][0])));
-    const down = pack(false);
-    const up = units.includes('\n') ? null : pack(true);
-    const lines = down && up ? (fill(up) > fill(down) ? up : down) : (down ?? up);
-    if (!lines) {
-      // Not even one try fits this many lines: more lines, or nothing fits.
-      continue;
+    const set = breakInto(units, measure, spans.map((s) => s[1] - s[0]));
+    if (!set) continue;
+    if (!fewest) fewest = n;
+    // The fewer lines the better, all else being equal.
+    const cost = set.cost + (n - fewest) * 0.02;
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = { lines: set.lines, left: spans.map((s) => s[0]), right: spans.map((s) => s[1]), top, lineH: lh };
     }
-    return { lines, left: spans.map((s) => s[0]), right: spans.map((s) => s[1]), top, lineH: lh };
+    if (n >= fewest + 2) break;
   }
-  return null;
+  return best;
 }
 
 const cache = new Map<string, BubbleLayout | null>();
@@ -450,7 +509,10 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
   if (!text || b.hidden || b.asDrawn) return null;
   // Only OCR measures the line box itself; AI boxes include the line spacing.
   const capsSource = b.confidence !== undefined && isAllCaps(b.original);
-  const key = JSON.stringify([b.x, b.y, b.w, b.h, b.area, text, b.fill, b.color, b.fontScale, b.fontSize, b.outline, b.outlineColor, b.slant, opts, page.width, capsSource, b.rotation, b.align, b.patchBox, b.patch?.length, b.shape?.y, b.shape?.x.length, b.roomy, b.caps]);
+  const key = JSON.stringify([
+    b.x, b.y, b.w, b.h, b.area, b.room, b.shape, text, b.fill, b.color, b.fontScale, b.fontSize, b.outline, b.outlineColor, b.outlineWidth, b.slant, opts,
+    page.width, page.height, capsSource, b.rotation, b.align, b.vertical, b.seam, b.patchBox, b.patch?.length, b.patch?.slice(-24), b.roomy, b.caps,
+  ]);
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
 
@@ -528,7 +590,8 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
   // A bubble known by its shape only (no inner box found) is a bubble too:
   // held to the size of the original, its French came out a quarter smaller
   // than the English, in a bubble with room to spare.
-  const ratio = b.area || b.shape ? (capsSource ? SIZE_RATIO_CAPS : SIZE_RATIO) : 1.05;
+  // (Letters measured one by one on the artwork, `room`: exactly their size.)
+  const ratio = b.area || b.shape ? (capsSource ? SIZE_RATIO_CAPS : SIZE_RATIO) : b.room ? 1.14 : 1.05;
   const maxSize = Math.max(8, original * ratio * scale);
   const minSize = Math.max(6, Math.min(original * 0.4, 12));
   let size = minSize;
@@ -550,11 +613,59 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
   if (size === minSize) lines = wrapText(display, inner.w, measureAt(minSize), opts.target, Boolean(target.noSpaces));
   lines = balanceLines(display, lines, inner.w, measureAt(size), opts.target, Boolean(target.noSpaces));
 
+  // Lettering on the artwork, whose translation needs more place than the
+  // original took: it takes some of what is free around, down and up first,
+  // as a letterer adds a line, then on the sides.
+  if (!b.area && !b.shape && b.room && b.seam === undefined && size < maxSize * 0.93) {
+    const room = b.room;
+    const t = (Math.abs(b.rotation ?? 0) * Math.PI) / 180;
+    for (const [kw, kh] of [[1, 1.35], [1.12, 1.45], [1.25, 1.7], [1.4, 2.1], [1.6, 2.5]]) {
+      let w = area.w * kw;
+      let h = area.h * kh;
+      if (!t) {
+        w = Math.min(w, room.w);
+        h = Math.min(h, room.h);
+      }
+      const cx = area.x + area.w / 2;
+      const cy = area.y + area.h / 2;
+      // What it takes on the page, tilted or not.
+      const bw = w * Math.cos(t) + h * Math.sin(t);
+      const bh = w * Math.sin(t) + h * Math.cos(t);
+      if (t && (cx - bw / 2 < room.x || cx + bw / 2 > room.x + room.w || cy - bh / 2 < room.y || cy + bh / 2 > room.y + room.h)) break;
+      const left = b.align === 'left' ? area.x : b.align === 'right' ? area.x + area.w - w : cx - w / 2;
+      const grown = t
+        ? { x: cx - w / 2, y: cy - h / 2, w, h }
+        : { x: Math.min(Math.max(room.x, left), room.x + room.w - w), y: Math.min(Math.max(room.y, cy - h / 2), room.y + room.h - h), w, h };
+      const pad2 = Math.max(1, Math.min(grown.w, grown.h) * 0.06);
+      const in2 = { w: grown.w - pad2 * 2, h: grown.h - pad2 * 2 };
+      let found: { size: number; lines: string[] } | null = null;
+      let lo2 = size;
+      let hi2 = maxSize;
+      for (let i = 0; i < 12 && hi2 - lo2 > 0.25; i++) {
+        // The biggest size first: with the room, it often fits at once.
+        const mid = i === 0 ? hi2 : (lo2 + hi2) / 2;
+        const m = measureAt(mid);
+        const l = wrapText(display, in2.w, m, opts.target, Boolean(target.noSpaces), false);
+        if (l && fits(l, mid, in2, m)) {
+          found = { size: mid, lines: l };
+          lo2 = mid;
+          if (i === 0) break;
+        } else hi2 = mid;
+      }
+      if (!found || found.size < size * 1.04) continue;
+      area = grown;
+      padding = pad2;
+      size = found.size;
+      lines = balanceLines(display, found.lines, in2.w, measureAt(size), opts.target, Boolean(target.noSpaces));
+      if (size >= maxSize * 0.93) break;
+    }
+  }
+
   // Lettering on the artwork, with a translation much longer than the
   // original: the room for it grows over the drawing around (the original
   // letters stay erased as before), up to half again, instead of the
   // French being written tiny in the place of a short English line.
-  if (!b.area && !b.shape && b.roomy && b.seam === undefined && size < maxSize * 0.8) {
+  if (!b.area && !b.shape && !b.room && b.roomy && b.seam === undefined && size < maxSize * 0.8) {
     for (const k of [1.15, 1.3, 1.5]) {
       const grown = clampBox(
         { x: area.x + (area.w * (1 - k)) / 2, y: area.y + (area.h * (1 - k)) / 2, w: area.w * k, h: area.h * k },
@@ -613,6 +724,26 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
       best = fitToShape(display, b.shape, minSize, measureAt(minSize), opts.target, Boolean(target.noSpaces), cy);
       bestSize = minSize;
     }
+    // A long word on a line the bubble is narrow at: the block a little higher
+    // or lower may give it a wider one.
+    if (best && bestSize < Math.min(maxSize, original * scale)) {
+      for (const dy of [-0.35, 0.35, -0.7, 0.7]) {
+        let lo3 = bestSize * 1.03;
+        let hi3 = maxSize;
+        while (hi3 - lo3 > 0.5) {
+          const mid = lo3 === bestSize * 1.03 ? lo3 : (lo3 + hi3) / 2;
+          const f = fitToShape(display, b.shape, mid, measureAt(mid), opts.target, Boolean(target.noSpaces), cy + dy * original);
+          if (!f) {
+            if (mid === lo3) break;
+            hi3 = mid;
+            continue;
+          }
+          best = f;
+          bestSize = mid;
+          lo3 = mid + 0.01;
+        }
+      }
+    }
     // The translation much smaller than the original lettering (French runs
     // longer than English): the bubble is drawn again a little bigger, up to
     // a quarter, with its outline, and the text takes the room gained.
@@ -645,15 +776,36 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
         }
       }
     }
+    // Room to spare: more of it left around the text.
+    if (best && !outline && bestSize >= maxSize * 0.98) {
+      const m = measureAt(bestSize);
+      const airier = (k: number) => fitToShape(display, b.shape!, bestSize, m, opts.target, Boolean(target.noSpaces), cy, k);
+      const tight = Math.min(...best.lines.map((l, i) => best!.right[i] - best!.left[i] - m(l)));
+      const wider = [1, 0.6, 0.3].map(airier).find((f) => f && f.lines.length <= best!.lines.length);
+      // On one more line rather than from rim to rim.
+      best = wider ?? (tight < bestSize * 0.4 ? airier(0.5) : null) ?? best;
+    }
     if (outline) bubbleOutline = { points: outline, rim: b.shape.rim ?? '#1a1a1a', width: Math.max(1.5, page.width * 0.003) };
     if (best) {
       const left = Math.min(...best.left);
       const right = Math.max(...best.right);
       area = { x: left, y: best.top, w: right - left, h: best.lines.length * best.lineH };
       const mid = area.x + area.w / 2;
-      lineX = best.left.map((l, i) => (l + best!.right[i]) / 2 - mid);
       lines = best.lines;
       size = bestSize;
+      // The lines one under the other, on the axis the original lettering
+      // had; one only moves aside where the rim leaves it no room (each on the
+      // middle of its own row, they danced in a spiky bubble).
+      const measure = measureAt(size);
+      const middle = best.left.reduce((a, l, i) => a + (l + best!.right[i]) / 2, 0) / best.left.length;
+      const play = (right - left) * 0.12;
+      const axis = Math.min(middle + play, Math.max(middle - play, b.x + b.w / 2));
+      lineX = lines.map((line, i) => {
+        const half = measure(line) / 2;
+        const lo = best!.left[i] + half;
+        const hi = best!.right[i] - half;
+        return (lo > hi ? (lo + hi) / 2 : Math.min(hi, Math.max(lo, axis))) - mid;
+      });
     }
   }
   const pad0 = lineX ? 0 : padding;
@@ -668,6 +820,7 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
     rotation: b.rotation ?? 0,
     slant: b.slant ?? 0,
     outlineColor: b.outlineColor ?? outlineColor(b.color ?? contrastColor(fill)),
+    outlineWidth: b.outlineWidth ?? 0.08,
     lineX,
     bubbleOutline,
     softErase: !b.area && !b.patch && !b.shape ? true : undefined,
@@ -773,7 +926,7 @@ export function drawLayouts(c: CanvasRenderingContext2D, layouts: BubbleLayout[]
       const x = x0 + (l.lineX?.[i] ?? 0);
       if (l.outline) {
         c.lineJoin = 'round';
-        c.lineWidth = Math.max(2, l.fontSize * 0.18);
+        c.lineWidth = Math.max(2, l.fontSize * l.outlineWidth * 2.2);
         c.strokeStyle = l.outlineColor;
         c.strokeText(line, x, y);
       }

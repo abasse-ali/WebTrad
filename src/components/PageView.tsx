@@ -11,11 +11,12 @@ const pct = (v: number, total: number) => `${(v / total) * 100}%`;
 
 function outlineShadow(l: BubbleLayout, width: number): string {
   const c = l.outlineColor;
-  const d = `${((l.fontSize * 0.08) / width) * 100}cqw`;
-  const n = `calc(-1 * ${d})`;
-  return [`${d} 0`, `${n} 0`, `0 ${d}`, `0 ${n}`, `${d} ${d}`, `${n} ${n}`, `${d} ${n}`, `${n} ${d}`]
-    .map((o) => `${o} 0 ${c}`)
-    .join(', ');
+  // All around the letters: a thick outline has corners with eight copies only.
+  const n = l.outlineWidth > 0.09 ? 16 : 8;
+  return Array.from({ length: n }, (_, k) => {
+    const at = (v: number) => `${(((l.fontSize * l.outlineWidth * 1.1 * v) / width) * 100).toFixed(3)}cqw`;
+    return `${at(Math.cos((k * 2 * Math.PI) / n))} ${at(Math.sin((k * 2 * Math.PI) / n))} 0 ${c}`;
+  }).join(', ');
 }
 
 function TranslatedLayer({
