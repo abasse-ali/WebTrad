@@ -764,7 +764,7 @@ export function Reader({ id }: { id: string }) {
           <div className="col">{renderPages(mode === 'translated', true)}</div>
         )}
         {chapter && pages && pages.length > 0 && !editing && (
-          <footer className="chapter-end">
+          <footer className={`chapter-end ${voiceOn ? 'with-voice' : ''}`}>
             <p className="chapter-end-label">{t('reader.end.title')}</p>
             <h2>{chapter.title}</h2>
             <div className="chapter-end-actions">

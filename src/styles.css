@@ -2206,9 +2206,6 @@ textarea {
   width: 36px;
   height: 38px;
 }
-.voice-panel .auto-bar .icon-btn.on {
-  color: #ffd166;
-}
 .voice-panel .auto-speed {
   min-width: 2.6em;
   font-size: 0.85rem;
@@ -2231,6 +2228,9 @@ textarea {
   margin-top: 18px;
 }
 .voice-options input[type='checkbox'] {
+  flex: none;
+  width: 22px;
+  height: 22px;
   min-height: 0;
 }
 .voice-options input[type='range'] {
@@ -2253,6 +2253,10 @@ textarea {
   min-width: 0;
   min-height: 44px;
   padding: 0 12px;
+}
+/* The voice's bar does not cover the links at the end of the chapter. */
+.chapter-end.with-voice {
+  padding-bottom: calc(170px + env(safe-area-inset-bottom));
 }
 .voice-who {
   display: inline-flex;
