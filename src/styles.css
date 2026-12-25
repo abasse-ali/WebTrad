@@ -1,8 +1,9 @@
 /**
- * WebTrad design, shared with Mes Applis and Ekout Kompran: a soft aurora
- * behind everything, glass for what floats over it, big rounded cards, and
- * the covers up front. Light and dark follow the device (or the setting);
- * the reader is always dark.
+ * WebTrad design, shared with Mes Applis and Ekout Kompran: plain
+ * backgrounds, plain cards, and one colour for what can be touched. The
+ * covers and the pages bring all the others. Glass only for what floats over
+ * the page. Light and dark follow the device (or the setting); the reader is
+ * always dark.
  *
  * Every colour is a light-dark() pair: whatever sets `color-scheme` (the
  * theme, the reader) switches all of them at once.
@@ -10,54 +11,55 @@
 :root {
   color-scheme: light dark;
 
-  /* The page and its aurora. */
-  --bg: light-dark(#f5f3fc, #07060d);
-  --aurora-1: light-dark(#d9ccff, #35217f);
-  --aurora-2: light-dark(#c2e3ff, #0d3569);
-  --aurora-3: light-dark(#ffd8ea, #4b1541);
+  --bg: light-dark(#f2f2f7, #000);
+  --card: light-dark(#fff, #1c1c1e);
+  /* What lies on a card or a sheet, and stands out from it. */
+  --solid: light-dark(#fff, #2c2c2e);
+  --sheet: light-dark(#f2f2f7, #1c1c1e);
 
   /* What is written. */
-  --text: light-dark(#14111f, #f6f4ff);
-  --muted: light-dark(#625e76, #a9a4c0);
+  --text: light-dark(#000, #fff);
+  --muted: light-dark(#6a6a6f, #98989f);
 
-  /* Cards on the page, and what fills the controls. */
-  --card: light-dark(rgb(255 255 255 / 0.78), rgb(255 255 255 / 0.07));
-  --solid: light-dark(#ffffff, #1c1929);
-  --sheet: light-dark(rgb(250 248 255 / 0.9), rgb(27 24 41 / 0.88));
-  --fill: light-dark(rgb(104 92 168 / 0.11), rgb(206 196 255 / 0.13));
-  --fill-2: light-dark(rgb(104 92 168 / 0.2), rgb(206 196 255 / 0.24));
-  --line: light-dark(rgb(74 62 130 / 0.13), rgb(222 214 255 / 0.12));
+  /* What fills the controls, and the lines between two rows. */
+  --fill: light-dark(rgb(118 118 128 / 0.13), rgb(118 118 128 / 0.27));
+  --fill-2: light-dark(rgb(118 118 128 / 0.26), rgb(118 118 128 / 0.46));
+  --line: light-dark(rgb(60 60 67 / 0.2), rgb(120 120 128 / 0.36));
+  /* Where something is typed or chosen: white on the page, grey on a card. */
+  --field: light-dark(#fff, #2c2c2e);
 
   /* Glass: what floats over the page. */
-  --glass: light-dark(rgb(255 255 255 / 0.62), rgb(44 39 66 / 0.6));
-  --glass-shine: light-dark(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.3));
-  --glass-back: light-dark(rgb(255 255 255 / 0.4), rgb(255 255 255 / 0.08));
-  --glass-rim: light-dark(rgb(84 70 150 / 0.12), rgb(255 255 255 / 0.12));
-  --glass-shade: light-dark(rgb(52 34 120 / 0.2), rgb(0 0 0 / 0.55));
-  --glass-blur: blur(26px) saturate(1.9);
+  --glass: light-dark(rgb(255 255 255 / 0.7), rgb(44 44 46 / 0.66));
+  --glass-shine: light-dark(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.24));
+  --glass-back: light-dark(rgb(255 255 255 / 0.4), rgb(255 255 255 / 0.07));
+  --glass-rim: light-dark(rgb(0 0 0 / 0.07), rgb(255 255 255 / 0.1));
+  --glass-shade: light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.6));
+  --glass-blur: blur(24px) saturate(1.7);
   --glass-edge:
-    inset 0 0 0 0.5px var(--glass-rim), inset 1.2px 1.2px 0.5px -0.6px var(--glass-shine), inset -1.2px -1.2px 0.5px -0.6px var(--glass-back),
-    0 10px 34px -10px var(--glass-shade), 0 1px 3px rgb(20 10 60 / 0.07);
+    inset 0 0 0 0.5px var(--glass-rim), inset 1px 1px 0.5px -0.5px var(--glass-shine), inset -1px -1px 0.5px -0.5px var(--glass-back),
+    0 8px 28px -8px var(--glass-shade);
 
-  --accent: light-dark(#5b3df5, #ab9cff);
-  --accent-soft: light-dark(rgb(91 61 245 / 0.11), rgb(171 156 255 / 0.18));
-  --grad: linear-gradient(120deg, #5b3df5, #9b3cf0 58%, #cf3fb6);
-  --ok: light-dark(#0d7a46, #4ade9c);
-  --warn: light-dark(#955600, #ffc857);
-  --error: light-dark(#cc1f3f, #ff7d92);
+  /* The one colour, and what is written on it. */
+  --accent: light-dark(#007aff, #0a84ff);
+  --on-accent: #fff;
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+  --ok: light-dark(#1f8a3d, #30d158);
+  --warn: light-dark(#a05a00, #ffb340);
+  --error: light-dark(#d70015, #ff6961);
 
-  --shadow: 0 1px 2px light-dark(rgb(40 26 100 / 0.05), rgb(0 0 0 / 0.3)), 0 14px 34px -20px light-dark(rgb(52 34 120 / 0.34), rgb(0 0 0 / 0.8));
-  --radius: 28px;
-  --radius-sm: 18px;
+  /* A picture lies on the page. */
+  --shadow: 0 8px 18px -8px light-dark(rgb(0 0 0 / 0.36), rgb(0 0 0 / 0.9));
+  --radius: 24px;
+  --radius-sm: 14px;
 
   /* Slides that settle, as iOS sheets do; presses that give a little. */
   --slide: cubic-bezier(0.32, 0.72, 0, 1);
-  --spring: cubic-bezier(0.3, 1.45, 0.5, 1);
+  --spring: cubic-bezier(0.3, 1.3, 0.5, 1);
 
   /* The floating bar at the bottom, and the room it takes. */
-  --dock-h: 62px;
+  --dock-h: 60px;
   --dock-gap: max(16px, calc(env(safe-area-inset-bottom) - 8px));
-  --reader-bg: #0b0a12;
+  --reader-bg: #000;
 }
 
 :root[data-theme='light'] {
@@ -100,21 +102,21 @@ h3 {
 }
 
 h1 {
-  font-size: 2.4rem;
-  font-weight: 800;
-  letter-spacing: -0.038em;
+  font-size: 2.125rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 h2 {
-  font-size: 1.42rem;
-  font-weight: 750;
-  letter-spacing: -0.024em;
+  font-size: 1.375rem;
+  font-weight: 700;
+  letter-spacing: -0.016em;
 }
 
 h3 {
-  font-size: 1.12rem;
-  font-weight: 700;
-  letter-spacing: -0.014em;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 p {
@@ -175,9 +177,9 @@ p {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.8em;
-  font-weight: 500;
-  opacity: 0.82;
+  font-size: 0.85em;
+  font-weight: 400;
+  opacity: 0.75;
 }
 
 /* ---------- glass ---------- */
@@ -241,7 +243,7 @@ p {
   background: var(--fill);
   color: var(--text);
   font: inherit;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.01em;
   cursor: pointer;
   text-decoration: none;
@@ -276,16 +278,8 @@ p {
 }
 
 .btn.primary {
-  background: var(--grad);
-  color: #fff;
-  box-shadow:
-    inset 0 1px 0.5px rgb(255 255 255 / 0.38),
-    inset 0 -1px 0.5px rgb(255 255 255 / 0.12),
-    0 10px 24px -12px rgb(112 56 240 / 0.75);
-}
-
-.btn.primary:disabled {
-  box-shadow: none;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .btn.ghost {
@@ -341,8 +335,8 @@ p {
 }
 
 .icon-btn.on {
-  background: var(--grad);
-  color: #fff;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 /* Small rounded control: sort order, gender… */
@@ -359,15 +353,15 @@ p {
   color: var(--text);
   font: inherit;
   font-size: 0.9rem;
-  font-weight: 620;
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
   transition: transform 0.25s var(--spring);
 }
 
 .chip.active {
-  background: var(--grad);
-  color: #fff;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .link,
@@ -378,7 +372,7 @@ p {
   color: var(--accent);
   cursor: pointer;
   font: inherit;
-  font-weight: 620;
+  font-weight: 600;
   text-decoration: none;
 }
 
@@ -392,7 +386,7 @@ textarea {
   padding: 11px 16px;
   font: inherit;
   color: var(--text);
-  background: var(--fill);
+  background-color: var(--field);
   border: none;
   border-radius: var(--radius-sm);
   box-shadow: inset 0 0 0 1.5px transparent;
@@ -417,7 +411,7 @@ select {
   -webkit-appearance: none;
   padding-right: 40px;
   text-overflow: ellipsis;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill='none' stroke='%238a84a6' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 9.5l4-4 4 4M8 14.5l4 4 4-4'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill='none' stroke='%238e8e93' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 9.5l4-4 4 4M8 14.5l4 4 4-4'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 11px center;
   background-size: 20px;
@@ -431,13 +425,13 @@ select optgroup {
 
 /* A slider: a track filled up to a white capsule (--at: where it is, 0 to 1). */
 input[type='range'] {
-  --track: linear-gradient(90deg, #6a45ff, #a44bf2) 0 / calc(var(--at, 0) * (100% - 38px) + 19px) 100% no-repeat, var(--fill-2);
+  --track: linear-gradient(var(--accent), var(--accent)) 0 / calc(var(--at, 0) * (100% - 38px) + 19px) 100% no-repeat, var(--fill-2);
   appearance: none;
   -webkit-appearance: none;
   min-height: 36px;
   padding: 0;
   border-radius: 999px;
-  background: transparent;
+  background-color: transparent;
   box-shadow: none;
   cursor: pointer;
 }
@@ -461,7 +455,7 @@ input[type='range']::-webkit-slider-thumb {
   margin-top: -9px;
   border-radius: 999px;
   background: #fff;
-  box-shadow: 0 2px 9px rgb(20 8 60 / 0.3), 0 0 0 0.5px rgb(20 8 60 / 0.1);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.26), 0 0 0 0.5px rgb(0 0 0 / 0.08);
   transition: transform 0.2s var(--spring);
 }
 
@@ -471,7 +465,7 @@ input[type='range']::-moz-range-thumb {
   border: none;
   border-radius: 999px;
   background: #fff;
-  box-shadow: 0 2px 9px rgb(20 8 60 / 0.3), 0 0 0 0.5px rgb(20 8 60 / 0.1);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.26), 0 0 0 0.5px rgb(0 0 0 / 0.08);
 }
 
 input[type='range']:active::-webkit-slider-thumb {
@@ -514,7 +508,7 @@ textarea {
 .field > span,
 .field-label {
   font-size: 0.92rem;
-  font-weight: 620;
+  font-weight: 600;
   color: var(--muted);
 }
 
@@ -536,7 +530,7 @@ textarea {
   padding: 11px 16px;
   border: none;
   border-radius: var(--radius-sm);
-  background: var(--fill);
+  background: var(--field);
   color: var(--text);
   font: inherit;
   text-align: left;
@@ -570,7 +564,7 @@ textarea {
 
 .field-row b {
   color: var(--text);
-  font-weight: 680;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
@@ -626,10 +620,11 @@ textarea {
 }
 
 .check input[type='checkbox']:checked {
-  background: linear-gradient(120deg, #5b3df5, #9b3cf0);
+  background: var(--accent);
 }
 
 .check input[type='checkbox']:checked::before {
+  background: var(--on-accent);
   transform: translateX(20px);
 }
 
@@ -668,7 +663,7 @@ textarea {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--grad);
+  background: var(--accent);
   transform-origin: left;
 }
 
@@ -715,8 +710,8 @@ svg.spin {
 }
 
 .segmented button.active {
-  background: light-dark(#fff, rgb(214 204 255 / 0.26));
-  box-shadow: 0 2px 8px -2px rgb(30 16 90 / 0.24);
+  background: light-dark(#fff, #636366);
+  box-shadow: 0 2px 6px -1px rgb(0 0 0 / 0.16);
 }
 
 /* Mutually exclusive options: a list of rows, the chosen one ticked. */
@@ -732,9 +727,9 @@ svg.spin {
 .choices legend {
   float: left;
   width: 100%;
-  padding: 0 0 8px;
+  padding: 0 0 4px;
   font-size: 0.92rem;
-  font-weight: 620;
+  font-weight: 600;
   color: var(--muted);
 }
 
@@ -744,19 +739,24 @@ svg.spin {
   gap: 12px;
   align-items: flex-start;
   width: 100%;
-  padding: 13px 50px 13px 16px;
+  padding: 12px 40px 12px 0;
   border: none;
-  border-radius: var(--radius-sm);
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 0.2s ease;
 }
 
-.choice.active {
-  background: var(--accent-soft);
+.choice + .choice::before,
+li + li > .choice::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 0.5px;
+  background: var(--line);
 }
 
 .choice input {
@@ -765,24 +765,18 @@ svg.spin {
   pointer-events: none;
 }
 
-.choice::after {
+.choice.active::after {
   content: '';
   position: absolute;
-  right: 16px;
+  right: 0;
   top: 50%;
-  width: 24px;
-  height: 24px;
-  margin-top: -12px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 2px var(--fill-2);
-}
-
-.choice.active::after {
-  background:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17.5 8.2l-7.4 7.6L6.7 12.4'/%3E%3C/svg%3E")
-      center / 100% no-repeat,
-    var(--grad);
-  box-shadow: none;
+  width: 26px;
+  height: 26px;
+  margin-top: -13px;
+  background: var(--accent);
+  -webkit-mask: var(--tick) center / contain no-repeat;
+  mask: var(--tick) center / contain no-repeat;
+  --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M19 6.6L9.6 17.4 5 12.8'/%3E%3C/svg%3E");
 }
 
 .choice > span {
@@ -794,7 +788,7 @@ svg.spin {
 }
 
 .choice strong {
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .choice small {
@@ -887,17 +881,6 @@ svg.spin {
   isolation: isolate;
 }
 
-/* The aurora stays in place while the page scrolls over it. */
-.app::before {
-  content: '';
-  position: fixed;
-  z-index: -2;
-  inset: 0;
-  background:
-    radial-gradient(130% 62% at -12% -8%, var(--aurora-1), transparent 72%), radial-gradient(120% 55% at 115% 12%, var(--aurora-2), transparent 70%),
-    radial-gradient(130% 55% at 60% 112%, var(--aurora-3), transparent 72%), var(--bg);
-}
-
 /* Under the clock of the iPhone, what scrolls by melts away. */
 .app::after {
   content: '';
@@ -906,33 +889,10 @@ svg.spin {
   inset: 0 0 auto;
   height: calc(env(safe-area-inset-top) + 16px);
   pointer-events: none;
-  backdrop-filter: blur(14px) saturate(1.6);
-  -webkit-backdrop-filter: blur(14px) saturate(1.6);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   -webkit-mask-image: linear-gradient(#000 58%, transparent);
   mask-image: linear-gradient(#000 58%, transparent);
-}
-
-/* The colours of a cover, spread behind the top of the page. */
-.cover-glow {
-  position: absolute;
-  z-index: -1;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 560px;
-  overflow: hidden;
-  pointer-events: none;
-  opacity: 0.55;
-  -webkit-mask-image: linear-gradient(#000 22%, transparent);
-  mask-image: linear-gradient(#000 22%, transparent);
-}
-
-.cover-glow img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  filter: blur(52px) saturate(1.7);
-  transform: scale(1.35);
 }
 
 /* Flex and grid items may shrink below the width of their content. */
@@ -1010,7 +970,7 @@ svg.spin {
   position: absolute;
   z-index: -1;
   inset: 0;
-  background: linear-gradient(transparent, color-mix(in srgb, var(--bg) 88%, transparent) 78%);
+  background: linear-gradient(transparent, color-mix(in srgb, var(--bg) 92%, transparent) 78%);
 }
 
 .dock > * {
@@ -1036,7 +996,7 @@ svg.spin {
   color: var(--text);
   text-decoration: none;
   font-size: 0.7rem;
-  font-weight: 640;
+  font-weight: 600;
   transition: background 0.25s ease;
 }
 
@@ -1053,13 +1013,10 @@ svg.spin {
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: var(--grad);
-  color: #fff;
+  background: var(--accent);
+  color: var(--on-accent);
   cursor: pointer;
-  box-shadow:
-    inset 0 1px 0.5px rgb(255 255 255 / 0.45),
-    inset 0 -1px 0.5px rgb(255 255 255 / 0.15),
-    0 12px 28px -10px rgb(112 56 240 / 0.85);
+  box-shadow: 0 8px 22px -8px var(--glass-shade);
   transition: transform 0.25s var(--spring);
 }
 
@@ -1111,23 +1068,6 @@ svg.spin {
   margin: 0;
 }
 
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 7px;
-  font-size: 0.95rem;
-  font-weight: 680;
-  letter-spacing: -0.01em;
-  color: var(--muted);
-}
-
-.brand img {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-}
-
 .screen-bar {
   display: flex;
   align-items: center;
@@ -1155,7 +1095,6 @@ svg.spin {
   padding: 0;
   border-radius: var(--radius);
   background: var(--card);
-  box-shadow: var(--shadow);
   overflow: hidden;
 }
 
@@ -1189,8 +1128,8 @@ svg.spin {
 }
 
 .list-text strong {
-  font-weight: 650;
-  letter-spacing: -0.012em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .list-text small {
@@ -1223,7 +1162,7 @@ svg.spin {
   align-items: flex-end;
   justify-content: center;
   padding: calc(env(safe-area-inset-top) + 12px) 8px 8px;
-  background: rgb(8 5 20 / 0.42);
+  background: rgb(0 0 0 / 0.42);
   animation: fade 0.25s ease-out;
 }
 
@@ -1232,12 +1171,10 @@ svg.spin {
   flex-direction: column;
   width: min(560px, 100%);
   max-height: 100%;
-  border-radius: 40px;
+  border-radius: 38px;
   background: var(--sheet);
   color: var(--text);
-  backdrop-filter: blur(44px) saturate(1.9);
-  -webkit-backdrop-filter: blur(44px) saturate(1.9);
-  box-shadow: var(--glass-edge);
+  box-shadow: 0 0 0 0.5px var(--glass-rim), 0 20px 60px -20px rgb(0 0 0 / 0.5);
   overflow: hidden;
   animation: slide-up 0.5s var(--slide);
 }
@@ -1275,9 +1212,9 @@ svg.spin {
 
 .sheet-head h2 {
   margin: 0;
-  font-size: 1.62rem;
-  font-weight: 800;
-  letter-spacing: -0.034em;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.018em;
   overflow-wrap: anywhere;
 }
 
@@ -1380,7 +1317,7 @@ svg.spin {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-weight: 550;
+  font-weight: 400;
   text-align: left;
   text-decoration: none;
   cursor: pointer;
@@ -1419,7 +1356,7 @@ svg.spin {
   padding: 12px 12px 12px 18px;
   border-radius: 26px;
   color-scheme: dark;
-  background: rgb(30 26 48 / 0.82);
+  background: rgb(44 44 46 / 0.86);
   color: var(--text);
   backdrop-filter: blur(30px) saturate(1.8);
   -webkit-backdrop-filter: blur(30px) saturate(1.8);
@@ -1456,7 +1393,7 @@ svg.spin {
 }
 
 .quick-status.error {
-  background: rgb(92 18 42 / 0.88);
+  background: rgb(120 20 24 / 0.92);
 }
 
 .quick-message {
@@ -1495,66 +1432,42 @@ svg.spin {
   background: var(--card);
 }
 
-/* The chapter to go on with: its cover, big, in its own colours. */
+/* The chapter to go on with: its cover, where it was left, and one button. */
 .hero {
-  position: relative;
   display: flex;
-  align-items: flex-end;
-  gap: 16px;
-  min-height: 232px;
-  margin-top: 26px;
-  padding: 20px 156px 20px 20px;
-  border-radius: 34px;
-  background: #1b1430;
-  color: #fff;
+  align-items: center;
+  gap: 18px;
+  padding: 14px;
+  border-radius: 26px;
+  background: var(--card);
+  color: var(--text);
   text-decoration: none;
-  box-shadow: 0 26px 50px -26px rgb(40 16 110 / 0.75);
-  isolation: isolate;
-  transition: transform 0.35s var(--spring);
+  transition: transform 0.3s var(--spring);
 }
 
 .hero:active {
-  transform: scale(0.982);
+  transform: scale(0.985);
 }
 
-.hero-bg {
-  position: absolute;
-  z-index: -1;
-  inset: 0;
-  border-radius: inherit;
+.hero-cover {
+  position: relative;
+  width: 112px;
+  aspect-ratio: 3 / 4;
+  flex: none;
+  border-radius: 14px;
   overflow: hidden;
+  background: var(--fill);
+  container-type: inline-size;
+  box-shadow: var(--shadow);
 }
 
-.hero-bg img {
+.hero-cover img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  filter: blur(26px) saturate(1.55);
-  transform: scale(1.3);
-}
-
-.hero-bg::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: linear-gradient(100deg, rgb(10 5 24 / 0.72), rgb(10 5 24 / 0.2) 78%);
-  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.22), inset 1px 1px 1px -0.5px rgb(255 255 255 / 0.5);
-}
-
-/* The cover itself stands out of its card. */
-.hero-cover {
-  position: absolute;
-  right: 20px;
-  bottom: 22px;
-  width: 128px;
-  aspect-ratio: 3 / 4;
-  border-radius: 20px;
-  object-fit: cover;
   object-position: top;
-  transform: translateY(-2px) rotate(5deg);
-  transform-origin: 80% 100%;
-  box-shadow: 0 22px 36px -14px rgb(0 0 0 / 0.75), 0 0 0 0.5px rgb(255 255 255 / 0.28);
 }
 
 .hero-text {
@@ -1563,60 +1476,52 @@ svg.spin {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  padding-right: 6px;
 }
 
-.hero-text small {
-  font-size: 0.86rem;
-  font-weight: 640;
-  color: rgb(255 255 255 / 0.8);
+.hero-head {
+  margin: 0 2px 12px;
 }
 
 .hero-text strong {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   overflow: hidden;
-  margin: 3px 0 2px;
-  font-size: 1.62rem;
-  font-weight: 800;
-  line-height: 1.1;
-  letter-spacing: -0.034em;
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -0.016em;
   overflow-wrap: anywhere;
 }
 
 .hero-text > span {
+  margin-top: 3px;
+  color: var(--muted);
   font-size: 0.95rem;
-  color: rgb(255 255 255 / 0.86);
+}
+
+.hero-text .bar {
+  width: 100%;
+  margin-top: 11px;
 }
 
 .hero-go {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-height: 42px;
-  margin-top: 14px;
-  padding: 0 18px 0 14px;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 17px 0 13px;
   border-radius: 999px;
-  background: #fff;
-  color: #1b1236;
-  font-weight: 700;
-  letter-spacing: -0.012em;
+  background: var(--accent);
+  font-weight: 600;
 }
 
 .hero-text > .hero-go {
-  color: #1b1236;
-}
-
-.hero-text .bar {
-  width: 100%;
-  max-width: 172px;
-  margin-top: 9px;
-  background: rgb(255 255 255 / 0.28);
-}
-
-.hero-text .bar > span {
-  background: #fff;
+  margin-top: 14px;
+  color: var(--on-accent);
+  font-size: 1rem;
 }
 
 /* Every manga: its cover, and little else. */
@@ -1632,6 +1537,7 @@ svg.spin {
 .cover-item {
   position: relative;
   min-width: 0;
+  container-type: inline-size;
 }
 
 .cover-link {
@@ -1646,11 +1552,11 @@ svg.spin {
   position: relative;
   display: block;
   aspect-ratio: 3 / 4;
-  margin-bottom: 11px;
-  border-radius: 26px;
+  margin-bottom: 9px;
+  border-radius: 14px;
   overflow: hidden;
   background: var(--fill);
-  box-shadow: 0 20px 32px -20px light-dark(rgb(46 26 110 / 0.62), rgb(0 0 0 / 0.95));
+  box-shadow: var(--shadow);
   transition: transform 0.35s var(--spring);
 }
 
@@ -1667,48 +1573,48 @@ svg.spin {
   object-position: top;
 }
 
-/* A rim of light around the cover, and some shade under what is written on it. */
-.cover-art::after {
+/* A hairline around it: a white cover does not melt into the page. */
+.cover-art::after,
+.series-cover::after {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.3), inset 1px 1px 1px -0.5px rgb(255 255 255 / 0.55);
+  box-shadow: inset 0 0 0 0.5px light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.2));
   pointer-events: none;
 }
 
 .cover-art .bar {
   position: absolute;
   z-index: 1;
-  left: 14px;
-  right: 14px;
-  bottom: 13px;
-  background: rgb(0 0 0 / 0.42);
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  background: rgb(0 0 0 / 0.5);
 }
 
 .cover-art .bar > span {
   background: #fff;
 }
 
-/* No picture yet: the first letter, on the colours of the name. */
+/* No picture yet: the first letter. */
 .cover-blank {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
-  background: linear-gradient(150deg, hsl(var(--hue, 260) 70% 62%), hsl(calc(var(--hue, 260) + 48) 72% 42%));
-  color: rgb(255 255 255 / 0.94);
-  font-size: clamp(1.2rem, 26cqw, 4.4rem);
-  font-weight: 800;
-  letter-spacing: -0.05em;
+  background: light-dark(#dcdce1, #3a3a3c);
+  color: light-dark(#8e8e93, #98989f);
+  font-size: clamp(1.1rem, 34cqw, 5rem);
+  font-weight: 600;
 }
 
 .cover-tags {
   position: absolute;
   z-index: 1;
-  top: 11px;
-  left: 11px;
-  right: 54px;
+  top: 8px;
+  left: 8px;
+  right: 8px;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -1719,22 +1625,23 @@ svg.spin {
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  padding: 4px 11px;
+  padding: 3px 9px;
   border-radius: 999px;
-  background: rgb(14 9 30 / 0.66);
+  background: rgb(0 0 0 / 0.68);
   color: #fff;
-  font-size: 0.78rem;
-  font-weight: 680;
+  font-size: 0.75rem;
+  font-weight: 600;
   line-height: 1.35;
   white-space: nowrap;
 }
 
 .tag.new {
-  background: var(--grad);
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .tag.error {
-  background: #c81f45;
+  background: #c9252b;
 }
 
 .dot {
@@ -1752,41 +1659,36 @@ svg.spin {
   -webkit-line-clamp: 2;
   line-clamp: 2;
   overflow: hidden;
-  padding: 0 3px;
-  font-weight: 680;
-  line-height: 1.22;
-  letter-spacing: -0.018em;
+  padding: 0 34px 0 1px;
+  font-size: 0.97rem;
+  font-weight: 600;
+  line-height: 1.24;
+  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
 
 .cover-meta {
-  padding: 3px 3px 0;
+  padding: 2px 34px 0 1px;
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: 0.85rem;
 }
 
+/* What can be done with it: under the cover, never over the drawing. */
 .cover-more {
   position: absolute;
   z-index: 2;
-  top: 5px;
-  right: 5px;
+  /* (The cover is 4/3 as tall as it is wide.) */
+  top: calc(100cqw * 4 / 3 + 1px);
+  right: -9px;
   display: grid;
   place-items: center;
   width: 44px;
-  height: 44px;
+  height: 40px;
   padding: 0;
   border: none;
   background: none;
-  color: #fff;
+  color: var(--muted);
   cursor: pointer;
-}
-
-.cover-more svg {
-  width: 32px;
-  height: 32px;
-  padding: 7px;
-  border-radius: 50%;
-  background: rgb(14 9 30 / 0.55);
 }
 
 .tone-error {
@@ -1801,176 +1703,53 @@ svg.spin {
 /* ---------- first steps ---------- */
 
 .start {
-  max-width: 560px;
+  max-width: 520px;
   margin: 0 auto;
   text-align: center;
 }
 
 .start-art {
-  position: relative;
-  height: 212px;
-  margin: 2px 0 14px;
+  display: block;
+  width: min(100%, 330px);
+  margin: 0 auto 18px;
 }
 
-.art-card {
-  position: absolute;
-  top: 28px;
-  left: 50%;
-  width: 122px;
-  height: 164px;
-  border-radius: 28px;
-  box-shadow: 0 26px 46px -22px rgb(50 20 130 / 0.6), inset 0 0 0 0.5px rgb(255 255 255 / 0.5), inset 1px 1px 1px rgb(255 255 255 / 0.7);
-  display: grid;
-  place-items: center;
+/* Pages of paper, black on white in the dark too. */
+.art-sheet {
+  fill: #fff;
+  stroke: light-dark(#161618, transparent);
+  stroke-width: 1.4;
 }
 
-.art-card.left {
-  margin-left: -152px;
-  --turn: -13deg;
-  transform: rotate(var(--turn));
-  background: linear-gradient(160deg, #ffc9a8, #ff7f8f 60%, #d93f86);
-  animation: float 7s ease-in-out infinite;
+.art-frame {
+  fill: none;
+  stroke: #161618;
+  stroke-width: 1.8;
 }
 
-.art-card.right {
-  margin-left: 30px;
-  --turn: 13deg;
-  transform: rotate(var(--turn));
-  background: linear-gradient(160deg, #bdeaff, #6fb0ff 60%, #4467e0);
-  animation: float 8s ease-in-out -2s infinite;
+.art-cry {
+  fill: #fff;
+  stroke: #161618;
+  stroke-width: 1.8;
 }
 
-.art-card.middle {
-  z-index: 1;
-  top: 4px;
-  width: 136px;
-  height: 186px;
-  margin-left: -68px;
-  background: linear-gradient(165deg, #8d6bff, #6a3df5 48%, #c23fc4);
-  animation: float 6s ease-in-out -1s infinite;
-}
-
-@keyframes float {
-  50% {
-    transform: translateY(-9px) rotate(var(--turn, 0deg));
-  }
-}
-
-.art-hello {
-  padding: 9px 15px;
-  border-radius: 999px;
-  background: #fff;
-  color: #150f28;
+.start-art text {
+  fill: #161618;
   font-family: 'Comic Neue', 'Comic Sans MS', 'Chalkboard SE', sans-serif;
   font-weight: 700;
-  font-size: 1.06rem;
-  white-space: nowrap;
-  box-shadow: 0 8px 18px -8px rgb(20 8 60 / 0.6);
-}
-
-.art-card.left .art-hello,
-.art-card.right .art-hello {
-  align-self: start;
-  margin-top: 26px;
-  font-size: 0.9rem;
-}
-
-.art-card.left .art-hello {
-  justify-self: start;
-  margin-left: -10px;
-}
-
-.art-card.right .art-hello {
-  justify-self: end;
-  margin-right: -10px;
+  text-anchor: middle;
 }
 
 .start h1 {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
 }
 
 .start > p.muted {
-  margin: 0 0 20px;
+  margin: 0 0 22px;
 }
 
-.start-options {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+.start .list {
   text-align: left;
-}
-
-.start-option {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  width: 100%;
-  padding: 14px 18px 14px 15px;
-  border: none;
-  border-radius: 30px;
-  background: var(--card);
-  color: var(--text);
-  box-shadow: var(--shadow);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: transform 0.3s var(--spring);
-}
-
-.start-option:active {
-  transform: scale(0.98);
-}
-
-.start-option > svg {
-  flex: none;
-  color: var(--muted);
-}
-
-.start-option.main {
-  background: var(--grad);
-  color: #fff;
-  box-shadow: inset 0 1px 0.5px rgb(255 255 255 / 0.4), 0 22px 40px -22px rgb(112 56 240 / 0.9);
-}
-
-.start-option.main .muted,
-.start-option.main > svg {
-  color: rgb(255 255 255 / 0.88);
-}
-
-.start-icon,
-.tile-icon {
-  display: grid;
-  place-items: center;
-  width: 54px;
-  height: 54px;
-  flex: none;
-  border-radius: 19px;
-  background: var(--tile, var(--fill));
-  color: #fff;
-  box-shadow: inset 0 1px 0.5px rgb(255 255 255 / 0.4);
-}
-
-.start-option.main .start-icon {
-  background: rgb(255 255 255 / 0.22);
-}
-
-.start-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.start-text strong {
-  font-size: 1.12rem;
-  font-weight: 720;
-  letter-spacing: -0.018em;
-}
-
-.start-text .muted {
-  font-size: 0.93rem;
-  line-height: 1.32;
 }
 
 .start-links {
@@ -1978,13 +1757,42 @@ svg.spin {
   flex-direction: column;
   align-items: center;
   gap: 16px;
-  margin: 26px 0 18px;
+  margin: 24px 0 18px;
 }
 
 .start-links .link-btn {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+/* A row that opens something: its icon in the colour, its name, an arrow. */
+.go-row {
+  width: 100%;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  --row-text: 56px;
+}
+
+.go-row:active {
+  background: var(--fill);
+}
+
+.go-row > svg:first-child {
+  flex: none;
+  width: 25px;
+  color: var(--accent);
+}
+
+.go-row > svg:last-child {
+  flex: none;
+  margin-left: -4px;
+  color: color-mix(in srgb, var(--muted) 60%, transparent);
 }
 
 /* ---------- one manga ---------- */
@@ -2008,11 +1816,11 @@ svg.spin {
   aspect-ratio: 3 / 4;
   padding: 0;
   border: none;
-  border-radius: 32px;
+  border-radius: 18px;
   background: var(--fill);
   cursor: pointer;
   container-type: inline-size;
-  box-shadow: 0 36px 56px -26px light-dark(rgb(36 16 100 / 0.72), rgb(0 0 0 / 0.95)), 0 2px 8px rgb(20 8 60 / 0.16);
+  box-shadow: 0 18px 36px -16px light-dark(rgb(0 0 0 / 0.45), rgb(0 0 0 / 0.95));
   transition: transform 0.35s var(--spring);
 }
 
@@ -2031,18 +1839,9 @@ svg.spin {
   object-position: top;
 }
 
-.series-cover::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.35), inset 1.2px 1.2px 1px -0.5px rgb(255 255 255 / 0.65);
-  pointer-events: none;
-}
-
 .series-head h1 {
-  margin: 24px 0 5px;
-  font-size: 2.05rem;
+  margin: 22px 0 4px;
+  font-size: 1.75rem;
   overflow-wrap: anywhere;
 }
 
@@ -2069,10 +1868,10 @@ svg.spin {
 }
 
 .chapter-row {
-  --row-text: 86px;
+  --row-text: 77px;
   padding: 0 8px 0 0;
   content-visibility: auto;
-  contain-intrinsic-size: auto 92px;
+  contain-intrinsic-size: auto 84px;
 }
 
 .list-link {
@@ -2087,10 +1886,10 @@ svg.spin {
 }
 
 .row-thumb {
-  width: 57px;
-  height: 70px;
+  width: 48px;
+  height: 62px;
   flex: none;
-  border-radius: 17px;
+  border-radius: 8px;
   object-fit: cover;
   object-position: top;
   background: var(--fill);
@@ -2110,23 +1909,18 @@ svg.spin {
 }
 
 /* Read, or not yet: a tick, or a dot. */
-.row-check,
-.row-unread {
+.row-check {
   flex: none;
-  width: 26px;
-  height: 26px;
-  padding: 5px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--ok) 16%, transparent);
-  color: var(--ok);
+  color: var(--muted);
 }
 
 .row-unread {
-  width: 11px;
-  height: 11px;
-  margin-right: 7px;
-  padding: 0;
-  background: var(--grad);
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 
 .state.busy {
@@ -2148,7 +1942,7 @@ svg.spin {
   width: 116px;
   aspect-ratio: 3 / 4;
   flex: none;
-  border-radius: 22px;
+  border-radius: 14px;
   overflow: hidden;
   background: var(--fill);
   container-type: inline-size;
@@ -2193,13 +1987,12 @@ svg.spin {
   min-height: 92px;
   padding: 14px;
   border: none;
-  border-radius: 26px;
-  background: var(--fill);
+  border-radius: 20px;
+  background: var(--solid);
   color: var(--text);
   font: inherit;
   font-size: 0.97rem;
-  font-weight: 660;
-  letter-spacing: -0.012em;
+  font-weight: 600;
   text-align: left;
   cursor: pointer;
   transition: transform 0.3s var(--spring);
@@ -2213,14 +2006,13 @@ svg.spin {
   color: var(--accent);
 }
 
-.source.active {
-  background: var(--grad);
-  color: #fff;
-  box-shadow: inset 0 1px 0.5px rgb(255 255 255 / 0.4), 0 14px 26px -16px rgb(112 56 240 / 0.95);
+.source.active,
+.source.active svg {
+  color: var(--on-accent);
 }
 
-.source.active svg {
-  color: #fff;
+.source.active {
+  background: var(--accent);
 }
 
 .input-with-btn {
@@ -2235,7 +2027,7 @@ svg.spin {
   position: absolute;
   top: 6px;
   right: 6px;
-  background: var(--solid);
+  background: var(--fill);
   color: var(--accent);
 }
 
@@ -2247,9 +2039,9 @@ svg.spin {
   gap: 6px;
   width: 100%;
   padding: 26px 18px;
-  border: 2px dashed color-mix(in srgb, var(--accent) 45%, transparent);
-  border-radius: 28px;
-  background: var(--accent-soft);
+  border: 1.5px dashed var(--fill-2);
+  border-radius: 20px;
+  background: var(--solid);
   color: var(--text);
   font: inherit;
   overflow-wrap: anywhere;
@@ -2261,7 +2053,7 @@ svg.spin {
 }
 
 .picker strong {
-  font-weight: 680;
+  font-weight: 600;
 }
 
 .picker small {
@@ -2287,8 +2079,8 @@ svg.spin {
   gap: 16px;
   padding: 12px 16px 12px 12px;
   border: none;
-  border-radius: 28px;
-  background: var(--fill);
+  border-radius: 22px;
+  background: var(--solid);
   color: var(--text);
   font: inherit;
   text-align: left;
@@ -2304,7 +2096,6 @@ svg.spin {
 }
 
 .layout-option.active {
-  background: var(--accent-soft);
   box-shadow: inset 0 0 0 2.5px var(--accent);
 }
 
@@ -2314,8 +2105,8 @@ svg.spin {
   width: 76px;
   height: 88px;
   flex: none;
-  border-radius: 19px;
-  background: #fff;
+  border-radius: 14px;
+  background: light-dark(#f2f2f7, #fff);
 }
 
 .layout-art svg {
@@ -2325,25 +2116,25 @@ svg.spin {
 
 .art-page {
   fill: #fff;
-  stroke: #2a2340;
+  stroke: #1c1c1e;
   stroke-width: 1.5;
 }
 
 .art-panel {
-  fill: #ded6ff;
-  stroke: #2a2340;
+  fill: #d1d1d6;
+  stroke: #1c1c1e;
   stroke-width: 1;
 }
 
 .art-bubble {
   fill: #fff;
-  stroke: #2a2340;
+  stroke: #1c1c1e;
   stroke-width: 1;
 }
 
 .art-arrow {
   fill: none;
-  stroke: #7a3cf0;
+  stroke: #1c1c1e;
   stroke-width: 2.5;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -2356,7 +2147,7 @@ svg.spin {
 }
 
 .layout-text strong {
-  font-weight: 680;
+  font-weight: 600;
 }
 
 .layout-text .muted {
@@ -2385,9 +2176,9 @@ svg.spin {
   height: 32px;
   flex: none;
   border-radius: 50%;
-  background: var(--grad);
-  color: #fff;
-  font-weight: 750;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
   font-size: 0.95rem;
 }
 
@@ -2420,13 +2211,13 @@ svg.spin {
   color: var(--text);
   font: inherit;
   font-size: 0.97rem;
-  font-weight: 620;
+  font-weight: 600;
   cursor: pointer;
 }
 
 .tabs button.active {
-  background: light-dark(#fff, rgb(214 204 255 / 0.26));
-  box-shadow: 0 2px 8px -2px rgb(30 16 90 / 0.24);
+  background: light-dark(#fff, #636366);
+  box-shadow: 0 2px 6px -1px rgb(0 0 0 / 0.16);
 }
 
 .dropzone {
@@ -2436,8 +2227,8 @@ svg.spin {
   gap: 8px;
   margin-bottom: 18px;
   padding: 36px 18px;
-  border: 2px dashed color-mix(in srgb, var(--accent) 45%, transparent);
-  border-radius: 34px;
+  border: 1.5px dashed var(--fill-2);
+  border-radius: 26px;
   background: var(--card);
   text-align: center;
   cursor: pointer;
@@ -2459,7 +2250,7 @@ svg.spin {
 .urls label {
   display: block;
   margin-bottom: 9px;
-  font-weight: 640;
+  font-weight: 600;
 }
 
 .urls textarea {
@@ -2475,7 +2266,7 @@ svg.spin {
 
 .bookmark-help summary {
   cursor: pointer;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .bookmark-help ol {
@@ -2503,7 +2294,7 @@ svg.spin {
 .thumb {
   position: relative;
   aspect-ratio: 3 / 4;
-  border-radius: 16px;
+  border-radius: 10px;
   overflow: hidden;
   background: var(--fill);
 }
@@ -2526,7 +2317,7 @@ svg.spin {
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: rgb(14 9 30 / 0.66);
+  background: rgb(0 0 0 / 0.62);
   color: #fff;
   cursor: pointer;
 }
@@ -2556,19 +2347,17 @@ svg.spin {
   display: flex;
   align-items: center;
   gap: 16px;
-  margin-bottom: 22px;
-  padding: 18px;
-  border-radius: 32px;
+  margin-bottom: 14px;
+  padding: 16px;
+  border-radius: var(--radius);
   background: var(--card);
-  box-shadow: var(--shadow);
 }
 
 .app-card > img {
-  width: 66px;
-  height: 66px;
+  width: 64px;
+  height: 64px;
   flex: none;
-  border-radius: 20px;
-  box-shadow: 0 14px 26px -14px rgb(112 56 240 / 0.8);
+  border-radius: 15px;
 }
 
 .app-card .btn {
@@ -2577,39 +2366,14 @@ svg.spin {
 }
 
 .app-card .list-text strong {
-  font-size: 1.24rem;
-  font-weight: 780;
-  letter-spacing: -0.026em;
-}
-
-.app-card.main > img {
-  width: 82px;
-  height: 82px;
-  border-radius: 25px;
-}
-
-/* A row that opens a page: its icon, its name, what is chosen there. */
-.settings-link {
-  --row-text: 62px;
-  color: var(--text);
-  text-decoration: none;
-  transition: background 0.18s ease;
-}
-
-.settings-link:active {
-  background: var(--fill);
-}
-
-.settings-link .tile-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 11px;
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: -0.016em;
 }
 
 .settings-link > span:nth-child(2) {
   flex: none;
-  max-width: 60%;
-  font-weight: 560;
+  max-width: 62%;
 }
 
 .settings-value {
@@ -2623,28 +2387,23 @@ svg.spin {
   font-size: 0.98rem;
 }
 
-.settings-link > svg {
-  flex: none;
-  margin-left: -4px;
-  color: color-mix(in srgb, var(--muted) 65%, transparent);
-}
-
 .settings-page > h1 {
-  margin: 0 0 18px;
-  font-size: 2.05rem;
+  margin: 0 0 16px;
 }
 
 .panel {
-  margin: 0 0 16px;
-  padding: 20px;
+  --field: var(--fill);
+  margin: 0 0 14px;
+  padding: 18px 16px;
   border-radius: var(--radius);
   background: var(--card);
-  box-shadow: var(--shadow);
 }
 
 .panel > h2 {
-  margin: 0 0 14px;
-  font-size: 1.18rem;
+  margin: 0 0 12px;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .panel > :last-child {
@@ -2662,14 +2421,6 @@ svg.spin {
 
 .panel p.muted:last-child {
   margin-bottom: 0;
-}
-
-.panel .choices {
-  margin-inline: -8px;
-}
-
-.panel .choices legend {
-  padding-left: 8px;
 }
 
 .panel > .btn.wide + .btn.wide {
@@ -2713,7 +2464,7 @@ svg.spin {
 .model-results {
   list-style: none;
   padding: 0;
-  margin: 10px -8px 0;
+  margin: 10px 0 0;
 }
 
 .backup-series {
@@ -2811,7 +2562,7 @@ svg.spin {
 }
 
 .log-cat {
-  font-weight: 680;
+  font-weight: 600;
 }
 
 .log-msg {
@@ -2834,7 +2585,7 @@ svg.spin {
 
 .log-data dt {
   flex: none;
-  font-weight: 620;
+  font-weight: 600;
 }
 
 .log-data dd {
@@ -2898,7 +2649,7 @@ svg.spin {
   z-index: -1;
   inset: 0 0 -26px;
   pointer-events: none;
-  background: linear-gradient(rgb(11 10 18 / 0.86) 35%, rgb(11 10 18 / 0));
+  background: linear-gradient(rgb(0 0 0 / 0.8) 35%, transparent);
 }
 
 .reader-top.hidden {
@@ -2956,13 +2707,13 @@ svg.spin {
 .reader-title small {
   color: var(--muted);
   font-size: 0.78rem;
-  font-weight: 580;
+  font-weight: 500;
 }
 
 .reader-title strong {
   font-size: 0.99rem;
-  font-weight: 700;
-  letter-spacing: -0.014em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 /* How far the translation of the chapter is. */
@@ -2972,9 +2723,7 @@ svg.spin {
   right: 0;
   top: 0;
   height: calc(3px + env(safe-area-inset-top));
-  border-bottom: 3px solid transparent;
-  border-image: var(--grad) 1;
-  border-image-width: 0 0 3px;
+  border-bottom: 3px solid var(--accent);
   transform-origin: left;
   transition: transform 0.4s ease;
 }
@@ -2992,7 +2741,7 @@ svg.spin {
   overflow-y: auto;
   padding: 9px;
   border-radius: 30px;
-  background: rgb(36 31 56 / 0.86);
+  background: rgb(44 44 46 / 0.86);
   backdrop-filter: blur(36px) saturate(1.8);
   -webkit-backdrop-filter: blur(36px) saturate(1.8);
   box-shadow: var(--glass-edge);
@@ -3017,12 +2766,12 @@ svg.spin {
   min-height: 74px;
   padding: 10px 4px;
   border: none;
-  border-radius: 22px;
+  border-radius: 20px;
   background: var(--fill);
   color: var(--text);
   font: inherit;
   font-size: 0.86rem;
-  font-weight: 620;
+  font-weight: 600;
   cursor: pointer;
 }
 
@@ -3109,7 +2858,7 @@ svg.spin {
   position: relative;
   container-type: inline-size;
   width: 100%;
-  background: #17141f;
+  background: #1c1c1e;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
@@ -3175,21 +2924,20 @@ svg.spin {
 .edit-layer.drawing {
   touch-action: none;
   cursor: crosshair;
-  background: rgb(120 84 255 / 0.12);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .eb {
   position: absolute;
-  border: 2.5px solid #ff4f9a;
-  border-radius: 10px;
-  background: rgb(255 79 154 / 0.1);
+  border: 2.5px solid var(--accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   touch-action: none;
   cursor: move;
 }
 
 .eb.selected {
-  border-color: #8f74ff;
-  background: rgb(143 116 255 / 0.2);
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
 .eb.muted {
@@ -3199,7 +2947,6 @@ svg.spin {
 
 .eb.drawing {
   border-style: dashed;
-  border-color: #8f74ff;
 }
 
 .eb.busy {
@@ -3214,9 +2961,9 @@ svg.spin {
   height: 24px;
   padding: 0 6px;
   border-radius: 12px;
-  background: #ff4f9a;
-  color: #fff;
-  font: 750 12px/24px system-ui, sans-serif;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 600 12px/24px system-ui, sans-serif;
   text-align: center;
 }
 
@@ -3228,7 +2975,7 @@ svg.spin {
   height: 24px;
   border-radius: 50%;
   background: #fff;
-  border: 4px solid #ff4f9a;
+  border: 4px solid var(--accent);
   cursor: nwse-resize;
   touch-action: none;
 }
@@ -3242,7 +2989,7 @@ svg.spin {
   margin: 12px;
   padding: 30px 22px;
   border-radius: 30px;
-  background: rgb(206 196 255 / 0.1);
+  background: #1c1c1e;
   text-align: center;
 }
 
@@ -3263,14 +3010,14 @@ svg.spin {
   gap: 8px;
   padding: 9px 15px;
   border-radius: 20px;
-  background: rgb(20 15 36 / 0.86);
+  background: rgb(0 0 0 / 0.78);
   color: #fff;
   font-size: 0.86rem;
-  font-weight: 640;
+  font-weight: 600;
 }
 
 .page-chip.error {
-  background: rgb(150 20 58 / 0.94);
+  background: rgb(180 28 32 / 0.95);
 }
 
 .page-chip small {
@@ -3283,7 +3030,7 @@ svg.spin {
   content: '';
   position: absolute;
   inset: 0;
-  background: rgb(15 12 26 / 0.25);
+  background: rgb(0 0 0 / 0.25);
   pointer-events: none;
 }
 
@@ -3294,7 +3041,7 @@ svg.spin {
   right: 0;
   top: 0;
   height: 130px;
-  background: linear-gradient(transparent, rgb(150 110 255 / 0.42), transparent);
+  background: linear-gradient(transparent, rgb(255 255 255 / 0.4), transparent);
   animation: scan 2.4s linear infinite;
   pointer-events: none;
 }
@@ -3319,14 +3066,12 @@ svg.spin {
 
 .chapter-end > p:first-child {
   margin: 0 0 5px;
-  font-weight: 620;
+  font-weight: 600;
 }
 
 .chapter-end h2 {
   margin-bottom: 24px;
-  font-size: 1.8rem;
-  font-weight: 800;
-  letter-spacing: -0.034em;
+  font-size: 1.625rem;
 }
 
 .chapter-end-actions {
@@ -3359,9 +3104,8 @@ svg.spin {
   align-items: center;
   gap: 16px;
   padding: 13px;
-  border-radius: 34px;
-  background: rgb(206 196 255 / 0.13);
-  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.14), inset 1px 1px 1px -0.5px rgb(255 255 255 / 0.35);
+  border-radius: 26px;
+  background: var(--card);
   color: var(--text);
   text-align: left;
   text-decoration: none;
@@ -3369,10 +3113,10 @@ svg.spin {
 
 .next-cover {
   position: relative;
-  width: 78px;
+  width: 72px;
   aspect-ratio: 3 / 4;
   flex: none;
-  border-radius: 23px;
+  border-radius: 13px;
   overflow: hidden;
   container-type: inline-size;
 }
@@ -3406,9 +3150,9 @@ svg.spin {
 }
 
 .next-up strong {
-  font-size: 1.2rem;
-  font-weight: 760;
-  letter-spacing: -0.024em;
+  font-size: 1.15rem;
+  font-weight: 600;
+  letter-spacing: -0.012em;
   overflow-wrap: anywhere;
 }
 
@@ -3419,13 +3163,12 @@ svg.spin {
 .play-disc {
   display: grid;
   place-items: center;
-  width: 54px;
-  height: 54px;
+  width: 50px;
+  height: 50px;
   flex: none;
   border-radius: 50%;
-  background: var(--grad);
-  color: #fff;
-  box-shadow: inset 0 1px 0.5px rgb(255 255 255 / 0.42), 0 12px 24px -12px rgb(130 70 255 / 0.9);
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 /* The panel at the bottom: where the reader is in the chapter, and what is shown. */
@@ -3477,10 +3220,10 @@ svg.spin {
   transform: translateX(-50%);
   padding: 4px 13px;
   border-radius: 999px;
-  background: rgb(20 15 36 / 0.8);
+  background: rgb(0 0 0 / 0.72);
   color: #fff;
   font-size: 0.84rem;
-  font-weight: 640;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -3532,13 +3275,13 @@ svg.spin {
 .auto-speed {
   min-width: 2.2em;
   text-align: center;
-  font-weight: 720;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .auto-bar .main {
-  background: var(--grad);
-  color: #fff;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 /* The text of a bubble: over the page, that stays in sight above it. */
@@ -3582,9 +3325,8 @@ svg.spin {
 }
 
 .block-text.main {
-  font-size: 1.16rem;
-  font-weight: 620;
-  letter-spacing: -0.012em;
+  font-size: 1.1rem;
+  font-weight: 600;
 }
 
 .more-toggle svg {
@@ -3675,8 +3417,8 @@ svg.spin {
 .voice-card {
   width: 100%;
   padding: 14px 16px 15px;
-  border-radius: 36px;
-  background: rgb(34 28 54 / 0.8);
+  border-radius: 32px;
+  background: rgb(44 44 46 / 0.8);
   animation: pop 0.35s var(--slide);
 }
 
@@ -3692,7 +3434,7 @@ svg.spin {
   background: var(--fill);
 }
 
-/* The one speaking: a disc of their colour. */
+/* The one speaking: the first letter of their name. */
 .voice-face {
   position: relative;
   display: grid;
@@ -3701,11 +3443,10 @@ svg.spin {
   height: 50px;
   flex: none;
   border-radius: 50%;
-  background: linear-gradient(145deg, hsl(var(--hue, 260) 88% 70%), hsl(calc(var(--hue, 260) + 40) 76% 46%));
+  background: #636366;
   color: #fff;
-  font-size: 1.3rem;
-  font-weight: 760;
-  box-shadow: inset 0 1px 1px rgb(255 255 255 / 0.5);
+  font-size: 1.25rem;
+  font-weight: 600;
 }
 
 /* A ring spreads from it while it is heard. */
@@ -3714,7 +3455,7 @@ svg.spin {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  box-shadow: 0 0 0 2.5px hsl(var(--hue, 260) 88% 70%);
+  box-shadow: 0 0 0 2.5px var(--accent);
   animation: speak 1.7s ease-out infinite;
 }
 
@@ -3748,8 +3489,8 @@ svg.spin {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 720;
-  letter-spacing: -0.016em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .voice-line span {
@@ -3788,7 +3529,7 @@ svg.spin {
 }
 
 .voice-keys > :last-child.on {
-  background: var(--grad);
+  background: var(--accent);
 }
 
 .voice-keys .play-disc {
@@ -3812,7 +3553,7 @@ svg.spin {
   max-width: min(330px, 100%);
   padding: 6px;
   border-radius: 999px;
-  background: rgb(34 28 54 / 0.62);
+  background: rgb(44 44 46 / 0.66);
   animation: pop 0.3s var(--slide);
 }
 
@@ -3837,7 +3578,7 @@ svg.spin {
   padding: 12px 18px;
   border: 0;
   border-radius: 26px;
-  background: rgb(34 28 54 / 0.88);
+  background: rgb(44 44 46 / 0.92);
   color: var(--text);
   font: inherit;
   font-size: 0.92rem;
@@ -3855,8 +3596,7 @@ svg.spin {
   z-index: 15;
   pointer-events: none;
   border-radius: 22px;
-  border: 3px solid hsl(var(--hue, 260) 88% 66%);
-  box-shadow: 0 0 0 5px hsl(var(--hue, 260) 88% 62% / 0.22), 0 0 30px hsl(var(--hue, 260) 88% 62% / 0.5);
+  border: 3px solid var(--accent);
 }
 
 /* The voice's panel does not cover the links at the end of the chapter. */
@@ -3926,24 +3666,27 @@ svg.spin {
   align-items: center;
   gap: 9px 12px;
   padding: 13px 14px;
-  border-radius: 26px;
-  background: var(--fill);
+  border-radius: 20px;
+  background: var(--solid);
+  --field: var(--fill);
 }
 
 .voice-dot {
   grid-area: dot;
   flex: none;
-  width: 38px;
-  height: 38px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
-  background: linear-gradient(145deg, hsl(var(--hue, 260) 88% 70%), hsl(calc(var(--hue, 260) + 40) 76% 46%));
-  box-shadow: inset 0 1px 1px rgb(255 255 255 / 0.5);
+  background: var(--fill-2);
+  font-weight: 600;
 }
 
 .cast-name {
   grid-area: name;
-  font-weight: 680;
-  letter-spacing: -0.014em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   overflow: hidden;
   text-overflow: ellipsis;
 }

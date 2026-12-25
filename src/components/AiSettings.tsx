@@ -181,7 +181,7 @@ export function AiSettings() {
         {visionModels.length > 0 && (
           <div className="model-check">
             <button className="btn wide" onClick={() => void checkModels()} disabled={checking !== null}>
-              {checking ? <span className="spinner" aria-hidden="true" /> : <Icon name="sparkles" size={19} />}{' '}
+              {checking ? <span className="spinner" aria-hidden="true" /> : <Icon name="check" size={19} />}{' '}
               {checking ? t('settings.llm.checking', checking) : t('settings.llm.check', { n: Math.min(40, visionModels.length) })}
             </button>
             {checks && !checking && <p className="muted">{t('settings.llm.checked', { ok: working.length, failed })}</p>}

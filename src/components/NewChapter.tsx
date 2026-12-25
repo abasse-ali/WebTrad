@@ -399,7 +399,7 @@ export function NewChapter({ initialUrl, handoff }: { initialUrl?: string; hando
           </span>
         </label>
         <button ref={startButton} className="btn primary big wide" disabled={images.length === 0 || busy !== null} onClick={() => void start()}>
-          <Icon name={raw ? 'play' : 'sparkles'} /> {t(raw ? 'new.startRaw' : 'new.start')}
+          <Icon name={raw ? 'play' : 'translate'} /> {t(raw ? 'new.startRaw' : 'new.start')}
         </button>
       </section>
     </div>

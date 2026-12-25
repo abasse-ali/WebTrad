@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState } from 'react';
 import { useT } from '../i18n';
 import { NARRATOR, castOf, heroKey, isNarrator, resetVoices, updateMember, type CastMember } from '../lib/cast';
 import { elevenKey, googleSample, magpieSample, sampleAudio, voiceOf } from '../lib/dub';
@@ -10,7 +10,7 @@ import { ownReference, setVoiceReference, voiceReference } from '../lib/sheets';
 import { decode, playEffect, unlockStage } from '../lib/stage';
 import type { Chapter } from '../lib/types';
 import { loadVoices, speak, stopSpeaking, voicesFor, type VoiceInfo } from '../lib/voices';
-import { hueOf } from './Cover';
+import { initial } from './Cover';
 import { VoicePicker } from './ElevenCast';
 import { Icon } from './Icon';
 import { Sheet } from './Sheet';
@@ -167,8 +167,10 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                 const voice = roleVoice(role);
                 const sample: Member = { key: `role:${role}`, label: role === 'hero' ? (members.find((m) => m.key === hero)?.label ?? t('mix.role.hero')) : t(`mix.role.${role}`), seen: 0 };
                 return (
-                  <li key={role} className={role === 'hero' ? 'with-who' : undefined} style={{ '--hue': hueOf(role) } as CSSProperties}>
-                    <span className="voice-dot" />
+                  <li key={role} className={role === 'hero' ? 'with-who' : undefined}>
+                    <span className="voice-dot" aria-hidden="true">
+                      {initial(t(`mix.role.${role}`))}
+                    </span>
                     <span className="cast-name">{t(`mix.role.${role}`)}</span>
                     {role === 'hero' && (
                       <select
@@ -184,7 +186,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                       >
                         <option value="">
                           {t('mix.hero.auto')}
-                          {hero && !members.some((m) => m.hero) ? ` (${members.find((m) => m.key === hero)?.label ?? hero})` : ''}
+                          {hero && !members.some((m) => m.hero) ? ` (${members.find((m) => m.key === hero)?.label ?? hero.replace(/^./u, (c) => c.toLocaleUpperCase())})` : ''}
                         </option>
                         {members
                           .filter((m) => m.key !== NARRATOR)
@@ -238,8 +240,10 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
           {members.map((m) => {
             const now = current(m);
             return (
-              <li key={m.key} style={{ '--hue': hueOf(m.key) } as CSSProperties}>
-                <span className="voice-dot" />
+              <li key={m.key}>
+                <span className="voice-dot" aria-hidden="true">
+                  {m.key === NARRATOR ? <Icon name="book" size={18} /> : initial(m.label)}
+                </span>
                 <span className="cast-name" title={m.label}>
                   {nameOf(m)}
                   {m.voiceDesc && <small className="muted cast-desc">{m.voiceDesc}</small>}

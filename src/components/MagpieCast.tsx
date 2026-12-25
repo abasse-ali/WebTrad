@@ -1,11 +1,11 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState } from 'react';
 import { useT } from '../i18n';
 import { castOf, isNarrator, resetVoices, updateMember, type CastMember } from '../lib/cast';
 import { NARRATOR, magpieSample, magpieSpeakerOf } from '../lib/dub';
 import { SPEAKER_GENDER, speakersFor, type MagpieVoices } from '../lib/magpie';
 import { decode, playEffect, unlockStage } from '../lib/stage';
 import type { Chapter } from '../lib/types';
-import { hueOf } from './Cover';
+import { initial } from './Cover';
 import { Icon } from './Icon';
 import { Sheet } from './Sheet';
 
@@ -67,8 +67,10 @@ export function MagpieCast({ chapter, onClose, onPause }: { chapter: Chapter; on
     >
       <ul className="cast-list">
         {members.map((m) => (
-          <li key={m.key} style={{ '--hue': hueOf(m.key) } as CSSProperties}>
-            <span className="voice-dot" />
+          <li key={m.key}>
+            <span className="voice-dot" aria-hidden="true">
+              {m.key === NARRATOR ? <Icon name="book" size={18} /> : initial(m.label)}
+            </span>
             <span className="cast-name" title={m.label}>
               {m.key === NARRATOR ? t('reader.voice.narrator') : m.label}
             </span>

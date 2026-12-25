@@ -751,11 +751,11 @@ export function Reader({ id }: { id: string }) {
               </button>
               {chapter?.origin && !isImageUrl(chapter.origin) && (
                 <button className="sheet-item" role="menuitem" onClick={() => void checkPages()} disabled={completion.running}>
-                  <Icon name="scan" size={20} /> {t('missing.check')}
+                  <Icon name="list" size={20} /> {t('missing.check')}
                 </button>
               )}
               <button className="sheet-item" role="menuitem" onClick={() => void reanalyseAll()}>
-                <Icon name="sparkles" size={20} /> {t('reader.reanalyse')}
+                <Icon name="scan" size={20} /> {t('reader.reanalyse')}
               </button>
               <hr />
               <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), setRenameOpen(true))}>
@@ -779,7 +779,7 @@ export function Reader({ id }: { id: string }) {
                   </button>
                 ) : (
                   <button className="btn small primary" onClick={() => void translateRaw()}>
-                    <Icon name="sparkles" size={14} /> {t('reader.raw.translate')}
+                    <Icon name="translate" size={16} /> {t('reader.raw.translate')}
                   </button>
                 )}
               </span>

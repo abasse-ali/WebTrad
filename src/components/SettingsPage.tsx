@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { formatBytes, useT, type Translate } from '../i18n';
 import { useStorageEstimate } from '../hooks';
 import { clearAll } from '../lib/db';
@@ -25,8 +25,6 @@ const usesAi = (s: Settings) => s.provider === 'llm' || s.ocrEngine === 'vision'
 interface Section {
   id: string;
   icon: IconName;
-  /** The colours of its icon. */
-  tile: string;
   title: Parameters<Translate>[0];
   /** What is chosen there, in a word or two. */
   value?: (s: Settings, t: Translate) => string | undefined;
@@ -36,24 +34,23 @@ interface Section {
 /** The pages of the settings, in the groups they are listed in ("#/settings/<id>"). */
 const GROUPS: Section[][] = [
   [
-    { id: 'languages', icon: 'globe', tile: '#4a8dff, #2f5fe0', title: 'settings.languages', value: (s) => displayName(s.targetLang, s.uiLang), page: () => <LanguagesPage /> },
-    { id: 'translation', icon: 'swap', tile: '#9b6bff, #6a3df5', title: 'settings.translation', value: (s, t) => t(`settings.provider.${s.provider}.short`), page: () => <TranslationPage /> },
-    { id: 'text', icon: 'scan', tile: '#ff8f6b, #e8437f', title: 'settings.ocr', value: (s, t) => t(`settings.ocrEngine.${s.ocrEngine}.short`), page: () => <TextPage /> },
+    { id: 'languages', icon: 'globe', title: 'settings.languages', value: (s) => displayName(s.targetLang, s.uiLang), page: () => <LanguagesPage /> },
+    { id: 'translation', icon: 'translate', title: 'settings.translation', value: (s, t) => t(`settings.provider.${s.provider}.short`), page: () => <TranslationPage /> },
+    { id: 'text', icon: 'scan', title: 'settings.ocr', value: (s, t) => t(`settings.ocrEngine.${s.ocrEngine}.short`), page: () => <TextPage /> },
     {
       id: 'ai',
-      icon: 'sparkles',
-      tile: '#c45cf2, #8a2be2',
+      icon: 'chip',
       title: 'settings.llm',
       value: (s) => LLM_PRESETS.find((p) => p.id === s.llm.preset)?.label.replace(/\s*\(.*\)$/, ''),
       page: () => <AiSettings />,
     },
   ],
   [
-    { id: 'voice', icon: 'voice', tile: '#ff6b9a, #d92e6f', title: 'settings.voice', value: (s, t) => t(`settings.voice.engine.${s.voiceEngine}.short`), page: () => <VoiceSettings /> },
-    { id: 'reader', icon: 'book', tile: '#ffb13d, #f0762b', title: 'settings.reader', value: (s, t) => t(`settings.font.${s.font}`), page: () => <ReaderPage /> },
-    { id: 'import', icon: 'link', tile: '#35c5a5, #148a7c', title: 'settings.import', page: () => <ImportPage /> },
+    { id: 'voice', icon: 'voice', title: 'settings.voice', value: (s, t) => t(`settings.voice.engine.${s.voiceEngine}.short`), page: () => <VoiceSettings /> },
+    { id: 'reader', icon: 'book', title: 'settings.reader', value: (s, t) => t(`settings.font.${s.font}`), page: () => <ReaderPage /> },
+    { id: 'import', icon: 'link', title: 'settings.import', page: () => <ImportPage /> },
   ],
-  [{ id: 'storage', icon: 'drive', tile: '#8c93ab, #5b6178', title: 'settings.storage', page: () => <StoragePage /> }],
+  [{ id: 'storage', icon: 'drive', title: 'settings.storage', page: () => <StoragePage /> }],
 ];
 
 /** The settings: a list of pages, each with a few choices. */
@@ -102,7 +99,6 @@ export function SettingsPage({ page }: { page?: string }) {
                 <SettingsLink
                   href={`#/settings/${x.id}`}
                   icon={x.icon}
-                  tile={x.tile}
                   name={t(x.title)}
                   value={x.id === 'storage' && storage ? formatBytes(storage.usage) : x.value?.(s, t)}
                 />
@@ -110,7 +106,7 @@ export function SettingsPage({ page }: { page?: string }) {
             ))}
           {group[0].id === 'storage' && (
             <li>
-              <SettingsLink href="#/log" icon="list" tile="#8c93ab, #5b6178" name={t('log.title')} />
+              <SettingsLink href="#/log" icon="list" name={t('log.title')} />
             </li>
           )}
         </ul>
@@ -120,12 +116,10 @@ export function SettingsPage({ page }: { page?: string }) {
   );
 }
 
-function SettingsLink({ href, icon, tile, name, value }: { href: string; icon: IconName; tile: string; name: string; value?: string }) {
+function SettingsLink({ href, icon, name, value }: { href: string; icon: IconName; name: string; value?: string }) {
   return (
-    <a className="list-row settings-link" href={href}>
-      <span className="tile-icon" style={{ '--tile': `linear-gradient(145deg, ${tile})` } as CSSProperties}>
-        <Icon name={icon} size={19} />
-      </span>
+    <a className="list-row go-row settings-link" href={href}>
+      <Icon name={icon} size={23} />
       <span>{name}</span>
       <span className="settings-value">{value}</span>
       <Icon name="forward" size={18} />
@@ -173,7 +167,7 @@ function AiLink() {
   return (
     <ul className="list">
       <li>
-        <SettingsLink href="#/settings/ai" icon="sparkles" tile="#c45cf2, #8a2be2" name={t('settings.llm')} value={LLM_PRESETS.find((p) => p.id === s.llm.preset)?.label.replace(/\s*\(.*\)$/, '')} />
+        <SettingsLink href="#/settings/ai" icon="chip" name={t('settings.llm')} value={LLM_PRESETS.find((p) => p.id === s.llm.preset)?.label.replace(/\s*\(.*\)$/, '')} />
       </li>
     </ul>
   );

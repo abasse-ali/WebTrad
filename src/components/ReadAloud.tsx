@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
 import { castOf, isNarrator, resetVoices, roleOf, updateMember } from '../lib/cast';
 import { logInfo } from '../lib/log';
@@ -46,7 +46,7 @@ import {
   voicesFor,
   type VoiceInfo,
 } from '../lib/voices';
-import { hueOf } from './Cover';
+import { initial } from './Cover';
 import { Icon } from './Icon';
 import { Range } from './Range';
 import { Sheet } from './Sheet';
@@ -898,7 +898,6 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
     : null;
   // A bubble with several tails: everyone saying it.
   const who = now && one ? [one, ...(now.bubble.chorus ?? []).map(nameOf)].join(' & ') : one;
-  const hue = now ? hueOf(now.key) : 0;
 
   const label = who ?? t('reader.voice.on');
 
@@ -920,9 +919,9 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
   }
 
   const reading = state === 'play';
-  /** Who speaks: the first letter of their name on their colour, a book for the narrator. */
+  /** Who speaks: the first letter of their name, a book for the narrator. */
   const face = (
-    <span className="voice-face" style={{ '--hue': hue } as CSSProperties} aria-hidden="true">
+    <span className="voice-face" aria-hidden="true">
       {reading && status ? (
         <span className="spinner" />
       ) : !now || now.key === '' ? (
@@ -930,7 +929,7 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
       ) : now.key.startsWith('?') ? (
         <Icon name="chat" size={folded ? 19 : 24} />
       ) : (
-        [...label][0]?.toLocaleUpperCase()
+        initial(label)
       )}
     </span>
   );
@@ -938,7 +937,7 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
 
   return (
     <>
-      {now && reading && <div ref={mark} className="voice-mark" style={{ '--hue': hue } as CSSProperties} aria-hidden="true" />}
+      {now && reading && <div ref={mark} className="voice-mark" aria-hidden="true" />}
       <div className="voice-panel" ref={panel} onPointerDown={() => setTouches((n) => n + 1)}>
         {notice && (
           <button className="voice-notice" onClick={() => setNotice(null)} title={t('common.close')}>
@@ -1025,7 +1024,7 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
  */
 function CastDialog({
   chapter,
-  voices: initial,
+  voices: given,
   onClose,
   onPause,
 }: {
@@ -1035,12 +1034,12 @@ function CastDialog({
   onPause: () => void;
 }) {
   const t = useT();
-  const [voices, setVoices] = useState(initial);
+  const [voices, setVoices] = useState(given);
   const [cast, setCast] = useState(() => castOf(chapter.title));
   const refresh = () => setCast(castOf(chapter.title));
   useEffect(() => {
     onPause();
-    if (initial.length === 0) void loadVoices().then((all) => setVoices(voicesFor(all, chapter.targetLang)));
+    if (given.length === 0) void loadVoices().then((all) => setVoices(voicesFor(all, chapter.targetLang)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const hear = (key: string, gender: 'male' | 'female' | undefined, label: string) => {
@@ -1074,8 +1073,10 @@ function CastDialog({
       {members.length === 0 && <p className="muted">{t('reader.voice.cast.empty')}</p>}
       <ul className="cast-list">
         {members.map((m) => (
-          <li key={m.key} style={{ '--hue': hueOf(m.key) } as CSSProperties}>
-            <span className="voice-dot" />
+          <li key={m.key}>
+            <span className="voice-dot" aria-hidden="true">
+              {initial(m.label)}
+            </span>
             <span className="cast-name" title={m.label}>
               {m.label}
             </span>

@@ -198,7 +198,7 @@ export function AddSheet({ initialTab = 'url', onClose }: { initialTab?: AddTab;
               <Icon name="back" size={22} />
             </button>
             <button className="btn primary big" disabled={!layout || busy} onClick={() => void start()}>
-              {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="sparkles" size={20} />} {t('add.start')}
+              {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="translate" size={20} />} {t('add.start')}
             </button>
           </>
         }

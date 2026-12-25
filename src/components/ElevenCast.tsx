@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
 import { castOf, isNarrator, resetVoices, updateMember, type CastMember } from '../lib/cast';
 import { NARRATOR, accountCredits, accountVoices, forgetAccountVoices, sampleAudio, voiceOf } from '../lib/dub';
@@ -15,7 +15,7 @@ import {
 import { getSettings } from '../lib/settings';
 import { decode, playEffect, unlockStage } from '../lib/stage';
 import type { Chapter } from '../lib/types';
-import { hueOf } from './Cover';
+import { initial } from './Cover';
 import { Icon } from './Icon';
 import { Sheet } from './Sheet';
 
@@ -90,8 +90,10 @@ export function ElevenCast({ chapter, onClose, onPause }: { chapter: Chapter; on
       >
         <ul className="cast-list eleven-cast">
           {members.map((m) => (
-            <li key={m.key} style={{ '--hue': hueOf(m.key) } as CSSProperties}>
-              <span className="voice-dot" />
+            <li key={m.key}>
+              <span className="voice-dot" aria-hidden="true">
+                {m.key === NARRATOR ? <Icon name="book" size={18} /> : initial(m.label)}
+              </span>
               <span className="cast-name" title={m.label}>
                 {m.key === NARRATOR ? t('reader.voice.narrator') : m.label}
                 {m.voiceDesc && <small className="muted cast-desc">{m.voiceDesc}</small>}
@@ -324,7 +326,7 @@ export function VoicePicker({
             </label>
             <p className="muted small">{t('eleven.design.hint')}</p>
             <button className="btn primary wide" disabled={loading || description.trim().length < 10} onClick={() => void run(async () => setDesigns((await designVoices(key, description)).previews))}>
-              <Icon name="sparkles" size={19} /> {t('eleven.design.go')}
+              <Icon name="voice" size={19} /> {t('eleven.design.go')}
             </button>
             <ul className="voice-results">
               {designs?.map((d, i) => (

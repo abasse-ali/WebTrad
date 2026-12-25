@@ -11,7 +11,7 @@ import { quickImport } from '../lib/quick';
 import { groupBySeries, seriesOf } from '../lib/series';
 import type { Chapter } from '../lib/types';
 import { navigate } from '../router';
-import { Cover, CoverGlow } from './Cover';
+import { Cover } from './Cover';
 import { CoverDialog } from './CoverDialog';
 import { Icon } from './Icon';
 import { chapterState, removeChapters, seriesCover } from './Library';
@@ -83,7 +83,6 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
 
   return (
     <>
-      <CoverGlow src={cover} />
       <div className="series-top">
         <a className="round-btn" href="#/" aria-label={t('reader.back')}>
           <Icon name="back" size={22} />

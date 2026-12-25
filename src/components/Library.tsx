@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useT, type MessageKey } from '../i18n';
 import { useChapters } from '../hooks';
 import { deleteChapter } from '../lib/db';
@@ -10,10 +10,11 @@ import { useSettings } from '../lib/settings';
 import type { Chapter } from '../lib/types';
 import { HelpSheet, type AddTab } from './AddSheet';
 import { BACKUP_LINK } from './BackupPanel';
-import { Cover, CoverGlow } from './Cover';
+import { Cover } from './Cover';
 import { CoverDialog } from './CoverDialog';
 import { Icon, type IconName } from './Icon';
 import { ActionSheet } from './Sheet';
+import { StartArt } from './StartArt';
 
 type Sort = 'recent' | 'title';
 const SORT_KEY = 'webtrad.librarySort';
@@ -70,10 +71,10 @@ export function chapterState(
 }
 
 /** The ways to bring a first chapter in. */
-const STARTS: { id: AddTab; icon: IconName; tile: string; title: MessageKey; text: MessageKey }[] = [
-  { id: 'url', icon: 'link', tile: '', title: 'start.link', text: 'start.link.text' },
-  { id: 'images', icon: 'image', tile: 'linear-gradient(145deg, #ff9a7b, #e8437f)', title: 'start.images', text: 'start.images.text' },
-  { id: 'file', icon: 'folder', tile: 'linear-gradient(145deg, #63b8ff, #4467e0)', title: 'start.file', text: 'start.file.text' },
+const STARTS: { id: AddTab; icon: IconName; title: MessageKey; text: MessageKey }[] = [
+  { id: 'url', icon: 'link', title: 'start.link', text: 'start.link.text' },
+  { id: 'images', icon: 'image', title: 'start.images', text: 'start.images.text' },
+  { id: 'file', icon: 'folder', title: 'start.file', text: 'start.file.text' },
 ];
 
 export function Library({ onAdd }: { onAdd: (tab: AddTab) => void }) {
@@ -139,17 +140,15 @@ export function Library({ onAdd }: { onAdd: (tab: AddTab) => void }) {
         <StartArt />
         <h1>{t('start.title')}</h1>
         <p className="muted">{t('start.text')}</p>
-        <div className="start-options">
-          {STARTS.map((s, i) => (
-            <button key={s.id} className={`start-option ${i === 0 ? 'main' : ''}`} onClick={() => onAdd(s.id)}>
-              <span className="start-icon" style={s.tile ? ({ '--tile': s.tile } as CSSProperties) : undefined}>
-                <Icon name={s.icon} size={26} />
-              </span>
-              <span className="start-text">
+        <div className="list">
+          {STARTS.map((s) => (
+            <button key={s.id} className="list-row go-row" onClick={() => onAdd(s.id)}>
+              <Icon name={s.icon} size={24} />
+              <span className="list-text">
                 <strong>{t(s.title)}</strong>
-                <span className="muted">{t(s.text)}</span>
+                <small>{t(s.text)}</small>
               </span>
-              <Icon name="forward" size={20} />
+              <Icon name="forward" size={18} />
             </button>
           ))}
         </div>
@@ -178,14 +177,8 @@ export function Library({ onAdd }: { onAdd: (tab: AddTab) => void }) {
 
   return (
     <>
-      <CoverGlow src={hero?.cover} />
       <header className="screen-head">
-        <div>
-          <span className="brand">
-            <img src="./icon.svg" alt="" width={24} height={24} /> WebTrad
-          </span>
-          <h1>{t('library.title')}</h1>
-        </div>
+        <h1>{t('library.title')}</h1>
         <div className="glass-group">
           <button
             className={`icon-btn ${searching ? 'on' : ''}`}
@@ -223,23 +216,27 @@ export function Library({ onAdd }: { onAdd: (tab: AddTab) => void }) {
         </p>
       )}
 
+      {hero && heroSeries && !searching && <h2 className="hero-head">{t(hero.label)}</h2>}
       {hero && heroSeries && !searching && (
         <a className="hero" href={`#/read/${encodeURIComponent(hero.chapter.id)}`}>
-          <span className="hero-bg">{hero.cover && <img src={hero.cover} alt="" />}</span>
+          <span className="hero-cover">
+            <Cover src={hero.cover} name={heroSeries.name} />
+          </span>
           <span className="hero-text">
-            <small>{t(hero.label)}</small>
             <strong>{heroSeries.name}</strong>
-            <span>{heroSeries.number !== null ? t('library.series.chapter', { number: heroSeries.number }) : hero.chapter.title}</span>
+            <span>
+              {heroSeries.number !== null ? t('library.series.chapter', { number: heroSeries.number }) : hero.chapter.title}
+              {hero.ratio > 0.01 && ` · ${Math.round(hero.ratio * 100)} %`}
+            </span>
             {hero.ratio > 0.01 && (
               <span className="bar" aria-hidden="true">
                 <span style={{ transform: `scaleX(${Math.max(0.04, hero.ratio)})` }} />
               </span>
             )}
             <span className="hero-go">
-              <Icon name="play" size={18} /> {t(hero.label === 'library.upNext' ? 'library.open' : 'library.continue')}
+              <Icon name="play" size={17} /> {t(hero.label === 'library.upNext' ? 'library.open' : 'library.continue')}
             </span>
           </span>
-          {hero.cover && <img className="hero-cover" src={hero.cover} alt="" />}
         </a>
       )}
 
@@ -342,25 +339,8 @@ function SeriesTile({
         <span className="cover-meta">{parts.filter(Boolean).join(' · ')}</span>
       </a>
       <button className="cover-more" onClick={onMore} aria-label={`${t('reader.menu')} – ${name}`}>
-        <Icon name="more" size={18} />
+        <Icon name="more" size={21} />
       </button>
     </li>
-  );
-}
-
-/** Three covers fanned out, each saying hello in another language. */
-function StartArt() {
-  return (
-    <div className="start-art" aria-hidden="true">
-      <span className="art-card left">
-        <span className="art-hello">안녕!</span>
-      </span>
-      <span className="art-card right">
-        <span className="art-hello">こんにちは</span>
-      </span>
-      <span className="art-card middle">
-        <span className="art-hello">Bonjour !</span>
-      </span>
-    </div>
   );
 }
