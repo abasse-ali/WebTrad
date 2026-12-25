@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { joinStrokes } from '../src/lib/fill';
 import { heal } from '../src/lib/heal';
 import type { Pixels } from '../src/lib/imageproc';
 
@@ -100,5 +101,69 @@ describe('what is behind the letters, drawn again', () => {
     const px = page(30, 20, () => 200);
     expect(heal(px, { x: 0, y: 0, w: 30, h: 20 }, new Uint8Array(600).fill(1))).toBeNull();
     expect(heal(px, { x: 0, y: 0, w: 30, h: 20 }, new Uint8Array(600))).toBeNull();
+  });
+});
+
+/** The strokes joined under a word: how much of them came back, and how far what was drawn is from the drawing. */
+function joined(at: Paint, hole = word(220, 120), w = 220, h = 120): { back: number; off: number; drawn: Uint8Array | null } {
+  const clean = page(w, h, at);
+  const rgb = new Float32Array(w * h * 3);
+  for (let p = 0; p < hole.length; p++) for (let k = 0; k < 3; k++) rgb[p * 3 + k] = hole[p] ? 0 : clean.data[p * 4 + k];
+  const drawn = joinStrokes({ w, h, rgb, hole });
+  if (!drawn) return { back: 0, off: 0, drawn };
+  let ink = 0;
+  let back = 0;
+  let off = 0;
+  let n = 0;
+  for (let p = 0; p < hole.length; p++) {
+    if (!hole[p]) {
+      // Only under the letters.
+      expect(drawn[p]).toBe(0);
+      continue;
+    }
+    const dark = clean.data[p * 4] < 120;
+    if (dark) ink++;
+    if (!drawn[p]) continue;
+    n++;
+    off += Math.abs(rgb[p * 3] - clean.data[p * 4]);
+    if (dark && rgb[p * 3] < 150) back++;
+  }
+  return { back: ink > 0 ? back / ink : 1, off: off / Math.max(1, n), drawn };
+}
+
+/** A stroke `t` pixels thick from one side of the page to the other, its middle at `y0` on the left, `slope` down each pixel: how much of a pixel it covers. */
+const stroke = (y0: number, slope: number, t = 2) => (x: number, y: number) => Math.max(0, Math.min(1, t / 2 + 0.5 - Math.abs(y - y0 - slope * x) / Math.hypot(1, slope)));
+
+/** Strokes of ink on paper. */
+const inked = (...lines: ((x: number, y: number) => number)[]): Paint => (x, y) => 238 - 208 * Math.max(...lines.map((l) => l(x, y)));
+
+describe('strokes joined under the letters', () => {
+  it('goes on with speed lines, each with itself', () => {
+    const { back, off } = joined(inked(stroke(28, 0.12), stroke(39, 0.13, 3), stroke(45, 0.115), stroke(58, 0.12, 2.4), stroke(66, 0.105)));
+    expect(back).toBeGreaterThan(0.75);
+    expect(off).toBeLessThan(20);
+  });
+
+  it('goes on with two strokes that cross under them', () => {
+    const block = new Uint8Array(220 * 120).map((_, p) => (Math.abs((p % 220) - 110) < 36 && Math.abs(Math.floor(p / 220) - 60) < 20 ? 1 : 0));
+    const { back, off } = joined(inked(stroke(16, 0.4, 3), stroke(106, -0.42, 3)), block);
+    expect(back).toBeGreaterThan(0.85);
+    // (Where they cross, one goes over the other.)
+    expect(off).toBeLessThan(34);
+  });
+
+  it('follows a hair that bends', () => {
+    const hair = (x: number, y: number) => Math.max(0, Math.min(1, 1.9 - Math.abs(y - 52 - ((x - 110) / 34) ** 2 * 2)));
+    const { back, off } = joined(inked(hair));
+    expect(back).toBeGreaterThan(0.6);
+    expect(off).toBeLessThan(20);
+  });
+
+  it('draws nothing where nothing goes under them', () => {
+    expect(joined(() => 240).drawn).toBeNull();
+    expect(joined((x, y) => [60 + x * 0.5, 90 + y * 0.6, 190]).drawn).toBeNull();
+    // A stroke that stops beside the word leads nowhere.
+    const short = stroke(56, 0);
+    expect(joined(inked((x, y) => (x < 44 ? short(x, y) : 0))).drawn).toBeNull();
   });
 });

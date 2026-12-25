@@ -910,3 +910,332 @@ export function fillPlain(l: Piece): boolean {
   evenOut(l);
   return true;
 }
+
+// --- strokes joined again ---
+
+/** The end of a stroke, or of the edge of a shape, that goes under the letters. */
+interface End {
+  x: number;
+  y: number;
+  /** Where it goes, into the hole. */
+  dx: number;
+  dy: number;
+  /** Across it, towards its lighter side. */
+  nx: number;
+  ny: number;
+  /** Its colours across it, from the darker side to the lighter one, `STEP` pixels apart. */
+  across: Float32Array;
+  /** How strong it is: the lighter side against the darker one. */
+  strong: number;
+}
+
+/** How far on both sides of a stroke its colours are kept, and how closely. */
+const WIDE = 4;
+const STEP = 0.5;
+const SIDES = (2 * WIDE) / STEP + 1;
+
+/** How many pixels of a stroke are seen before it goes under the letters, at least. */
+const SEEN = 4;
+
+/** How far each pixel of the drawing is from the hole, up to `most`. */
+function fromHole({ w, h, hole }: Piece, most: number): Float32Array {
+  const far = depths({ w, h, rgb: new Float32Array(0), hole: hole.map((v) => 1 - v) });
+  for (let p = 0; p < far.length; p++) if (far[p] > most) far[p] = most;
+  return far;
+}
+
+/** The ends of the strokes and of the edges around the hole. */
+function endsAround(l: Piece, lum: Float32Array): End[] {
+  const { w, h, rgb, hole } = l;
+  const far = fromHole(l, 12);
+  const R = 6;
+  const near = Float32Array.from({ length: (2 * R + 1) ** 2 }, (_, k) => Math.exp(-(((k % (2 * R + 1)) - R) ** 2 + (Math.floor(k / (2 * R + 1)) - R) ** 2) / (2 * 3 * 3)));
+  /** The slope of the light at a pixel whose neighbours are all known. */
+  const slope = (x: number, y: number): [number, number] | null => {
+    if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) return null;
+    const p = y * w + x;
+    if (hole[p] || hole[p - 1] || hole[p + 1] || hole[p - w] || hole[p + w]) return null;
+    return [(lum[p + 1] - lum[p - 1]) / 2, (lum[p + w] - lum[p - w]) / 2];
+  };
+  const sx = new Float32Array(w * h);
+  const sy = new Float32Array(w * h);
+  const ok = new Uint8Array(w * h);
+  for (let y = 1; y < h - 1; y++)
+    for (let x = 1; x < w - 1; x++) {
+      if (far[y * w + x] > 10) continue;
+      const s = slope(x, y);
+      if (!s) continue;
+      const p = y * w + x;
+      sx[p] = s[0];
+      sy[p] = s[1];
+      ok[p] = 1;
+    }
+  const at = (v: Float32Array, x: number, y: number, k = 0, n = 1): number => {
+    const x0 = Math.max(0, Math.min(w - 2, Math.floor(x)));
+    const y0 = Math.max(0, Math.min(h - 2, Math.floor(y)));
+    const fx = Math.max(0, Math.min(1, x - x0));
+    const fy = Math.max(0, Math.min(1, y - y0));
+    const p = y0 * w + x0;
+    return (v[p * n + k] * (1 - fx) + v[(p + 1) * n + k] * fx) * (1 - fy) + (v[(p + w) * n + k] * (1 - fx) + v[(p + w + 1) * n + k] * fx) * fy;
+  };
+  const known = (x: number, y: number): boolean => {
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) return false;
+    const p = y0 * w + x0;
+    return !hole[p] && !hole[p + 1] && !hole[p + w] && !hole[p + w + 1];
+  };
+  const inHole = (x: number, y: number): boolean => {
+    const xx = Math.round(x);
+    const yy = Math.round(y);
+    return xx >= 0 && yy >= 0 && xx < w && yy < h && hole[yy * w + xx] === 1;
+  };
+  const out: End[] = [];
+  for (let y = 2; y < h - 2; y++)
+    for (let x = 2; x < w - 2; x++) {
+      const p = y * w + x;
+      if (far[p] <= 1.2 || far[p] > 2.6 || !ok[p]) continue;
+      const here = Math.hypot(sx[p], sy[p]);
+      if (here < 3) continue;
+      // The way the light changes the most around, and how much that is the same everywhere.
+      let a = 0;
+      let b = 0;
+      let c = 0;
+      for (let yy = Math.max(0, y - R); yy <= Math.min(h - 1, y + R); yy++)
+        for (let xx = Math.max(0, x - R); xx <= Math.min(w - 1, x + R); xx++) {
+          const q = yy * w + xx;
+          if (!ok[q]) continue;
+          const f = near[(yy - y + R) * (2 * R + 1) + xx - x + R];
+          a += f * sx[q] * sx[q];
+          b += f * sx[q] * sy[q];
+          c += f * sy[q] * sy[q];
+        }
+      const turn = 0.5 * Math.atan2(2 * b, a - c);
+      const spread = Math.sqrt((a - c) ** 2 + 4 * b * b);
+      if (spread < (a + c) * 0.6) continue;
+      let nx = Math.cos(turn);
+      let ny = Math.sin(turn);
+      const rise = sx[p] * nx + sy[p] * ny;
+      if (rise < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      const steep = Math.abs(rise);
+      if (steep < here * 0.8) continue;
+      // The steepest place across the stroke, and nothing steeper beside it on the same slope.
+      // (Seen a little further back along it, where all of it is known.)
+      const beside = (d: number) => {
+        let sum = 0;
+        let n = 0;
+        for (const way of [1, -1])
+          for (let back = 0; back <= 3; back++) {
+            const xx = x + nx * d - ny * way * back;
+            const yy = y + ny * d + nx * way * back;
+            const q = Math.floor(yy) * w + Math.floor(xx);
+            if (xx < 1 || yy < 1 || xx >= w - 2 || yy >= h - 2 || !ok[q] || !ok[q + 1] || !ok[q + w] || !ok[q + w + 1]) continue;
+            sum += at(sx, xx, yy) * nx + at(sy, xx, yy) * ny;
+            n++;
+          }
+        return n > 1 ? sum / n : null;
+      };
+      const [l1, m1, r1] = [beside(-1), beside(0), beside(1)];
+      if (l1 === null || m1 === null || r1 === null || l1 > m1 || r1 >= m1) continue;
+      const bend = l1 - 2 * m1 + r1;
+      const off = bend < 0 ? Math.max(-0.7, Math.min(0.7, (0.5 * (l1 - r1)) / bend)) : 0;
+      const ex = x + nx * off;
+      const ey = y + ny * off;
+      for (const way of [1, -1]) {
+        const dx = -ny * way;
+        const dy = nx * way;
+        // (Aslant, it goes on a little before it gets there.)
+        let to = 1;
+        while (to < 8 && !inHole(ex + dx * to, ey + dy * to)) to += 0.5;
+        if (to >= 8 || !inHole(ex + dx * (to + 1.5), ey + dy * (to + 1.5))) continue;
+        // Its colours across it, on what is known behind the end.
+        const across = new Float32Array(SIDES * 3);
+        const have = new Uint8Array(SIDES);
+        for (let k = 0; k < SIDES; k++) {
+          const m = k * STEP - WIDE;
+          let n = 0;
+          for (let back = -0.5; back <= 6; back += 1) {
+            const xx = ex + nx * m - dx * back;
+            const yy = ey + ny * m - dy * back;
+            if (!known(xx, yy)) {
+              if (n > 0) break;
+              continue;
+            }
+            for (let i = 0; i < 3; i++) across[k * 3 + i] += at(rgb, xx, yy, i, 3);
+            n++;
+          }
+          if (n < 2) continue;
+          for (let i = 0; i < 3; i++) across[k * 3 + i] /= n;
+          have[k] = n;
+        }
+        const mid = (SIDES - 1) / 2;
+        const close = Math.round(1.5 / STEP);
+        // (Between two letters too little of it is seen to say where it goes.)
+        let whole = true;
+        for (let k = mid - close; k <= mid + close; k++) if (have[k] < SEEN) whole = false;
+        if (!whole) continue;
+        for (const s of [-1, 1])
+          for (let k = mid; k >= 0 && k < SIDES; k += s) if (!have[k]) for (let i = 0; i < 3; i++) across[k * 3 + i] = across[(k - s) * 3 + i];
+        const light = (k: number) => across[k * 3] * 0.299 + across[k * 3 + 1] * 0.587 + across[k * 3 + 2] * 0.114;
+        const strong = light(mid + close) - light(mid - close);
+        if (strong < 9) continue;
+        out.push({ x: ex, y: ey, dx, dy, nx, ny, across, strong });
+      }
+    }
+  return out;
+}
+
+/** The curve from one end to the other, going out of each the way it goes in: its place at `t`, from 0 to 1. */
+function between(a: End, b: End, long: number, t: number): [number, number] {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const h0 = 2 * t3 - 3 * t2 + 1;
+  const h1 = (t3 - 2 * t2 + t) * long;
+  const h2 = 3 * t2 - 2 * t3;
+  const h3 = (t2 - t3) * long;
+  return [h0 * a.x + h1 * a.dx + h2 * b.x + h3 * b.dx, h0 * a.y + h1 * a.dy + h2 * b.y + h3 * b.dy];
+}
+
+/** Whether the way from `a` to `b` cuts the one from `c` to `d` though they go nearly the same way. */
+function crossing(a: End, b: End, c: End, d: End): boolean {
+  const [x1, y1, x2, y2] = [b.x - a.x, b.y - a.y, d.x - c.x, d.y - c.y];
+  const turn = x1 * y2 - y1 * x2;
+  if (Math.abs(turn) > 0.34 * Math.hypot(x1, y1) * Math.hypot(x2, y2) || Math.abs(turn) < 1e-6) return false;
+  const s = ((c.x - a.x) * y2 - (c.y - a.y) * x2) / turn;
+  const t = ((c.x - a.x) * y1 - (c.y - a.y) * x1) / turn;
+  return s > 0 && s < 1 && t > 0 && t < 1;
+}
+
+/**
+ * Draws again the strokes and the edges that go under the letters and come out
+ * on the other side: a speed line, a hair, a sword, the rim of a cape. Each
+ * end around the hole is joined with the one it goes to, when it is one of
+ * the same stroke. Gives the pixels drawn (1), null without any.
+ */
+export function joinStrokes(l: Piece): Uint8Array | null {
+  const { w, h, rgb, hole } = l;
+  const size = w * h;
+  const lum = new Float32Array(size);
+  for (let p = 0; p < size; p++) lum[p] = rgb[p * 3] * 0.299 + rgb[p * 3 + 1] * 0.587 + rgb[p * 3 + 2] * 0.114;
+  const ends = endsAround(l, lum);
+  const pairs: { a: number; b: number; cost: number; long: number }[] = [];
+  for (let i = 0; i < ends.length; i++) {
+    const a = ends[i];
+    for (let j = i + 1; j < ends.length; j++) {
+      const b = ends[j];
+      // Going one towards the other, the same side lighter.
+      const facing = -(a.dx * b.dx + a.dy * b.dy);
+      if (facing < 0.86 || a.nx * b.nx + a.ny * b.ny < 0.86) continue;
+      const x = b.x - a.x;
+      const y = b.y - a.y;
+      const long = x * a.dx + y * a.dy;
+      if (long < 3 || long > 260) continue;
+      const off1 = Math.abs(x * a.nx + y * a.ny);
+      const off2 = Math.abs(x * b.nx + y * b.ny);
+      const room = 1.2 + long * 0.13;
+      if (off1 > room || off2 > room) continue;
+      const ratio = Math.min(a.strong, b.strong) / Math.max(a.strong, b.strong);
+      if (ratio < 0.45) continue;
+      // The same colours across.
+      let ma = 0;
+      let mb = 0;
+      for (let k = 0; k < a.across.length; k++) {
+        ma += a.across[k];
+        mb += b.across[k];
+      }
+      ma /= a.across.length;
+      mb /= b.across.length;
+      let both = 0;
+      let one = 0;
+      let two = 0;
+      for (let k = 0; k < SIDES; k++) {
+        const f = Math.exp(-((k * STEP - WIDE) ** 2) / 8);
+        for (let c = k * 3; c < k * 3 + 3; c++) {
+          const p = a.across[c] - ma;
+          const q = b.across[c] - mb;
+          both += f * p * q;
+          one += f * p * p;
+          two += f * q * q;
+        }
+      }
+      const alike = both / Math.sqrt(one * two + 1e-6);
+      if (alike < 0.7) continue;
+      const bent = (off1 + off2) / (1 + long * 0.04);
+      pairs.push({ a: i, b: j, long, cost: bent * bent * 0.5 + (1 - facing) * 12 + (1 - alike) * 8 + (1 - ratio) * 2 + long * 0.01 });
+    }
+  }
+  pairs.sort((p, q) => p.cost - q.cost);
+  const used = new Uint8Array(ends.length);
+  const done: [End, End][] = [];
+  const best = new Float32Array(size).fill(WIDE);
+  const drawn = new Uint8Array(size);
+  let some = false;
+  for (const { a: i, b: j, long } of pairs) {
+    if (used[i] || used[j]) continue;
+    const [a, b] = [ends[i], ends[j]];
+    const reach = Math.hypot(b.x - a.x, b.y - a.y);
+    const steps = Math.ceil(reach * 2);
+    // On the way: hardly anything but the hole; where the drawing is known, it goes on there too.
+    let open = 0;
+    let wrong = 0;
+    const mid = (SIDES - 1) / 2;
+    for (let n = 1; n < steps; n++) {
+      const [x, y] = between(a, b, long, n / steps);
+      const p = Math.round(y) * w + Math.round(x);
+      if (x < 0 || y < 0 || x > w - 1 || y > h - 1) wrong += steps;
+      else if (!hole[p]) {
+        open++;
+        let v = 0;
+        for (let c = 0; c < 3; c++) v += Math.abs(rgb[p * 3 + c] - (a.across[mid * 3 + c] * (1 - n / steps) + b.across[mid * 3 + c] * (n / steps)));
+        if (v / 3 > Math.max(18, Math.min(a.strong, b.strong) * 0.5)) wrong++;
+      }
+    }
+    if (open > steps * 0.6 || wrong > Math.max(2, open * 0.3)) continue;
+    // Strokes going the same way do not cross: one of the two would be joined with its neighbour.
+    if (done.some(([c, d]) => crossing(a, b, c, d))) continue;
+    done.push([a, b]);
+    used[i] = used[j] = 1;
+    // The ends right beside these are of the same edge.
+    for (let k = 0; k < ends.length; k++) {
+      const e = ends[k];
+      for (const o of [a, b]) if (Math.abs(e.x - o.x) + Math.abs(e.y - o.y) < 1.8 && e.nx * o.nx + e.ny * o.ny > 0.8 && e.dx * o.dx + e.dy * o.dy > 0.8) used[k] = 1;
+    }
+    let [px, py] = between(a, b, long, 0);
+    for (let n = 1; n <= steps; n++) {
+      const t = n / steps;
+      const [x, y] = between(a, b, long, t);
+      const go = Math.hypot(x - px, y - py) || 1;
+      let nx = -(y - py) / go;
+      let ny = (x - px) / go;
+      if (nx * a.nx + ny * a.ny < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      [px, py] = [x, y];
+      for (let m = -WIDE + 1; m <= WIDE - 1; m += STEP) {
+        const xx = Math.round(x + nx * m);
+        const yy = Math.round(y + ny * m);
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const p = yy * w + xx;
+        if (!hole[p]) continue;
+        const off = (xx - x) * nx + (yy - y) * ny;
+        if (Math.abs(off) >= best[p] || Math.abs(off) > WIDE - 1) continue;
+        best[p] = Math.abs(off);
+        drawn[p] = 1;
+        some = true;
+        const k = (off + WIDE) / STEP;
+        const k0 = Math.min(SIDES - 2, Math.floor(k));
+        const f = k - k0;
+        for (let c = 0; c < 3; c++) {
+          const u = a.across[k0 * 3 + c] * (1 - f) + a.across[(k0 + 1) * 3 + c] * f;
+          const v = b.across[k0 * 3 + c] * (1 - f) + b.across[(k0 + 1) * 3 + c] * f;
+          rgb[p * 3 + c] = u * (1 - t) + v * t;
+        }
+      }
+    }
+  }
+  return some ? drawn : null;
+}
