@@ -55,8 +55,7 @@ export function App() {
     return (
       <>
         <Reader key={route.id} id={route.id} />
-        <QuickStatus />
-        <BatchStatus />
+        <QuickStatus quiet />
       </>
     );
   }

@@ -395,6 +395,8 @@ export interface TextLook {
   outlineColor?: string;
   /** Its thickness, as a share of the size of the letters. */
   outlineWidth?: number;
+  /** It is a glow: how far it fades around the letters, as a share of their size. */
+  glow?: number;
 }
 
 /**

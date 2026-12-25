@@ -3,7 +3,7 @@ import type { MessageKey } from '../i18n';
 import { getChapter, getPage, getPages, patchChapter, patchPage, resetStalePages, uid } from './db';
 import { bitmapPixels, context2d, createCanvas, decodeImage, pixelsToCanvas, type DecodedImage } from './image';
 import { cleanBubble, cleanPaper, contrastColor, luminance, detectAllBubbles, enclosingBubble, boxSkew, boxSlant, findBareText, findCries, findTextBlocks, fitShift, growToLetters, growToText, innerBox, letterColor, letterHeight, letterHeightByEdges, negative, opposite, paperShape, plainAround, plainPaper, toHex, trimStrokes, maskedCrop, meanLuminance, regionFill, snapToText, type BubbleRegion, type Pixels } from './imageproc';
-import { eraseLetters, findLetters, type Letters } from './letters';
+import { eraseLetters, findLetters, lettersKept, underLetters, type Letters } from './letters';
 import { otherTabIsProcessing, setProcessing } from './keepalive';
 import {
   awayFrom,
@@ -1292,6 +1292,32 @@ export async function visionPage(
         Object.assign(box, { x: g.x / scale, y: g.y / scale, w: g.w / scale, h: g.h / scale });
       }
     }
+    // The letters one by one, when they are found: a whole line is taller
+    // than its capitals with a comma, a "Q" or brackets in it, and the
+    // translation was then lettered bigger than the other bubbles.
+    let own = t.letters ?? null;
+    if (region && ink && !vertical && !own) {
+      const elsewhere = kept.flatMap((k) => (k !== t && (k.block || k.letters) ? [k.letters?.box ?? toPx(k.block!)] : []));
+      own = findLetters(px, ink, f.text, elsewhere);
+      // Only a part of the text was taken for its lettering (the other line,
+      // on a shaded or toned part of the bubble, stayed in English): looked
+      // for where the text was read.
+      if ((!own || own.score < 0.8) && t.model) {
+        const wider = findLetters(px, toPx(t.model), f.text, elsewhere);
+        if (wider && wider.score > (own?.score ?? 0)) own = wider;
+      }
+    }
+    // The shape found holds a part of the text only (the light half of a
+    // shaded bubble), or has it on its very side (the white of a burst joined
+    // to the outline of the letters written over its speed lines): it is no
+    // shape for it.
+    const aside = (b: Box, r: BubbleRegion) => Math.abs(b.y + b.h / 2 - r.y - r.h / 2) > r.h * 0.3 || Math.abs(b.x + b.w / 2 - r.x - r.w / 2) > r.w * 0.3;
+    if (region && own && own.score >= 0.8 && ((own.lines.length > 1 && own.lines.some((line) => shareInShape(line, region!, 1) < 0.5)) || (siblings.length === 0 && aside(own.box, region)))) {
+      region = undefined;
+      ink = null;
+      t.letters = own;
+      Object.assign(box, toPageBox(own.box));
+    }
     // A bubble (or a blank stretch of paper taken for one) with no lettering
     // at all: the model made the text up, often a line continuing the story
     // so far. It was lettered over blank paper.
@@ -1312,12 +1338,8 @@ export async function visionPage(
       // Capitals are about 0.7 of the font size and the layout may go up
       // to 1.2 times this size: the translation ends up as big as the original.
       let letters = letterHeight(page, ink, region.tinted) / scale;
-      // The letters one by one, when they are found: a whole line is taller
-      // than its capitals with a comma, a "Q" or brackets in it, and the
-      // translation was then lettered bigger than the other bubbles.
-      const own = t.letters ?? findLetters(px, ink, f.text, beside.flatMap((k) => (k.block ? [toPx(k.block)] : [])));
       const sure = own !== null && own.score >= 0.75 && !own.angle && overlapShare(own.box, ink) > 0.8;
-      if (sure) {
+      if (own && sure) {
         letters = own.height / scale;
         // A line the box had left out (an "I" alone at the top of a tall
         // bubble stayed above the translation).
@@ -1350,7 +1372,7 @@ export async function visionPage(
       }
       // A red shout stays red: the colour in the middle of the strokes of
       // the letters themselves, that no watermark tints.
-      if (sure && Math.max(...own.color) - Math.min(...own.color) >= 90) look.color = letterColor(own.color);
+      if (own && sure && Math.max(...own.color) - Math.min(...own.color) >= 90) look.color = letterColor(own.color);
       // Lettering barely different from the bubble it is written in: its
       // colour was measured against the drawing around a small bubble (grey
       // shading), the bubble's white taken for the letters, and the
@@ -1366,13 +1388,30 @@ export async function visionPage(
       const pad = Math.max(2, fontSize * 0.5) * scale;
       let patch: string | undefined;
       let patchBox: Box | undefined;
-      try {
-        const cleaned = cleanBubble(px, region, { x: ink.x - pad, y: ink.y - pad, w: ink.w + pad * 2, h: ink.h + pad * 2 }, fill, fontSize * scale * 1.8);
-        patch = pixelsToCanvas(cleaned.pixels).toDataURL('image/jpeg', 0.92);
-        patchBox = { x: cleaned.x / scale, y: cleaned.y / scale, w: cleaned.pixels.width / scale, h: cleaned.pixels.height / scale };
-      } catch {
-        /* flat fill instead */
+      let art: TextLook | undefined;
+      // A shaded bubble, one with a tone or lines in it, a white place of the
+      // drawing taken for a bubble: only the letters are taken off, and what
+      // is around them goes on under them.
+      const under = own && own.score >= 0.7 ? underLetters(px, own, region, siblings.map(toPx)) : null;
+      const byLetters = () => {
+        const look = lookOfLetters(px, own!, scale, { others: lettered, bubbles: [] });
+        if (look.patch) art = look;
+      };
+      if (under && (under.drawn > 0.05 || under.shaded > 14)) byLetters();
+      if (!art) {
+        try {
+          const cleaned = cleanBubble(px, region, { x: ink.x - pad, y: ink.y - pad, w: ink.w + pad * 2, h: ink.h + pad * 2 }, fill, fontSize * scale * 1.8);
+          // Letters joined to a line drawn across the bubble are kept with it.
+          if (under && lettersKept(px, own!, cleaned) > 0.06) byLetters();
+          if (!art) {
+            patch = pixelsToCanvas(cleaned.pixels).toDataURL('image/jpeg', 0.92);
+            patchBox = { x: cleaned.x / scale, y: cleaned.y / scale, w: cleaned.pixels.width / scale, h: cleaned.pixels.height / scale };
+          }
+        } catch {
+          /* flat fill instead */
+        }
       }
+      if (art) ({ patch, patchBox } = art);
       let area: Box | undefined;
       const inner = innerBox(region, (inkBox.x + inkBox.w / 2) * scale, (inkBox.y + inkBox.h / 2) * scale, inkBox.h * scale);
       if (inner.w > 0) area = { x: inner.x / scale, y: inner.y / scale, w: inner.w / scale, h: inner.h / scale };
@@ -1408,6 +1447,11 @@ export async function visionPage(
         fontSize,
         fill,
         color: look.color,
+        outline: art?.outline || undefined,
+        outlineColor: art?.outline ? art.outlineColor : undefined,
+        outlineWidth: art?.outline ? art.outlineWidth : undefined,
+        glow: art?.outline ? art.glow : undefined,
+        slant: (own && sure && own.slant) || undefined,
         patch,
         patchBox,
         caps: pageInCaps || undefined,
@@ -1450,10 +1494,13 @@ export async function visionPage(
     // colours of its letters and of their outline.
     const scaled = { x: box.x * scale, y: box.y * scale, w: box.w * scale, h: box.h * scale };
     const rotation = art ? art.angle : area || vertical ? 0 : boxSkew(px, scaled);
-    const slant = area || vertical ? 0 : boxSlant(px, scaled, rotation);
+    const slant = area || vertical ? 0 : art ? art.slant : boxSlant(px, scaled, rotation);
     // On plain paper (a bubble open on one side, a line on the white between
     // panels): erased with the paper's colour, which leaves nothing behind.
-    const paperFill = !area && !vertical && !rotation ? plainPaper(px, scaled, fontSize * scale) : null;
+    // (Not under letters drawn over lines or a tone, whose outline alone is of
+    // the paper's colour: speed lines were wiped out with a shout.)
+    const drawnOn = art !== undefined && underLetters(px, art).drawn > 0.05;
+    const paperFill = !area && !vertical && !rotation && !drawnOn ? plainPaper(px, scaled, fontSize * scale) : null;
     const paper = paperFill !== null;
     // The paper's room around the letters (the inside of a bubble that was
     // not found), row by row and a little in from its edges: the
@@ -1523,6 +1570,7 @@ export async function visionPage(
       color: look.color,
       outlineColor: look.outline ? look.outlineColor : undefined,
       outlineWidth: look.outline ? look.outlineWidth : undefined,
+      glow: look.outline ? look.glow : undefined,
       align: art && !rotation ? alignOfLines(art.lines) : undefined,
       rotation: rotation || undefined,
       slant: slant || undefined,
@@ -1613,6 +1661,7 @@ function lookOfLetters(px: Pixels, l: Letters, scale: number, erase: { others: L
     look.outlineColor = letterColor(l.outline.color);
     // The outline of capitals 0.7 of the size of the letters tall.
     look.outlineWidth = Math.round(Math.max(0.06, Math.min(0.16, (l.outline.width / l.height) * 0.7)) * 100) / 100;
+    if (l.outline.glow) look.glow = Math.round(Math.max(0.15, Math.min(0.6, (l.outline.glow / l.height) * 0.7)) * 100) / 100;
   }
   if (!erase) return look;
   let best = eraseLetters(px, l, erase);

@@ -9,7 +9,7 @@ function canvas(W, H) {
 }
 
 /** Letters a text on the drawing, and gives the tight box of its lines. */
-function letter(g, lines, cx, cy, size, { color = '#111', outline, lh = 1.16, font } = {}) {
+function letter(g, lines, cx, cy, size, { color = '#111', outline, lh = 1.16, font, outline2, shadow, glow, fade, soft } = {}) {
   g.save();
   g.font = font ?? FONT(size);
   g.textAlign = 'center';
@@ -18,14 +18,40 @@ function letter(g, lines, cx, cy, size, { color = '#111', outline, lh = 1.16, fo
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   lines.forEach((line, i) => {
     const y = cy - total / 2 + size * lh * (i + 0.5) + size * 0.33;
-    if (outline) {
+    // The same page without its texts: only where they would be is measured.
+    if (!globalThis.__blank) {
+      g.save();
       g.lineJoin = 'round';
-      g.lineWidth = size * 0.22;
-      g.strokeStyle = outline;
-      g.strokeText(line, cx, y);
+      if (soft) g.filter = `blur(${soft}px)`;
+      if (glow) {
+        g.shadowColor = glow;
+        g.shadowBlur = size * 0.5;
+        g.fillStyle = glow;
+        for (let k = 0; k < 3; k++) g.fillText(line, cx, y);
+      }
+      if (shadow) {
+        g.fillStyle = shadow;
+        g.fillText(line, cx + size * 0.09, y + size * 0.09);
+      }
+      if (outline2) {
+        g.lineWidth = size * 0.42;
+        g.strokeStyle = outline2;
+        g.strokeText(line, cx, y);
+      }
+      if (outline) {
+        g.lineWidth = size * 0.22;
+        g.strokeStyle = outline;
+        g.strokeText(line, cx, y);
+      }
+      if (fade) {
+        const t = g.createLinearGradient(0, y - size * 0.8, 0, y);
+        t.addColorStop(0, color);
+        t.addColorStop(1, fade);
+        g.fillStyle = t;
+      } else g.fillStyle = color;
+      g.fillText(line, cx, y);
+      g.restore();
     }
-    g.fillStyle = color;
-    g.fillText(line, cx, y);
     const m = g.measureText(line);
     x0 = Math.min(x0, cx - m.actualBoundingBoxLeft);
     x1 = Math.max(x1, cx + m.actualBoundingBoxRight);
@@ -396,6 +422,200 @@ export async function drawPages(lib) {
     say('se touchent 2', ['WHO', 'ELSE', 'COULD', 'IT BE?'], 'QUI D’AUTRE, SINON ?', 240, 1094, 24);
     oval(g, 720, 1010, 72, 112);
     say('cri en italique', ['STAY', 'AWAY', 'FROM', 'HIM!!'], 'NE T’APPROCHE PAS DE LUI !!', 720, 1010, 27, { font: 'italic 700 27px "Comic Neue", "Comic Sans MS", sans-serif' });
+  });
+
+  // --- what is under the letters: screen tones, hatching, hair, speed lines, walls, soft colours ---
+  const dots = (g, x, y, w, h, step, r, ink = '#111', grow = 0) => {
+    g.save();
+    g.beginPath();
+    g.rect(x, y, w, h);
+    g.clip();
+    g.fillStyle = ink;
+    let row = 0;
+    for (let yy = y; yy < y + h + step; yy += step / 2, row++)
+      for (let xx = x + (row % 2 ? step / 2 : 0); xx < x + w + step; xx += step) {
+        const rr = r * (grow ? 0.35 + (grow * (yy - y)) / h : 1);
+        g.beginPath();
+        g.arc(xx, yy, rr, 0, 7);
+        g.fill();
+      }
+    g.restore();
+  };
+  const strokes = (g, x, y, w, h, n, ink, width, make) => {
+    g.save();
+    g.beginPath();
+    g.rect(x, y, w, h);
+    g.clip();
+    g.strokeStyle = ink;
+    for (let k = 0; k < n; k++) {
+      g.lineWidth = width * (0.5 + ((k * 7919) % 100) / 100);
+      g.beginPath();
+      make(g, k);
+      g.stroke();
+    }
+    g.restore();
+  };
+  const frame = (g, x, y, w, h) => {
+    g.strokeStyle = '#111';
+    g.lineWidth = 4;
+    g.strokeRect(x, y, w, h);
+  };
+  make('9-trames', 840, 1500, '#fff', (g, say) => {
+    dots(g, 20, 20, 390, 220, 7, 2.1);
+    frame(g, 20, 20, 390, 220);
+    say('trame fine, noir liseré blanc', ['I CAN’T', 'LOSE HERE.'], 'JE NE PEUX PAS PERDRE ICI.', 215, 130, 34, { outline: '#fff', kind: 'thought' });
+    dots(g, 430, 20, 390, 220, 12, 4.2);
+    frame(g, 430, 20, 390, 220);
+    say('trame large, blanc liseré noir', ['WHO IS', 'THAT MAN?'], 'QUI EST CET HOMME ?', 625, 130, 34, { color: '#fff', outline: '#111', kind: 'thought' });
+    dots(g, 20, 260, 390, 240, 8, 5, '#222', 0.85);
+    frame(g, 20, 260, 390, 240);
+    say('trame en dégradé', ['TEN YEARS', 'LATER...'], 'DIX ANS PLUS TARD…', 215, 380, 34, { outline: '#fff', kind: 'narration' });
+    strokes(g, 430, 260, 390, 240, 70, '#111', 1.6, (c, k) => {
+      c.moveTo(430 + k * 9 - 200, 500);
+      c.lineTo(430 + k * 9 + 40, 260);
+    });
+    frame(g, 430, 260, 390, 240);
+    say('hachures', ['SOMETHING', 'IS WRONG.'], 'QUELQUE CHOSE NE VA PAS.', 625, 380, 32, { outline: '#fff', kind: 'thought' });
+    g.fillStyle = '#17151d';
+    g.fillRect(20, 520, 390, 260);
+    strokes(g, 20, 520, 390, 260, 46, '#8d8798', 2, (c, k) => {
+      c.moveTo(20 + k * 11, 510);
+      c.bezierCurveTo(60 + k * 9, 600, -10 + k * 12, 690, 40 + k * 8, 800);
+    });
+    frame(g, 20, 520, 390, 260);
+    say('sur les cheveux', ['DON’T TURN', 'AROUND.'], 'NE TE RETOURNE PAS.', 215, 650, 34, { color: '#fff', outline: '#17151d', kind: 'dialogue' });
+    strokes(g, 430, 520, 390, 260, 90, '#111', 1.8, (c, k) => {
+      const a = (k / 90) * Math.PI * 2;
+      c.moveTo(625 + Math.cos(a) * (70 + ((k * 37) % 40)), 650 + Math.sin(a) * (50 + ((k * 53) % 34)));
+      c.lineTo(625 + Math.cos(a) * 420, 650 + Math.sin(a) * 420);
+    });
+    frame(g, 430, 520, 390, 260);
+    say('lignes de vitesse', ['TAKE THIS!!'], 'PRENDS ÇA !!', 625, 740, 38, { outline: '#fff', kind: 'dialogue' });
+    // A brick wall, a wooden floor.
+    g.fillStyle = '#b98a6b';
+    g.fillRect(20, 800, 800, 220);
+    for (let r = 0; r < 8; r++)
+      for (let c = -1; c < 13; c++) {
+        g.fillStyle = `hsl(${14 + ((r * 5 + c * 3) % 6)},42%,${44 + ((r * 13 + c * 7) % 9)}%)`;
+        g.fillRect(24 + c * 66 + (r % 2 ? 33 : 0), 804 + r * 27, 60, 22);
+      }
+    frame(g, 20, 800, 800, 220);
+    say('mur de briques', ['THE CAPITAL,', 'THAT SAME EVENING'], 'LA CAPITALE, LE MÊME SOIR', 420, 910, 34, { color: '#fff', outline: '#111', kind: 'narration' });
+    // A hard edge between two tones, letters across.
+    g.fillStyle = '#d9d9de';
+    g.fillRect(20, 1040, 800, 200);
+    g.fillStyle = '#2a2a33';
+    g.beginPath();
+    g.moveTo(20, 1240);
+    g.lineTo(330, 1040);
+    g.lineTo(560, 1040);
+    g.lineTo(420, 1240);
+    g.fill();
+    dots(g, 560, 1040, 260, 200, 8, 2.4, '#444');
+    frame(g, 20, 1040, 800, 200);
+    say('à travers deux tons', ['THIS IS WHERE', 'IT ALL BEGINS.'], 'C’EST ICI QUE TOUT COMMENCE.', 420, 1140, 38, { color: '#fff', outline: '#111', kind: 'thought' });
+    // Plain black letters straight on a light tone.
+    dots(g, 20, 1260, 800, 220, 7, 1.5, '#666');
+    frame(g, 20, 1260, 800, 220);
+    say('noir sans contour sur trame', ['I WONDER WHAT', 'SHE IS THINKING.'], 'JE ME DEMANDE À QUOI ELLE PENSE.', 420, 1370, 34, { kind: 'thought' });
+  });
+
+  make('10-couleurs', 840, 1700, '#fff', (g, say) => {
+    const sky = (x, y, w, h, stops) => {
+      const t = g.createLinearGradient(x, y, x + w * 0.3, y + h);
+      stops.forEach((c, k) => t.addColorStop(k / (stops.length - 1), c));
+      g.fillStyle = t;
+      g.fillRect(x, y, w, h);
+    };
+    sky(20, 20, 800, 260, ['#24335f', '#7a5a96', '#f2a28b', '#ffe0b0']);
+    for (let k = 0; k < 14; k++) {
+      g.fillStyle = `rgba(255,240,220,${0.08 + (k % 4) * 0.05})`;
+      g.beginPath();
+      g.arc(60 + ((k * 137) % 740), 40 + ((k * 71) % 220), 14 + ((k * 13) % 34), 0, 7);
+      g.fill();
+    }
+    say('lueur sur un ciel', ['ONCE UPON A TIME,', 'THERE WAS A KING.'], 'IL ÉTAIT UNE FOIS UN ROI.', 420, 150, 36, { color: '#fff', glow: '#3a2a66', kind: 'narration' });
+    sky(20, 300, 390, 260, ['#f6d8c8', '#e9b79f', '#c98a72']);
+    g.fillStyle = '#5b2b22';
+    g.beginPath();
+    g.ellipse(120, 400, 60, 90, 0.4, 0, 7);
+    g.fill();
+    say('deux contours', ['NOT', 'TODAY!'], 'PAS AUJOURD’HUI !', 215, 430, 46, { color: '#ffd84a', outline: '#7a1010', outline2: '#fff', kind: 'dialogue' });
+    sky(430, 300, 390, 260, ['#0c3b3a', '#2f8f7a', '#c9efb8']);
+    strokes(g, 430, 300, 390, 260, 24, 'rgba(240,255,220,.35)', 5, (c, k) => {
+      c.moveTo(430 + k * 18, 300);
+      c.quadraticCurveTo(500 + k * 14, 430, 420 + k * 19, 570);
+    });
+    say('ombre portée', ['LOOK UP', 'THERE...'], 'REGARDE LÀ-HAUT…', 625, 430, 40, { color: '#fff', shadow: '#0a2020', kind: 'dialogue' });
+    sky(20, 580, 800, 260, ['#1a0f2e', '#3b1d5e', '#8e3b8a']);
+    for (let k = 0; k < 60; k++) {
+      g.fillStyle = `rgba(255,255,255,${0.3 + (k % 5) * 0.14})`;
+      g.beginPath();
+      g.arc(30 + ((k * 211) % 780), 590 + ((k * 97) % 240), 1 + (k % 3) * 0.8, 0, 7);
+      g.fill();
+    }
+    say('lettres en dégradé', ['THE FINAL BOSS', 'HAS APPEARED'], 'LE BOSS FINAL EST APPARU', 420, 710, 44, { color: '#fff3b0', fade: '#ff8a2a', outline: '#2a0a1a', kind: 'sign' });
+    panel(g, lib, 20, 860, 800, 400, 'sakura', 21, 'face');
+    say('noir sur un visage', ['WHAT IS THIS', 'FEELING?'], 'C’EST QUOI, CETTE SENSATION ?', 420, 1170, 32, { color: '#111', outline: '#fff', kind: 'thought' });
+    panel(g, lib, 20, 1280, 800, 400, 'forge', 22, 'hero');
+    say('petit et flou', ['I MUST NOT LET HIM NOTICE', 'THAT I AM AFRAID.'], 'IL NE DOIT PAS VOIR QUE J’AI PEUR.', 420, 1340, 21, { color: '#fff', soft: 0.7, kind: 'thought' });
+    say('sur la cape et le ciel', ['YOU SHOULD NOT', 'HAVE COME BACK.'], 'TU N’AURAIS PAS DÛ REVENIR.', 420, 1580, 36, { color: '#fff', outline: '#3a1020', kind: 'dialogue' });
+  });
+
+  // Bubbles that are not of one plain colour: shaded, toned, with a watermark, a system window.
+  make('11-ombres', 840, 1500, '#fff', (g, say) => {
+    const shaded = (x, y, rx, ry, stops, stroke = '#111') => {
+      const t = g.createLinearGradient(x, y - ry, x, y + ry);
+      stops.forEach((c, k) => t.addColorStop(k / (stops.length - 1), c));
+      oval(g, x, y, rx, ry, { fill: t, stroke });
+    };
+    const within = (x, y, rx, ry, draw) => {
+      g.save();
+      g.beginPath();
+      g.ellipse(x, y, rx - 2, ry - 2, 0, 0, 7);
+      g.clip();
+      draw();
+      g.restore();
+    };
+    panel(g, lib, 20, 20, 800, 440, 'night', 31, 'face');
+    shaded(220, 130, 170, 90, ['#ffffff', '#f4f1fb', '#b9a9dc']);
+    say('dégradé dans la bulle', ['DO YOU REMEMBER', 'THAT DAY?'], 'TU TE SOUVIENS DE CE JOUR-LÀ ?', 220, 130, 30);
+    oval(g, 620, 140, 170, 96);
+    within(620, 140, 170, 96, () => dots(g, 450, 140, 340, 100, 7, 1.7, '#777'));
+    say('trame dans la bulle', ['I’M STARTING TO', 'FEEL DIZZY...'], 'JE COMMENCE À AVOIR LA TÊTE QUI TOURNE…', 620, 140, 30);
+    shaded(230, 360, 180, 80, ['#3a1f5c', '#1a0f2e', '#05030a'], '#c8a6ff');
+    say('bulle sombre en dégradé', ['KNEEL BEFORE', 'YOUR KING.'], 'À GENOUX DEVANT TON ROI.', 230, 360, 30, { color: '#fff' });
+    shaded(620, 360, 170, 78, ['#ffd9d0', '#ff9c8a', '#e2503f'], '#7a1010');
+    say('colère en dégradé', ['HOW DARE', 'YOU?!'], 'COMMENT OSES-TU ?!', 620, 360, 36);
+    panel(g, lib, 20, 490, 800, 460, 'ice', 32, 'hero');
+    // A system window: its own light, a border, lines behind.
+    g.save();
+    const t = g.createLinearGradient(60, 520, 780, 720);
+    t.addColorStop(0, 'rgba(18,40,92,.94)');
+    t.addColorStop(1, 'rgba(38,120,190,.9)');
+    g.fillStyle = t;
+    g.fillRect(60, 520, 720, 190);
+    g.strokeStyle = '#a9e4ff';
+    g.lineWidth = 3;
+    g.strokeRect(60, 520, 720, 190);
+    g.restore();
+    say('fenêtre système', ['[HIDDEN QUEST UNLOCKED]', 'DEFEAT THE GUARDIAN ALONE', 'BEFORE SUNRISE.'], '[QUÊTE CACHÉE DÉBLOQUÉE] TERRASSEZ LE GARDIEN SEUL AVANT L’AUBE.', 420, 615, 30, { color: '#eafaff', glow: '#4fc3ff', kind: 'narration' });
+    oval(g, 420, 840, 220, 84);
+    within(420, 840, 220, 84, () => strokes(g, 200, 750, 440, 180, 24, 'rgba(120,120,130,.45)', 1.4, (c, k) => {
+      c.moveTo(180 + k * 24, 930);
+      c.lineTo(240 + k * 24, 750);
+    }));
+    say('hachures dans la bulle', ['SOMETHING ABOUT HIM', 'FEELS OFF...'], 'QUELQUE CHOSE CLOCHE CHEZ LUI…', 420, 840, 30);
+    // A tall panel in tones, narration straight on it, dark to light.
+    const f = g.createLinearGradient(0, 980, 0, 1470);
+    f.addColorStop(0, '#0b0b10');
+    f.addColorStop(1, '#e9e9ee');
+    g.fillStyle = f;
+    g.fillRect(20, 980, 800, 490);
+    dots(g, 20, 1240, 800, 230, 6, 1.4, 'rgba(20,20,30,.5)');
+    frame(g, 20, 980, 800, 490);
+    say('blanc en haut du dégradé', ['SINCE THEN,', 'NOBODY HAS SEEN HIM.'], 'DEPUIS, PERSONNE NE L’A REVU.', 420, 1070, 34, { color: '#fff', kind: 'narration' });
+    say('noir en bas du dégradé', ['BUT I KNOW', 'HE IS ALIVE.'], 'MAIS JE SAIS QU’IL EST VIVANT.', 420, 1370, 34, { outline: '#fff', kind: 'narration' });
   });
   return pages;
 }

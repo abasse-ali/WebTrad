@@ -23,6 +23,7 @@ const SHARED = [
   'outline',
   'outlineColor',
   'outlineWidth',
+  'glow',
   'align',
   'caps',
   'speaker',

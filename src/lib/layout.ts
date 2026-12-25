@@ -10,6 +10,8 @@ export const FONTS: Record<FontId, { family: string; weight: number }> = {
 };
 
 export const LINE_HEIGHT = 1.12;
+/** A glow is drawn this many times over itself: as strong as the ones drawn around game windows' texts. */
+export const GLOW_PASSES = 5;
 
 export interface LayoutOptions {
   font: FontId;
@@ -40,6 +42,8 @@ export interface BubbleLayout {
   outlineColor: string;
   /** Its thickness, as a share of the font size. */
   outlineWidth: number;
+  /** A glow instead of a stroke: how far it fades around the letters, as a share of the font size. */
+  glow?: number;
   /** Turn of the plain band hiding tilted lettering on the artwork (degrees), drawn with soft edges. */
   eraseRotation?: number;
   /** Plain band over lettering on the artwork (no repaired artwork): drawn with soft edges. */
@@ -599,7 +603,7 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
   // Only OCR measures the line box itself; AI boxes include the line spacing.
   const capsSource = b.confidence !== undefined && isAllCaps(b.original);
   const key = JSON.stringify([
-    b.x, b.y, b.w, b.h, b.area, b.room, b.shape, text, b.fill, b.color, b.fontScale, b.fontSize, b.outline, b.outlineColor, b.outlineWidth, b.slant, opts,
+    b.x, b.y, b.w, b.h, b.area, b.room, b.shape, text, b.fill, b.color, b.fontScale, b.fontSize, b.outline, b.outlineColor, b.outlineWidth, b.glow, b.slant, opts,
     page.width, page.height, capsSource, b.rotation, b.align, b.vertical, b.seam, b.patchBox, b.patch?.length, b.patch?.slice(-24), b.roomy, b.caps, b.offset,
   ]);
   const hit = cache.get(key);
@@ -670,7 +674,9 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
   const c = ctx();
   const measureAt = (size: number): Measure => {
     c.font = `${font.weight} ${size}px ${font.family}`;
-    return (s) => c.measureText(s).width;
+    // (The top of leaning letters goes further than their feet.)
+    const lean = Math.abs(b.slant ?? 0) * size * 0.7;
+    return (s) => c.measureText(s).width + lean;
   };
   const scale = b.fontScale ?? 1;
   // Latin letters look smaller than CJK ones at the same pixel size.
@@ -976,6 +982,7 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
     slant: b.slant ?? 0,
     outlineColor: b.outlineColor ?? outlineColor(b.color ?? contrastColor(fill)),
     outlineWidth: b.outlineWidth ?? 0.08,
+    glow: b.outline ? b.glow : undefined,
     lineX,
     bubbleOutline,
     softErase: !b.area && !b.patch && !b.shape ? true : undefined,
@@ -1073,20 +1080,29 @@ export function drawLayouts(c: CanvasRenderingContext2D, layouts: BubbleLayout[]
     const cy = l.area.y + l.area.h / 2;
     c.translate(cx, cy);
     if (l.rotation) c.rotate((l.rotation * Math.PI) / 180);
-    // Italic lean: the top of the letters goes right.
-    if (l.slant) c.transform(1, 0, -l.slant, 1, 0, 0);
     const x0 = l.align === 'left' ? -l.area.w / 2 + l.padding : l.align === 'right' ? l.area.w / 2 - l.padding : 0;
     let y = -total / 2 + lh / 2;
     for (const [i, line] of l.lines.entries()) {
-      const x = x0 + (l.lineX?.[i] ?? 0);
-      if (l.outline) {
+      c.save();
+      c.translate(x0 + (l.lineX?.[i] ?? 0), y);
+      // Italic lean: the top of the letters goes right, line by line (all of
+      // them leaning together, the first line went right and the last one left).
+      if (l.slant) c.transform(1, 0, -l.slant, 1, 0, 0);
+      c.fillStyle = l.color;
+      if (l.outline && l.glow) {
+        c.save();
+        c.shadowColor = l.outlineColor;
+        c.shadowBlur = l.fontSize * l.glow;
+        for (let k = 0; k < GLOW_PASSES; k++) c.fillText(line, 0, 0);
+        c.restore();
+      } else if (l.outline) {
         c.lineJoin = 'round';
         c.lineWidth = Math.max(2, l.fontSize * l.outlineWidth * 2.2);
         c.strokeStyle = l.outlineColor;
-        c.strokeText(line, x, y);
+        c.strokeText(line, 0, 0);
       }
-      c.fillStyle = l.color;
-      c.fillText(line, x, y);
+      c.fillText(line, 0, 0);
+      c.restore();
       y += lh;
     }
     c.restore();

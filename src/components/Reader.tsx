@@ -12,8 +12,8 @@ import { cancelChapter, dismissReport, startChapter, stopChapter, useJob } from 
 import { clearPosition, loadPosition, savePosition, setLastRead, type ReadingPosition } from '../lib/progress';
 import { shownAt, twinChanges } from '../lib/seams';
 import { guessNextUrl, neighbours, seriesOf } from '../lib/series';
-import { quickImport } from '../lib/quick';
-import { batchRunning, downloadRest, nextUrlOf, useBatch } from '../lib/batch';
+import { quickImport, useQuickImport } from '../lib/quick';
+import { batchRunning, dismissBatch, downloadRest, nextUrlOf, stopBatch, useBatch } from '../lib/batch';
 import { LLM_PRESETS, getSettings, shortLabel, updateSettings, useSettings } from '../lib/settings';
 import type { Box } from '../lib/text';
 import type { Bubble, Chapter, Page, ReaderMode } from '../lib/types';
@@ -35,8 +35,10 @@ import { arrived, openedByVoice } from '../lib/voicerun';
 import { displayName } from '../lib/languages';
 
 const NO_BUSY: string[] = [];
-/** Scroll distance in one direction that hides or brings back the top bar. */
+/** Scroll distance that hides the bars. */
 const BAR_TRAVEL = 24;
+/** Kept once the reader was told how to bring the bars back. */
+const HINT_KEY = 'webtrad.barsHint';
 
 export function Reader({ id }: { id: string }) {
   const t = useT();
@@ -48,6 +50,7 @@ export function Reader({ id }: { id: string }) {
   const { chapter, pages } = useChapter(id);
   const job = useJob(id);
   const batch = useBatch();
+  const quick = useQuickImport();
   // Downloaded ahead with the rest of the series: translated now that it is opened.
   useEffect(() => {
     if (!chapter?.deferred || job?.running) return;
@@ -65,6 +68,8 @@ export function Reader({ id }: { id: string }) {
   const [barHidden, setBarHidden] = useState(false);
   const [current, setCurrent] = useState(0);
   const [viewOpen, setViewOpen] = useState(false);
+  /** What is under way (translation, downloads), opened from the title. */
+  const [nowOpen, setNowOpen] = useState(false);
   /** Automatic scrolling: off, moving, or paused with its controls still shown. */
   const [auto, setAuto] = useState<'off' | 'play' | 'pause'>('off');
   const autoRef = useRef(auto);
@@ -192,15 +197,12 @@ export function Reader({ id }: { id: string }) {
       const y = window.scrollY;
       const dy = y - lastY;
       lastY = y;
-      // Immersive reading: the bar leaves when scrolling down, returns when scrolling up.
-      if (y < 48) {
-        travelled = 0;
-        setBarHidden(false);
-      } else if (dy !== 0) {
-        travelled = Math.sign(travelled) === Math.sign(dy) ? travelled + dy : dy;
-        if (travelled > BAR_TRAVEL) setBarHidden(true);
-        else if (travelled < -BAR_TRAVEL) setBarHidden(false);
-      }
+      // Nothing over the page while reading: the bars leave when scrolling down,
+      // and only come back on a tap, or at the very top of the chapter (going
+      // back up a little to read again, they covered what was read).
+      travelled = dy > 0 ? travelled + dy : 0;
+      if (y < 48 && dy < 0) setBarHidden(false);
+      else if (travelled > BAR_TRAVEL) setBarHidden(true);
       if (!frame) frame = requestAnimationFrame(track);
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
@@ -300,17 +302,22 @@ export function Reader({ id }: { id: string }) {
     });
   }, [volumePages]);
 
-  // A new message brings the bar back for a moment; it must not pin it for good.
-  const [attention, setAttention] = useState(false);
+  // The bars gone for the first time: how to have them back, said once.
   useEffect(() => {
-    if (!notice) return;
-    setAttention(true);
-    const timer = window.setTimeout(() => setAttention(false), 8000);
-    return () => {
-      window.clearTimeout(timer);
-      setAttention(false);
-    };
-  }, [notice]);
+    if (!barHidden || localStorage.getItem(HINT_KEY)) return;
+    localStorage.setItem(HINT_KEY, '1');
+    setNotice(t('reader.barsHint'));
+  }, [barHidden, t]);
+
+  // The rest of the series downloaded (or stopped): said in passing.
+  const wasDownloading = useRef(false);
+  useEffect(() => {
+    if (batch && !batch.running && wasDownloading.current) {
+      setNotice(batch.message);
+      if (!batch.error) dismissBatch();
+    }
+    wasDownloading.current = batch?.running ?? false;
+  }, [batch]);
 
   const lastDismiss = useRef(0);
   const menuRef = useDismiss<HTMLDivElement>(menuOpen, () => {
@@ -572,17 +579,33 @@ export function Reader({ id }: { id: string }) {
   const byDevice = pages?.filter((p) => p.status === 'done' && p.readBy === 'device').map((p) => p.id) ?? [];
   const running = job?.running ?? false;
   const report = running ? undefined : job?.report;
-  const phaseKey: Record<string, MessageKey> = {
-    detect: 'reader.phase.detect',
-    ocr: 'reader.phase.ocr',
-    translate: 'reader.phase.translate',
-    download: 'reader.phase.download',
-  };
   const progress = running && job && job.total > 0 ? (job.done + job.failed) / job.total : 0;
-  const hasStatus = running || (pending > 0 && Boolean(pages)) || exporting !== null || notice !== null || report !== undefined || editing || (chapter?.raw === true && !running);
-  // Anything the reader must see or is interacting with keeps the bar in place.
-  const open = editing || menuOpen || viewOpen || langOpen || renameOpen || exportOpen || draft !== null;
-  const hidden = barHidden && !open && exporting === null && !attention;
+  const downloading = batch?.running ? batch : null;
+  // What is under way is said in a few words in the title, and in full in the
+  // sheet it opens: nothing of it is put over the page.
+  const doing = [
+    exporting,
+    running && job
+      ? job.total === 0
+        ? t('reader.queued')
+        : job.phase === 'detect'
+          ? t('reader.phase.detect')
+          : job.phase === 'download'
+            ? t('reader.now.prepare')
+            : t('reader.now.translating', { done: job.done + job.failed, total: job.total })
+      : null,
+    quick && !quick.error ? t('reader.now.import') : null,
+  ].filter((x) => x !== null);
+  if (downloading) doing.push(doing.length > 0 ? `↓ ${downloading.chapter ?? '…'}` : t('reader.now.download', { n: downloading.chapter ?? '…' }));
+  const hasNote = editing || (Boolean(pages) && !running && (pending > 0 || chapter?.raw === true || report !== undefined));
+  // What went wrong is said even with the bars away.
+  const failure = report && /stopped|failed/.test(report.key) ? t(report.key, report.vars) : null;
+  useEffect(() => {
+    if (failure) setNotice(failure);
+  }, [failure]);
+  // What the reader is interacting with keeps the bars in place.
+  const open = editing || menuOpen || viewOpen || nowOpen || langOpen || renameOpen || exportOpen || draft !== null;
+  const hidden = barHidden && !open;
   // The page does not move under an open menu, dialog or bubble editor.
   useAutoScroll(auto === 'play' && !open && Boolean(pages?.length), settings.scrollSpeed, () => setAuto('off'));
   const speed = clampSpeed(settings.scrollSpeed);
@@ -667,22 +690,23 @@ export function Reader({ id }: { id: string }) {
     );
 
   return (
-    <div className={`reader mode-${mode} ${editing ? 'editing' : ''}`}>
+    <div className={`reader mode-${mode} ${editing ? 'editing' : ''} ${hidden ? 'reading' : ''}`}>
       <div className={`reader-top ${hidden ? 'hidden' : ''} ${running ? 'running' : ''}`}>
         <header className="reader-bar">
           <button className="round-btn" onClick={() => navigate(home)} title={t('reader.back')} aria-label={t('reader.back')}>
             <Icon name="back" size={22} />
           </button>
-          <div className="reader-title glass">
-            {named && named.key && named.number !== null ? (
-              <>
-                <small title={chapter?.title}>{named.name}</small>
-                <strong>{t('library.series.chapter', { number: named.number })}</strong>
-              </>
+          <button className="reader-title glass" title={doing.length > 0 ? t('reader.now.open') : chapter?.title} disabled={doing.length === 0} onClick={() => setNowOpen(true)}>
+            {doing.length > 0 ? (
+              <small className="doing" role="status">
+                <span className="spinner" aria-hidden="true" />
+                <span>{doing.join(' · ')}</span>
+              </small>
             ) : (
-              <strong title={chapter?.title}>{chapter?.title ?? '…'}</strong>
+              named && named.key && named.number !== null && <small>{named.name}</small>
             )}
-          </div>
+            <strong>{named && named.key && named.number !== null ? t('library.series.chapter', { number: named.number }) : (chapter?.title ?? '…')}</strong>
+          </button>
           <div className="glass-group">
             {!editing && (
               <button
@@ -778,8 +802,8 @@ export function Reader({ id }: { id: string }) {
           )}
         </header>
 
-        {hasStatus && (
-          <div className="reader-status glass" role="status">
+        {hasNote && (
+          <div className="reader-note glass" role="status">
             {chapter?.raw && !running && (
               <span className="row gap">
                 {chapter.sameLanguage ? t('reader.raw.same', { lang: displayName(chapter.targetLang, settings.uiLang) }) : t('reader.raw')}
@@ -794,30 +818,6 @@ export function Reader({ id }: { id: string }) {
                 )}
               </span>
             )}
-            {running && job && (
-              <span>
-                {job.total === 0
-                  ? t('reader.queued')
-                  : job.phase === 'detect'
-                    ? t('reader.phase.detect')
-                    : job.phase === 'download'
-                      ? // Raw OCR engine messages ("loading tesseract core") mean nothing to a reader.
-                        `${t('reader.phase.download')}${job.message?.match(/\d+%/) ? ` · ${job.message.match(/\d+%/)![0]}` : '…'}`
-                      : t('reader.progress', {
-                          page: (job.pageIndex ?? 0) + 1,
-                          phase: t(phaseKey[job.phase] ?? 'reader.phase.ocr'),
-                          done: job.done + job.failed,
-                          total: job.total,
-                        })}
-              </span>
-            )}
-            {running && job?.device && <span className="status-note">{t('reader.device', { provider: providerName })}</span>}
-            {running && job?.phase !== 'download' && usesAi && <UsageMeter />}
-            {running && (
-              <button className="btn small ghost" onClick={() => cancelChapter(id)}>
-                <Icon name="stop" size={14} /> {t('reader.cancel')}
-              </button>
-            )}
             {!running && pending > 0 && (
               <button className="btn small primary" onClick={() => void startChapter(id)}>
                 <Icon name="refresh" size={14} /> {t('reader.resume')} ({pending})
@@ -828,19 +828,10 @@ export function Reader({ id }: { id: string }) {
                 <Icon name="plus" size={14} /> {drawing ? t('reader.addHint') : t('reader.addBox')}
               </button>
             )}
-            {exporting && <span>{exporting}</span>}
             {report && (
               <span className={`notice-inline ${/stopped|failed/.test(report.key) ? '' : 'plain'}`}>
                 {t(report.key, report.vars)}
                 <button className="icon-btn" onClick={() => dismissReport(id)} aria-label={t('common.close')}>
-                  <Icon name="close" size={14} />
-                </button>
-              </span>
-            )}
-            {notice && (
-              <span className="notice-inline">
-                {notice}
-                <button className="icon-btn" onClick={() => setNotice(null)} aria-label={t('common.close')}>
                   <Icon name="close" size={14} />
                 </button>
               </span>
@@ -893,12 +884,10 @@ export function Reader({ id }: { id: string }) {
                     <Cover src={chapter.seriesCover ?? chapter.cover} name={chapter.title} />
                   </span>
                   <span className="stack">
-                    <span>{shortUrl(nextImport)}</span>
+                    <span>{quick && !quick.error ? quick.message : shortUrl(nextImport)}</span>
                     <strong>{t('reader.end.import')}</strong>
                   </span>
-                  <span className="play-disc">
-                    <Icon name="download" size={24} />
-                  </span>
+                  <span className="play-disc">{quick && !quick.error ? <span className="spinner" aria-hidden="true" /> : <Icon name="download" size={24} />}</span>
                 </a>
               )}
               {nextUrlOf(chapter) && (
@@ -906,7 +895,7 @@ export function Reader({ id }: { id: string }) {
                   <Icon name="library" size={22} />
                   <span className="stack">
                     <span>{t('batch.button')}</span>
-                    <small>{t(chapter.raw ? 'batch.button.raw' : 'batch.button.hint')}</small>
+                    <small>{downloading ? downloading.message : t(chapter.raw ? 'batch.button.raw' : 'batch.button.hint')}</small>
                   </span>
                 </button>
               )}
@@ -928,42 +917,38 @@ export function Reader({ id }: { id: string }) {
 
       {pages && pages.length > 0 && !editing && !draft && !voiceOn && auto === 'off' && (
         <div className={`reader-foot glass ${hidden ? 'hidden' : ''}`} inert={hidden}>
-          <span className="foot-count">
-            {running && <span className="spinner" aria-label={t('reader.translating', { done: job?.done ?? 0, total: job?.total ?? pages.length })} />}
-            {Math.min(current, pages.length - 1) + 1} / {pages.length}
+          <span className="foot-count" style={{ minWidth: `${String(pages.length).length * 2 + 1}ch` }}>
+            {Math.min(current, pages.length - 1) + 1}/{pages.length}
           </span>
-          <div className="foot-place">
-            <button className="icon-btn" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label={t('reader.toTop')} title={t('reader.toTop')}>
-              <Icon name="toTop" size={20} />
-            </button>
-            <Range
-              min={1}
-              max={pages.length}
-              value={Math.min(current, pages.length - 1) + 1}
-              aria-label={t('reader.page')}
-              onChange={(e) => {
-                const i = Number(e.target.value) - 1;
-                setCurrent(i);
-                document.getElementById(`page-${pages[i]?.index ?? i}`)?.scrollIntoView({ block: 'start' });
-              }}
-            />
+          <Range
+            min={1}
+            max={pages.length}
+            value={Math.min(current, pages.length - 1) + 1}
+            aria-label={t('reader.page')}
+            onChange={(e) => {
+              const i = Number(e.target.value) - 1;
+              setCurrent(i);
+              document.getElementById(`page-${pages[i]?.index ?? i}`)?.scrollIntoView({ block: 'start' });
+            }}
+          />
+          {!chapter?.raw && (
             <button
-              className="icon-btn"
-              onClick={() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' })}
-              aria-label={t('reader.toBottom')}
-              title={t('reader.toBottom')}
+              className={`icon-btn ${mode === 'original' ? '' : 'on'}`}
+              aria-pressed={mode !== 'original'}
+              onClick={() => setMode(mode === 'original' ? 'translated' : 'original')}
+              aria-label={t(mode === 'original' ? 'reader.show.translated' : 'reader.show.original')}
+              title={t(mode === 'original' ? 'reader.show.translated' : 'reader.show.original')}
             >
-              <Icon name="toBottom" size={20} />
+              <Icon name="translate" size={21} />
             </button>
-          </div>
-          <div className="foot-modes">
-            <ModeSwitch mode={mode} onMode={setMode} />
-            <button className="icon-btn" onClick={() => setViewOpen(true)} aria-label={t('reader.settings')} title={t('reader.settings')}>
-              <Icon name="text" size={22} />
-            </button>
-          </div>
+          )}
+          <button className="icon-btn" onClick={() => setViewOpen(true)} aria-label={t('reader.settings')} title={t('reader.settings')}>
+            <Icon name="text" size={22} />
+          </button>
         </div>
       )}
+      {notice && <Toast key={notice} text={notice} raised={!hidden || voiceOn || auto !== 'off'} onClose={() => setNotice(null)} />}
+      {nowOpen && <NowSheet id={id} provider={providerName} usesAi={usesAi} exporting={exporting} onClose={() => setNowOpen(false)} />}
       {viewOpen && (
         <ReaderSettings
           mode={mode}
@@ -1159,6 +1144,89 @@ function LanguageDialog({
         <span>{t('common.to')}</span>
         <LangSelect kind="target" value={tg} onChange={setTg} />
       </label>
+    </Sheet>
+  );
+}
+
+/** A short message at the foot of the page. It goes by itself, or on a tap. */
+function Toast({ text, raised, onClose }: { text: string; raised: boolean; onClose: () => void }) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const timer = window.setTimeout(() => close.current(), Math.min(9000, 2800 + text.length * 50));
+    return () => window.clearTimeout(timer);
+  }, [text]);
+  return (
+    <div className={`reader-toast ${raised ? 'raised' : ''}`} role="status" onClick={onClose}>
+      {text}
+    </div>
+  );
+}
+
+const PHASES: Record<string, MessageKey> = {
+  detect: 'reader.phase.detect',
+  ocr: 'reader.phase.ocr',
+  translate: 'reader.phase.translate',
+  download: 'reader.phase.download',
+};
+
+/** All that is under way, in full: the translation of the chapter, what is being downloaded. */
+function NowSheet({ id, provider, usesAi, exporting, onClose }: { id: string; provider: string; usesAi: boolean; exporting: string | null; onClose: () => void }) {
+  const t = useT();
+  const job = useJob(id);
+  const batch = useBatch();
+  const quick = useQuickImport();
+  const share = job && job.total > 0 ? (job.done + job.failed) / job.total : 0;
+  const percent = job?.message?.match(/\d+%/)?.[0];
+  const over = !job?.running && !batch?.running && !quick && !exporting;
+  return (
+    <Sheet title={t('reader.now')} onClose={onClose}>
+      {over && <p className="muted">{t('reader.now.over')}</p>}
+      {job?.running && (
+        <section className="now">
+          <h3>{t('reader.phase.translate')}</h3>
+          <p>
+            {job.total === 0
+              ? t('reader.queued')
+              : job.phase === 'detect'
+                ? t('reader.phase.detect')
+                : job.phase === 'download'
+                  ? // Raw OCR engine messages ("loading tesseract core") mean nothing to a reader.
+                    `${t('reader.phase.download')}${percent ? ` · ${percent}` : '…'}`
+                  : t('reader.progress', { page: (job.pageIndex ?? 0) + 1, phase: t(PHASES[job.phase] ?? 'reader.phase.ocr'), done: job.done + job.failed, total: job.total })}
+          </p>
+          <span className="bar" aria-hidden="true">
+            <span style={{ transform: `scaleX(${Math.max(0.02, share)})` }} />
+          </span>
+          {job.device && <p className="muted small">{t('reader.device', { provider })}</p>}
+          {usesAi && job.phase !== 'download' && (
+            <p className="muted small">
+              <UsageMeter />
+            </p>
+          )}
+          <button className="btn" onClick={() => cancelChapter(id)}>
+            <Icon name="stop" size={16} /> {t('reader.now.stop')}
+          </button>
+        </section>
+      )}
+      {batch?.running && (
+        <section className="now">
+          <h3>{t('reader.now.rest')}</h3>
+          <p>{batch.message}</p>
+          <p className="muted small">
+            {batch.series} · {t('batch.count', { done: batch.done })}
+            {batch.skipped > 0 ? ` · ${t('batch.skipped', { n: batch.skipped })}` : ''}
+          </p>
+          <button className="btn" onClick={stopBatch}>
+            <Icon name="stop" size={16} /> {t('reader.now.stopDownload')}
+          </button>
+        </section>
+      )}
+      {(exporting ?? quick?.message) && (
+        <section className="now">
+          <p>{exporting ?? quick?.message}</p>
+        </section>
+      )}
     </Sheet>
   );
 }
