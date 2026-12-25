@@ -15,7 +15,8 @@ import { getSettings } from './settings';
 import { AMBIENCES, FIGHT, SOUNDS, ambienceId, soundId } from './sfx';
 import { knownCharacters, voiceReference } from './sheets';
 import { linesBefore, numberedStrips, readable } from './speakers';
-import { SAME_AS_RULE, VOICE_RULES, chat, chorusOf, parseJsonAnswer, speakerOf } from './translate/llm';
+import { imageReader, imagesReadable } from './translate/imagereader';
+import { SAME_AS_RULE, VOICE_RULES, chat, chorusOf, isImagesOut, parseJsonAnswer, salvageItems, speakerOf } from './translate/llm';
 import type { Around, Bubble, Chapter, Page, PageDirection, SoundCue } from './types';
 import { aborted, pause, share, type Shared } from './wait';
 
@@ -74,6 +75,8 @@ export function needsDirection(page: Page, now = Date.now()): boolean {
   if (page.status !== 'done') return false;
   const d = page.direction;
   if (!d || d.v < DIRECTION_V) return true;
+  // Told from the texts alone, the AI reading no image then: it does again.
+  if (d.blind && visionEnabled() && imagesReadable()) return true;
   // The AI could not answer for every text: asked again a little later, a few times.
   return Boolean(d.missed && d.missed.tries < RETRIES && now - d.missed.at >= RETRY_MS);
 }
@@ -167,7 +170,7 @@ async function ask(chapter: Chapter, items: Bubble[], image: string | undefined,
     (before ? `Lines just before (who said them):\n${before}\n\n` : '') +
     `Texts:\n${textsFor(items)}`;
   const answer = await chat(
-    getSettings().llm,
+    image ? await imageReader(signal) : getSettings().llm,
     [
       { role: 'system', content: PROMPT(Boolean(image), items.some((b) => b.asDrawn && !b.edited)) },
       {
@@ -176,9 +179,39 @@ async function ask(chapter: Chapter, items: Bubble[], image: string | undefined,
       },
     ],
     signal,
-    3000,
+    directionCap(items.length),
   );
-  return parseJsonAnswer<Answer>(answer);
+  return parsed(answer);
+}
+
+/**
+ * Longest answer for a page of `n` texts. For one line, the AI went round in
+ * circles up to the cap of a full page (18 to 46 s), once every ten pages.
+ */
+export function directionCap(n: number): number {
+  return Math.min(3000, 450 + n * 180);
+}
+
+/** An answer read; cut short (the cap above), its complete lines and sounds. */
+export function parsed(answer: string): Answer {
+  try {
+    return parseJsonAnswer<Answer>(answer);
+  } catch (err) {
+    const lines: unknown[] = [];
+    const sounds: unknown[] = [];
+    const seen = new Set<string>();
+    for (const raw of salvageItems(answer, /"(speaker|kind|sound)"\s*:/)) {
+      const item = raw as LineAnswer & { sound?: unknown };
+      if ('sound' in item) sounds.push(item);
+      // (The same line again and again: the first is the right one.)
+      else if (item.id !== undefined && !seen.has(String(item.id))) {
+        seen.add(String(item.id));
+        lines.push(item);
+      }
+    }
+    if (lines.length === 0) throw err;
+    return { ambience: answer.match(/"ambience"\s*:\s*"([^"]{1,40})"/)?.[1], lines, sounds };
+  }
 }
 
 /** Reads one answer into the direction (texts numbered from 1 in `items`). */
@@ -267,6 +300,8 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
   const found = new Map<string, LineAnswer & { tags?: string }>();
   // What went wrong when the AI did not answer for every text (the page is asked again later).
   let missed: string | undefined;
+  // No model reads images now: the texts alone are sent.
+  let blind = false;
   if (items.length > 0 && aiConfigured()) {
     /** One request: its answer read, or what went wrong kept (the other parts are still asked). */
     const part = async (texts: Bubble[], image: string | undefined, last: string | undefined, nextFirst: string) => {
@@ -279,11 +314,18 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
         direction.ambience = got.ambience === FIGHT ? FIGHT : (direction.ambience ?? got.ambience);
       } catch (err) {
         if ((err as Error).name === 'AbortError') throw err;
-        missed ??= (err as Error).message.slice(0, 160);
+        if (image && isImagesOut(err)) blind = true;
+        else missed ??= (err as Error).message.slice(0, 160);
       }
     };
     try {
       if (visionEnabled()) {
+        await imageReader(signal).catch((err) => {
+          if (!isImagesOut(err)) throw err;
+          blind = true;
+        });
+      }
+      if (visionEnabled() && !blind) {
         const strips = await numberedStrips(page, items, around);
         for (const [i, strip] of strips.entries()) {
           if (signal?.aborted) throw aborted();
@@ -295,9 +337,13 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
           };
           const last = i === 0 ? before : linesBefore({ ...page, bubbles: strips[i - 1].items.map(said) }, chapter.layout);
           await part(strip.items, strip.image, last, nextFirst);
+          if (blind) break;
         }
-      } else {
-        await part(items, undefined, before, '');
+      }
+      if (!visionEnabled() || blind) {
+        const left = items.filter((b) => !found.has(b.id));
+        if (left.length > 0) await part(left, undefined, before, '');
+        if (blind) direction.blind = true;
       }
     } catch (err) {
       if ((err as Error).name === 'AbortError') throw err;
@@ -373,7 +419,7 @@ async function directPage(page: Page, chapter: Chapter, signal: AbortSignal | un
   const ids = new Set(items.map((b) => b.id));
   const spoken = bubbles.filter((b) => ids.has(b.id) && !b.hidden && b.kind !== 'narration' && b.kind !== 'sign');
   const known = spoken.filter((b) => !isNarrator(b.speaker)).length;
-  logInfo('voix', `Mise en scène de la page ${page.index + 1}`, {
+  logInfo('voix', `Mise en scène de la page ${page.index + 1}${blind ? ' (sans l’image, en panne chez l’IA)' : ''}`, {
     personnages: `${known}/${spoken.length} répliques attribuées`,
     ...(fixed > 0 ? { corrigés: fixed } : {}),
     ...(silent.size > 0 ? { onomatopées: silent.size } : {}),

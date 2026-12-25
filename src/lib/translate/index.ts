@@ -52,6 +52,8 @@ export async function translateTexts(
   provider: ProviderId = getSettings().provider,
   /** Asked again, even if translated before in this session. */
   fresh = false,
+  /** The last lines before these, with their translation (for the AI). */
+  context?: string,
 ): Promise<TranslateResult> {
   const keyOf = (t: string) => `${provider}|${source}|${target}|${t}`;
   let missing = [...new Set(texts.filter((t) => t.trim() && (fresh || !cache.has(keyOf(t)))))];
@@ -65,7 +67,7 @@ export async function translateTexts(
       for (let attempt = 0; ; attempt++) {
         const start = performance.now();
         try {
-          const out = await engine.translate({ texts: missing, source, target, signal });
+          const out = await engine.translate({ texts: missing, source, target, signal, context });
           logInfo('translate', `Traduction de ${missing.length} texte(s) par ${engine.id}`, { de: source, vers: target, ms: since(start) });
           const left: string[] = [];
           missing.forEach((t, i) => {

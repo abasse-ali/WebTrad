@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { useT } from '../i18n';
 import { switched } from '../lib/backup';
-import { LLM_PRESETS, updateSettings, useSettings } from '../lib/settings';
-import { checkVisionModel, listModels, testLlm, type ModelCheck, type ModelInfo } from '../lib/translate/llm';
+import { LLM_PRESETS, shortLabel, updateSettings, useSettings } from '../lib/settings';
+import { checkPageReader, type ModelCheck } from '../lib/translate/imagereader';
+import { listModels, testLlm, type ModelInfo } from '../lib/translate/llm';
 import { Icon } from './Icon';
 import { UsageMeter } from './UsageMeter';
 
@@ -11,6 +12,7 @@ export function AiSettings() {
   const t = useT();
   const s = useSettings();
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const seconds = (ms: number) => (ms / 1000).toLocaleString(s.uiLang, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const [testing, setTesting] = useState(false);
   const [allModels, setAllModels] = useState<ModelInfo[] | null>(null);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -37,7 +39,7 @@ export function AiSettings() {
   const visionModels = offered.filter((m) => m.vision).map((m) => m.id);
   const textModels = offered.filter((m) => !m.vision).map((m) => m.id);
 
-  /** Tries every image-reading model on a small image: which answer, read it right, and how fast. */
+  /** Tries every image-reading model on a small page: which answer, read it right, and how fast. */
   const checkModels = async () => {
     const list = visionModels.slice(0, 40);
     const results: ModelCheck[] = [];
@@ -47,7 +49,7 @@ export function AiSettings() {
     const worker = async () => {
       while (next < list.length) {
         const model = list[next++];
-        results.push(await checkVisionModel(s.llm, model));
+        results.push(await checkPageReader(s.llm, model));
         setChecks([...results]);
         setChecking({ done: results.length, total: list.length });
       }
@@ -56,7 +58,7 @@ export function AiSettings() {
     setChecking(null);
   };
   const working = (checks ?? []).filter((c) => c.ok).sort((a, b) => a.ms - b.ms);
-  const failed = (checks ?? []).filter((c) => !c.ok).length;
+  const failed = (checks ?? []).filter((c) => !c.ok);
   const pickModel = (model: string) => {
     updateSettings({ llm: { ...s.llm, model } });
     setTest(null);
@@ -71,8 +73,15 @@ export function AiSettings() {
       updateSettings({ llm });
     }
     try {
-      const out = await testLlm(llm);
-      setTest({ ok: true, text: t('settings.llm.testOk', { text: out }) });
+      const text = t('settings.llm.testOk', { text: await testLlm(llm) });
+      setTest({ ok: true, text });
+      // The pages are images: a provider at times reads texts and no image.
+      if (s.ocrEngine === 'vision') {
+        const read = await checkPageReader(llm, llm.model);
+        if (read.ok) setTest({ ok: true, text: `${text} ${t('settings.llm.images.ok', { s: seconds(read.ms) })}` });
+        else if (read.why === 'out') setTest({ ok: false, text: t('settings.llm.images.out', { provider: shortLabel(preset) }) });
+        else setTest({ ok: false, text: t('settings.llm.images.bad', { why: t(`settings.llm.why.${read.why ?? 'refused'}`) }) });
+      }
     } catch (err) {
       setTest({ ok: false, text: (err as Error).message });
     } finally {
@@ -184,7 +193,7 @@ export function AiSettings() {
               {checking ? <span className="spinner" aria-hidden="true" /> : <Icon name="check" size={19} />}{' '}
               {checking ? t('settings.llm.checking', checking) : t('settings.llm.check', { n: Math.min(40, visionModels.length) })}
             </button>
-            {checks && !checking && <p className="muted">{t('settings.llm.checked', { ok: working.length, failed })}</p>}
+            {checks && !checking && <p className="muted">{t(working.length > 0 ? 'settings.llm.checked' : 'settings.llm.checked.none', { ok: working.length })}</p>}
             {working.length > 0 && (
               <ul className="model-results">
                 {working.map((c, i) => (
@@ -194,9 +203,18 @@ export function AiSettings() {
                         <strong>
                           {c.model} {i === 0 ? `· ${t('settings.llm.fastest')}` : ''}
                         </strong>
-                        <small>{(c.ms / 1000).toFixed(1)} s</small>
+                        <small>{seconds(c.ms)} s</small>
                       </span>
                     </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {!checking && failed.length > 0 && (
+              <ul className="model-failed">
+                {failed.map((c) => (
+                  <li key={c.model}>
+                    <span>{c.model.split('/').pop()}</span> <small>{t(`settings.llm.why.${c.why ?? 'refused'}`)}</small>
                   </li>
                 ))}
               </ul>

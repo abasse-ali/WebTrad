@@ -103,6 +103,11 @@ export const LLM_PRESETS: LlmPreset[] = [
   { id: 'custom', label: 'OpenAI-compatible', baseUrl: '', model: '', needsKey: false },
 ];
 
+/** The name of a provider alone: "NVIDIA", without "(gratuit, build.nvidia.com)". */
+export function shortLabel(preset: LlmPreset): string {
+  return preset.label.replace(/\s*\(.*$/, '');
+}
+
 function browserUiLang(): 'fr' | 'en' {
   const lang = typeof navigator !== 'undefined' ? navigator.language : 'fr';
   return lang.toLowerCase().startsWith('fr') ? 'fr' : 'en';

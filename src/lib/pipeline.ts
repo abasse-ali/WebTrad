@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import type { MessageKey } from '../i18n';
 import { getChapter, getPage, getPages, patchChapter, patchPage, resetStalePages, uid } from './db';
 import { bitmapPixels, context2d, createCanvas, decodeImage, pixelsToCanvas, type DecodedImage } from './image';
 import { cleanBubble, cleanPaper, contrastColor, luminance, detectAllBubbles, enclosingBubble, boxSkew, boxSlant, findBareText, findTextBlocks, fitShift, growToLetters, growToText, innerBox, letterColor, letterHeight, letterHeightByEdges, negative, opposite, paperShape, plainAround, plainPaper, toHex, trimStrokes, maskedCrop, meanLuminance, regionFill, snapToText, type BubbleRegion, type Pixels } from './imageproc';
@@ -19,7 +20,9 @@ import { canReadText } from './native';
 import { LLM_PRESETS, getSettings } from './settings';
 import { mendCutWords, normaliseCase, tidyTranslation, type Box } from './text';
 import { translateTexts } from './translate';
-import { CONTENT_REFUSED, forgetProofModel, isDailyQuota, lastRateLimitAt, llmEngine, proofModelFor, proofreadTexts, visionTranslate, type VisionBubble } from './translate/llm';
+import { CONTENT_REFUSED, forgetProofModel, isDailyQuota, isImagesOut, isModelGone, isSilent, lastRateLimitAt, llmEngine, modelKey, noteSilent, proofModelFor, proofreadTexts, visionTranslate, type VisionBubble } from './translate/llm';
+import { imageReader, replaceGone } from './translate/imagereader';
+import { imagesOut } from './translate/outage';
 import { resumeAfterQuota, switchToBackup } from './backup';
 import { TranslateError } from './translate/types';
 import { looksLikeSpeech, isDrawnEffect, isScreenChat, isSeriesTitle, isSoundEffect, isWatermark, withoutWatermark } from './text';
@@ -27,7 +30,7 @@ import { seriesOf } from './series';
 import { charactersFor, rememberSpeakers } from './cast';
 import { alignToBubbles } from './align';
 import { AUTO, normaliseSourceCode, sameLanguage, sourceLanguage } from './languages';
-import type { Around, Bubble, Chapter, Page } from './types';
+import type { Around, Bubble, Chapter, Page, ProviderId } from './types';
 import { pause, stoppable } from './wait';
 
 // --- job state store ----------------------------------------------------------
@@ -44,6 +47,10 @@ export interface JobState {
   queued?: boolean;
   message?: string;
   engine?: string;
+  /** The AI reads no image now: the device reads the texts, the AI translates them. */
+  device?: boolean;
+  /** Told to the reader once it is over: why it stopped, what it did. */
+  report?: { key: MessageKey; vars?: Record<string, string | number> };
 }
 
 const jobs = new Map<string, JobState>();
@@ -69,6 +76,11 @@ function setJob(chapterId: string, patch: Partial<JobState>) {
   };
   jobs.set(chapterId, { ...prev, ...patch });
   emit();
+}
+
+/** What a job told at its end was read. */
+export function dismissReport(chapterId: string): void {
+  if (jobs.get(chapterId)?.report) setJob(chapterId, { report: undefined });
 }
 
 export function useJobs(): Map<string, JobState> {
@@ -121,6 +133,8 @@ export async function translateBubbles(
   bubbles: Bubble[],
   chapter: Chapter,
   signal?: AbortSignal,
+  /** The engine asked first (that of Réglages by default), and the lines just before, for the AI. */
+  how: { provider?: ProviderId; context?: string } = {},
 ): Promise<{ bubbles: Bubble[]; engine: string }> {
   const todo = bubbles.filter((b) => !b.edited && b.original.trim());
   if (todo.length === 0) return { bubbles, engine: 'none' };
@@ -129,6 +143,9 @@ export async function translateBubbles(
     chapter.sourceLang,
     chapter.targetLang,
     signal,
+    how.provider,
+    false,
+    how.context,
   );
   const byId = new Map(todo.map((b, i) => [b.id, translations[i]]));
   return { bubbles: bubbles.map((b) => (byId.has(b.id) ? { ...b, translation: byId.get(b.id) ?? '' } : b)), engine };
@@ -193,7 +210,7 @@ function sameText(a: string, b: string): boolean {
 async function translateAside(texts: string[], source: string, target: string, signal: AbortSignal): Promise<string[] | undefined> {
   const main = getSettings().llm;
   const model = main.proofModel?.trim() || (await proofModelFor(main).catch(() => undefined));
-  if (!model || model === main.model) return undefined;
+  if (!model || model === main.model || isSilent(model)) return undefined;
   const controller = new AbortController();
   const stop = () => controller.abort();
   signal.addEventListener('abort', stop, { once: true });
@@ -205,6 +222,7 @@ async function translateAside(texts: string[], source: string, target: string, s
     return out;
   } catch (err) {
     if (signal.aborted) throw err;
+    if (controller.signal.aborted || /no complete answer/.test((err as Error).message)) noteSilent(model);
     logWarn('translate', `Traduction à part par ${model} impossible, faite par ${main.model} : ${(err as Error).message.slice(0, 100)}`);
     return undefined;
   } finally {
@@ -320,6 +338,29 @@ async function retranslateChapter(chapter: Chapter, pages: Page[], signal: Abort
   }
 }
 
+/**
+ * One image read and translated by the AI: by the model of Réglages, or by
+ * the one standing in for it while its provider reads no image with it. The
+ * failure that puts a model aside is not waited after: on with the next one,
+ * or with the device (isImagesOut).
+ */
+async function askImage(
+  image: { image: string; width: number; height: number },
+  chapter: Chapter,
+  signal: AbortSignal,
+  context?: string,
+  texts?: number,
+): ReturnType<typeof visionTranslate> {
+  for (;;) {
+    const llm = await imageReader(signal);
+    try {
+      return await visionTranslate(image.image, aiSource(chapter), chapter.targetLang, signal, llm, { width: image.width, height: image.height }, context, chapter.layout, texts);
+    } catch (err) {
+      if (signal.aborted || isModelGone(err) || !imagesOut(modelKey(llm))) throw err;
+    }
+  }
+}
+
 /** Tallest slice sent to the AI, in page widths; past it the page is cut. */
 const SLICE_MAX_RATIO = 2.65;
 
@@ -408,6 +449,15 @@ export async function visionPage(
     if (top + h >= H) break;
   }
 
+  // Blocks of lettering found on the page itself (page pixels).
+  const pageBlocks = findTextBlocks(px).map(toPageBox);
+  /** Texts seen from here in a slice, bubbles and blocks of letters: how long its answer can be. */
+  const textsIn = (top: number, h: number) => {
+    const here = (y: number) => y >= top && y < top + h;
+    const loose = pageBlocks.filter((b) => here(b.y + b.h / 2) && !regions.some((r) => (b.x + b.w / 2) * scale >= r.x && (b.x + b.w / 2) * scale <= r.x + r.w && (b.y + b.h / 2) * scale >= r.y && (b.y + b.h / 2) * scale <= r.y + r.h));
+    return regions.filter((r) => here((r.y + r.h / 2) / scale)).length + loose.length;
+  };
+
   // A few slices at once: the page takes about as long as its slowest slice.
   const results: Awaited<ReturnType<typeof visionTranslate>>[] = new Array(slices.length);
   let next = 0;
@@ -417,7 +467,7 @@ export async function visionPage(
       const slice = slices[i];
       try {
         results[i] = await withRetries(
-          () => visionTranslate(slice.image, aiSource(chapter), chapter.targetLang, signal, undefined, { width: slice.width, height: slice.height }, context, chapter.layout),
+          () => askImage(slice, chapter, signal, context, textsIn(slice.top, slice.h)),
           signal,
           undefined,
           opts.group ? 0 : 1,
@@ -449,8 +499,6 @@ export async function visionPage(
   const found: Found[] = [];
   const inRegion = (x: number, y: number) =>
     regions.find((r) => x * scale >= r.x && x * scale <= r.x + r.w && y * scale >= r.y && y * scale <= r.y + r.h);
-  // Blocks of lettering found on the page itself (page pixels).
-  const pageBlocks = findTextBlocks(px).map((b) => ({ x: b.x / scale, y: b.y / scale, w: b.w / scale, h: b.h / scale }));
   const inkOf = new Map<(typeof regions)[number], boolean>();
   const withInk = (r: (typeof regions)[number]) => {
     if (!inkOf.has(r)) inkOf.set(r, maskedCrop(pageOf(r), r).ink !== null);
@@ -754,10 +802,7 @@ export async function visionPage(
     logInfo('ocr', `Lettrage oublié par l’IA : nouvelle lecture de ce passage`, { blocs: strip.length, haut: Math.round(y0) });
     try {
       const slice = { ...makeSlice(top, h), rescue: strip };
-      const answer = await withRetries(
-        () => visionTranslate(slice.image, aiSource(chapter), chapter.targetLang, signal, undefined, { width: slice.width, height: slice.height }, context, chapter.layout),
-        signal,
-      );
+      const answer = await withRetries(() => askImage(slice, chapter, signal, context, textsIn(top, h)), signal);
       slices.push(slice);
       results.push(answer);
       const before = found.length;
@@ -1920,7 +1965,7 @@ async function stitchSeam(page: Page, bitmap: DecodedImage, chapter: Chapter, si
       const image = canvas.toDataURL('image/jpeg', 0.88);
       const size = { width: canvas.width, height: canvas.height };
       canvas.width = canvas.height = 0;
-      const answer = await withRetries(() => visionTranslate(image, aiSource(chapter), chapter.targetLang, signal, undefined, size, context, chapter.layout), signal);
+      const answer = await withRetries(() => askImage({ image, ...size }, chapter, signal, context), signal);
       const items = answer.bubbles.filter((f) => f.translation.trim() && !sameText(f.text, f.translation) && !isSoundEffect(f.text) && !isWatermark(f.text));
       if (items.length === 0) continue;
       const original = items.map((f) => f.text).join(' ');
@@ -2223,6 +2268,49 @@ export async function decodePage(p: Page): Promise<DecodedImage> {
   }
 }
 
+const detecting = new Map<string, Promise<string>>();
+
+/** The language of a chapter the AI was to tell: found on its pages when the device reads them after all (once for the pages read together). */
+async function findLanguage(chapter: Chapter, signal: AbortSignal): Promise<void> {
+  if (chapter.sourceLang !== AUTO) return;
+  let job = detecting.get(chapter.id);
+  if (!job) {
+    job = onDevice(async () => detectChapterLanguage(chapter, await getPages(chapter.id), signal)).finally(() => detecting.delete(chapter.id));
+    detecting.set(chapter.id, job);
+  }
+  const code = await job;
+  if (chapter.sourceLang !== AUTO) return;
+  logInfo('ocr', `Langue détectée : ${code}`);
+  chapter.sourceLang = code;
+  chapter.autoSource = true;
+  await patchChapter(chapter.id, { sourceLang: code, autoSource: true });
+}
+
+/** One reading on the device at a time: two pages at once are for the AI, which only makes us wait. */
+let deviceTurn: Promise<unknown> = Promise.resolve();
+function onDevice<T>(job: () => Promise<T>): Promise<T> {
+  const run = deviceTurn.then(job);
+  deviceTurn = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * An image read on the device because no AI model reads images now (see
+ * outage.ts), its texts translated by the AI, which still answers texts, with
+ * the lines just before.
+ */
+async function readWithoutImages(image: DecodedImage, chapter: Chapter, signal: AbortSignal, context?: string): Promise<{ bubbles: Bubble[]; engine?: string }> {
+  setJob(chapter.id, { device: true });
+  await findLanguage(chapter, signal);
+  // In the language asked for already: the chapter is shown as it is (see startChapter).
+  if (sameLanguage(chapter.sourceLang, chapter.targetLang)) return { bubbles: [] };
+  const detected = await onDevice(() => ocrPage(image, chapter.sourceLang, { minConfidence: getSettings().minConfidence, signal }));
+  const bubbles = detected.map((d) => toBubble(d, ''));
+  if (bubbles.length === 0) return { bubbles };
+  setJob(chapter.id, { phase: 'translate' });
+  return translateBubbles(bubbles, chapter, signal, { provider: 'llm', context });
+}
+
 /** The busy rows of each page, and the rows not to cut through (each page decoded once). */
 async function stripProfiles(pages: Page[], signal: AbortSignal): Promise<{ busy: Uint16Array; guard?: Uint8Array }[]> {
   const out: { busy: Uint16Array; guard?: Uint8Array }[] = [];
@@ -2249,7 +2337,7 @@ async function stripProfiles(pages: Page[], signal: AbortSignal): Promise<{ busy
  * One stretch of the strip read by the AI, or by the local OCR and then
  * translated as a whole; the texts of each page, in its own coordinates.
  */
-async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal): Promise<{ per: Map<string, Bubble[]>; engine?: string }> {
+async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal): Promise<{ per: Map<string, Bubble[]>; engine?: string; device?: boolean }> {
   const settings = getSettings();
   const { width: W, height: H, segments } = chunk;
   const canvas = createCanvas(W, H);
@@ -2279,10 +2367,21 @@ async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal)
     return { per: new Map(segments.map((sg) => [sg.page.id, []])) };
   }
   let engine: string | undefined = vision ? 'llm' : undefined;
+  /** Read on the device, the AI reading no image. */
+  let device = false;
   if (vision) {
     const context = await storySoFar(chapter, first.index);
     try {
-      all = await visionPage(joined, chapter, signal, context, { group: true });
+      try {
+        all = await visionPage(joined, chapter, signal, context, { group: true });
+        setJob(chapter.id, { device: false });
+      } catch (err) {
+        if (!isImagesOut(err)) throw err;
+        device = true;
+        const read = await readWithoutImages(joined, chapter, signal, context);
+        all = read.bubbles;
+        engine = read.engine ?? engine;
+      }
     } finally {
       joined.close();
     }
@@ -2321,14 +2420,15 @@ async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal)
     });
   }
   const pagesText = first.index === last.index ? `Page ${first.index + 1}` : `Pages ${first.index + 1} à ${last.index + 1}`;
-  logInfo('ocr', `${pagesText} : passage lu ${vision ? 'par l’IA' : 'par l’OCR local'}, coupé entre les cases : ${all.length} texte(s)`, {
+  const byAi = vision && !device;
+  logInfo('ocr', `${pagesText} : passage lu ${byAi ? 'par l’IA' : device ? 'sur l’appareil (images en panne chez l’IA)' : 'par l’OCR local'}, coupé entre les cases : ${all.length} texte(s)`, {
     taille: `${W}×${H}`,
     de: `${first.index + 1}:${segments[0].srcY}`,
     à: `${last.index + 1}:${segments[segments.length - 1].srcY + segments[segments.length - 1].h}`,
-    ...(vision ? { modèle: settings.llm.model } : { langue: chapter.sourceLang, traduction: engine }),
+    ...(byAi ? { modèle: settings.llm.model } : { langue: chapter.sourceLang, traduction: engine }),
     ms: since(start),
   });
-  return { per, engine };
+  return { per, engine, device };
 }
 
 /**
@@ -2400,7 +2500,14 @@ async function processPage(page: Page, chapter: Chapter, signal: AbortSignal): P
       let bubbles: Bubble[];
       try {
         bubbles = await visionPage(bitmap, chapter, signal, context);
+        setJob(chapter.id, { device: false });
       } catch (err) {
+        if (isImagesOut(err)) {
+          const read = await readWithoutImages(bitmap, chapter, signal, context);
+          logInfo('ocr', `Page ${page.index + 1} lue sur l’appareil (images en panne chez l’IA) : ${read.bubbles.length} texte(s)`, { ...where, langue: chapter.sourceLang, traduction: read.engine, ms: since(start) });
+          await patchPage(page.id, { bubbles: read.bubbles, status: 'done', stalled: 0, direction: undefined, readBy: 'device' });
+          return read.engine;
+        }
         // The provider's content filter refuses this image: the page is read
         // on the device instead and only its texts are sent to translate,
         // rather than staying in English.
@@ -2408,6 +2515,7 @@ async function processPage(page: Page, chapter: Chapter, signal: AbortSignal): P
         logWarn('ocr', `Page ${page.index + 1} refusée par le filtre de contenu de l’IA : lecture sur l’appareil à la place`, where);
         refused = true;
         bubbles = [];
+        await findLanguage(chapter, signal);
       }
       if (!refused) {
       try {
@@ -2424,7 +2532,7 @@ async function processPage(page: Page, chapter: Chapter, signal: AbortSignal): P
         modèle: settings.llm.model,
         ms: since(start),
       });
-      await patchPage(page.id, { bubbles, status: 'done', stalled: 0, direction: undefined });
+      await patchPage(page.id, { bubbles, status: 'done', stalled: 0, direction: undefined, readBy: undefined });
       rememberSpeakers(chapter.title, bubbles);
       return 'llm';
       }
@@ -2576,6 +2684,7 @@ export async function proofreadChapter(
       // at 60 s on every batch, halved and asked again, a quarter of an hour.
       const silent = /unreachable|expir|timed? ?out|no complete answer/i.test((err as Error).message);
       if (llm.model !== main.model && (silent || (err instanceof TranslateError ? err.fatal || !err.retryable || /HTTP 4\d\d/.test(err.message) : true)) && !/HTTP 429/.test((err as Error).message) && !(err as Error).message.startsWith(CONTENT_REFUSED)) {
+        if (silent) noteSilent(llm.model);
         // A model chosen for the account and since retired: the next best one.
         if (picked && !main.proofModel?.trim()) {
           gone.add(llm.model);
@@ -2936,7 +3045,7 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
   controllers.set(chapterId, controller);
   // Chapters are processed one after the other (the AI's rate limits and the
   // phone's memory are shared): a second one waits its turn, and says so.
-  setJob(chapterId, { running: true, queued: true, done: 0, failed: 0, total: 0, phase: 'idle', message: undefined, pageIndex: null });
+  setJob(chapterId, { running: true, queued: true, done: 0, failed: 0, total: 0, phase: 'idle', message: undefined, pageIndex: null, device: false, report: undefined });
   const run = ocrQueue.then(async () => {
     setJob(chapterId, { queued: false });
     const chapter = await getChapter(chapterId);
@@ -3004,7 +3113,7 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
     // (see planChunks), each stretch read by one request.
     type Unit = { page: Page } | { chunk: Chunk };
     let units: Unit[] = todo.map((page) => ({ page }));
-    const pending = new Map<string, { bubbles: Bubble[]; need: number; got: number }>();
+    const pending = new Map<string, { bubbles: Bubble[]; need: number; got: number; device?: boolean }>();
     const solo = new Set<string>();
     if (strip) {
       setJob(chapterId, { message: 'Préparation des pages…' });
@@ -3047,9 +3156,18 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
     }
     // The free quota of the day spent: another provider set up in Réglages
     // goes on with the chapter (see backup.ts). Each provider takes over
-    // once at most, so this always ends.
-    const takeOver = (err: unknown): boolean => {
-      if (!isDailyQuota(err) || controller.signal.aborted) return false;
+    // once at most, so this always ends. The model gone from its provider
+    // (they retire them without notice): another one of the account takes its
+    // place, for good.
+    const takeOver = async (err: unknown): Promise<boolean> => {
+      if (controller.signal.aborted) return false;
+      if (isModelGone(err)) {
+        const old = getSettings().llm.model;
+        const model = await replaceGone(visionEnabled());
+        if (model && model !== old) logWarn('job', `Le modèle ${old} n’existe plus chez ce fournisseur : ${model} prend sa place`);
+        return model !== undefined && !controller.signal.aborted;
+      }
+      if (!isDailyQuota(err)) return false;
       const before = getSettings().llm.preset;
       const label = switchToBackup();
       if (!label) return false;
@@ -3064,14 +3182,15 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
       setJob(chapterId, { pageIndex: pages[0].index, phase: 'ocr' });
       for (const p of pages) if (p.status !== 'ocr') await patchPage(p.id, { status: 'ocr', error: undefined });
       try {
-        const { per, engine } = await processChunk(unit.chunk, chapter, controller.signal);
+        const { per, engine, device } = await processChunk(unit.chunk, chapter, controller.signal);
         for (const p of pages) {
           const a = pending.get(p.id)!;
           a.bubbles.push(...(per.get(p.id) ?? []));
+          a.device ||= device;
           a.got++;
           if (a.got < a.need) continue;
           // (Read again, a page has other texts: the way the old ones were to be said goes.)
-          await patchPage(p.id, { bubbles: a.bubbles, status: 'done', stalled: 0, direction: undefined });
+          await patchPage(p.id, { bubbles: a.bubbles, status: 'done', stalled: 0, direction: undefined, readBy: a.device ? 'device' : undefined });
           rememberSpeakers(chapter.title, a.bubbles);
           done++;
         }
@@ -3082,10 +3201,10 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
           return 'stop';
         }
         if (err instanceof TranslateError && err.fatal) {
-          if (takeOver(err)) return doUnit(unit);
+          if (await takeOver(err)) return doUnit(unit);
           for (const p of pages) await patchPage(p.id, { status: 'pending', error: undefined });
           logError('job', `Traduction arrêtée à la page ${pages[0].index + 1} : ${(err as Error).message}`, { chapitre: chapter.title });
-          setJob(chapterId, { message: (err as Error).message });
+          setJob(chapterId, { report: { key: 'reader.report.stopped', vars: { why: (err as Error).message } } });
           stopped = true;
           return 'stop';
         }
@@ -3123,11 +3242,11 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
         }
         const message = (err as Error).message || String(err);
         if (err instanceof TranslateError && err.fatal) {
-          if (takeOver(err)) return doPage(page);
+          if (await takeOver(err)) return doPage(page);
           // The next pages would be refused the same way: they wait, untouched.
           await patchPage(page.id, { status: page.bubbles.length ? 'done' : 'pending', error: undefined });
           logError('job', `Traduction arrêtée à la page ${page.index + 1} : ${message}`, { chapitre: chapter.title });
-          setJob(chapterId, { message });
+          setJob(chapterId, { report: { key: 'reader.report.stopped', vars: { why: message } } });
           stopped = true;
           return 'stop';
         }
@@ -3206,11 +3325,11 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
           setJob(chapterId, { done, engine: 'llm', message: undefined });
         } catch (err) {
           if ((err as Error).name === 'AbortError') return;
-          if (takeOver(err)) return again();
+          if (await takeOver(err)) return again();
           // The translations there were stay.
           stopped = true;
           logError('job', `Retraduction arrêtée : ${(err as Error).message}`, { chapitre: chapter.title });
-          setJob(chapterId, { message: (err as Error).message });
+          setJob(chapterId, { report: { key: 'reader.report.stopped', vars: { why: (err as Error).message } } });
         }
       };
       await again();
@@ -3232,14 +3351,20 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
       setJob(chapterId, { phase: 'translate', pageIndex: null, message: 'Relecture des traductions…' });
       try {
         const fixed = opts.proofreadOnly ? await proofreadChapter(chapter, todo.map((p) => p.id), controller.signal) : await proofreadSoFar(true);
-        setJob(chapterId, { message: opts.proofreadOnly ? `Relecture faite : ${fixed} correction(s)` : undefined });
+        setJob(chapterId, { message: undefined });
+        if (opts.proofreadOnly) setJob(chapterId, { report: fixed > 0 ? { key: 'reader.report.proofread', vars: { n: fixed } } : { key: 'reader.report.proofread.none' } });
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
           logWarn('job', `Relecture non faite : ${(err as Error).message.slice(0, 120)}`);
-          setJob(chapterId, { message: `Relecture non faite : ${(err as Error).message.slice(0, 80)}` });
+          setJob(chapterId, { message: undefined });
+          if (opts.proofreadOnly) setJob(chapterId, { report: { key: 'reader.report.proofread.failed', vars: { why: (err as Error).message.slice(0, 120) } } });
         }
       }
     }
+    // Pages read without the AI, its provider reading no image: they can be read again once it does.
+    const ids = new Set(todo.map((p) => p.id));
+    const byDevice = opts.translateOnly || opts.proofreadOnly ? 0 : (await getPages(chapterId)).filter((p) => ids.has(p.id) && p.readBy === 'device' && p.bubbles.length > 0).length;
+    if (byDevice > 0 && !jobs.get(chapterId)?.report) setJob(chapterId, { report: { key: 'reader.report.device', vars: { n: byDevice } } });
     await refreshStats(chapterId);
     logInfo('job', `Fin de « ${chapter.title} » : ${done} page(s) faite(s), ${failed} en erreur${controller.signal.aborted || stopped ? ', arrêté' : ''}`, {
       ms: since(jobStart),

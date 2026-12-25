@@ -10,6 +10,7 @@ import { context2d, createCanvas, decodeImage, type DecodedImage } from './image
 import { logInfo, logWarn } from './log';
 import { visionEnabled } from './pipeline';
 import { tailsOf, type Tail } from './tails';
+import { imageReader, imagesReadable } from './translate/imagereader';
 import { identifySpeakers } from './translate/llm';
 import type { Around, Bubble, Chapter, Page } from './types';
 import { aborted, share, type Shared } from './wait';
@@ -70,7 +71,7 @@ function unknown(page: Page): Bubble[] {
 }
 
 export function needsSpeakers(page: Page): boolean {
-  return visionEnabled() && unknown(page).length > 0;
+  return visionEnabled() && unknown(page).length > 0 && imagesReadable();
 }
 
 const pending = new Map<string, Shared<Page>>();
@@ -227,7 +228,7 @@ async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | 
     if (signal?.aborted) throw aborted();
     const texts = strip.items.map((b, i) => ({ id: i + 1, text: b.original || b.translation }));
     try {
-      const answer = await identifySpeakers(strip.image, texts, { characters: charactersFor(chapter.title), before }, signal);
+      const answer = await identifySpeakers(strip.image, texts, { characters: charactersFor(chapter.title), before }, signal, await imageReader(signal));
       strip.items.forEach((b, i) => found.set(b.id, answer.get(i + 1) ?? {}));
     } catch (err) {
       if ((err as Error).name === 'AbortError') throw err;

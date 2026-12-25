@@ -163,6 +163,8 @@ export interface PageDirection {
   ambience?: string;
   /** The AI could not answer for every text: when, how many times, why (the page is asked again). */
   missed?: { at: number; tries: number; error: string };
+  /** Told from the texts alone while the AI read no image: asked again once it does. */
+  blind?: boolean;
 }
 
 export interface Page {
@@ -183,6 +185,8 @@ export interface Page {
   /** Incremented on every change (cheap equality check for the UI). */
   rev?: number;
   bubbles: Bubble[];
+  /** 'device': read on the device though the AI was to read it (its provider read no image that day): worth reading again. */
+  readBy?: 'device';
   /** Reading aloud with expressive voices: delivery, sounds and ambience of the page. */
   direction?: PageDirection;
   /**

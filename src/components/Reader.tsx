@@ -8,13 +8,13 @@ import { isNativeApp, volumeButtonsTurnPages } from '../lib/native';
 import { clearLayoutCache, type LayoutOptions } from '../lib/layout';
 import { covered, placeText, readBox, translateAgain } from '../lib/byhand';
 import { isImageUrl } from '../lib/importers';
-import { cancelChapter, startChapter, stopChapter, useJob } from '../lib/pipeline';
+import { cancelChapter, dismissReport, startChapter, stopChapter, useJob } from '../lib/pipeline';
 import { clearPosition, loadPosition, savePosition, setLastRead, type ReadingPosition } from '../lib/progress';
 import { shownAt, twinChanges } from '../lib/seams';
 import { guessNextUrl, neighbours, seriesOf } from '../lib/series';
 import { quickImport } from '../lib/quick';
 import { batchRunning, downloadRest, nextUrlOf, useBatch } from '../lib/batch';
-import { getSettings, updateSettings, useSettings } from '../lib/settings';
+import { LLM_PRESETS, getSettings, shortLabel, updateSettings, useSettings } from '../lib/settings';
 import type { Box } from '../lib/text';
 import type { Bubble, Chapter, Page, ReaderMode } from '../lib/types';
 import { navigate } from '../router';
@@ -43,6 +43,8 @@ export function Reader({ id }: { id: string }) {
   const settings = useSettings();
   // The AI reads (or translates) the pages: its request count is shown while it works.
   const usesAi = settings.ocrEngine === 'vision' || settings.provider === 'llm';
+  const provider = LLM_PRESETS.find((p) => p.id === settings.llm.preset);
+  const providerName = provider ? shortLabel(provider) : 'l’IA';
   const { chapter, pages } = useChapter(id);
   const job = useJob(id);
   const batch = useBatch();
@@ -566,7 +568,10 @@ export function Reader({ id }: { id: string }) {
   };
 
   const pending = pages?.filter((p) => p.status !== 'done').length ?? 0;
+  /** Pages read without the AI, its provider reading no image that day. */
+  const byDevice = pages?.filter((p) => p.status === 'done' && p.readBy === 'device').map((p) => p.id) ?? [];
   const running = job?.running ?? false;
+  const report = running ? undefined : job?.report;
   const phaseKey: Record<string, MessageKey> = {
     detect: 'reader.phase.detect',
     ocr: 'reader.phase.ocr',
@@ -574,7 +579,7 @@ export function Reader({ id }: { id: string }) {
     download: 'reader.phase.download',
   };
   const progress = running && job && job.total > 0 ? (job.done + job.failed) / job.total : 0;
-  const hasStatus = running || (pending > 0 && Boolean(pages)) || exporting !== null || notice !== null || editing || (chapter?.raw === true && !running);
+  const hasStatus = running || (pending > 0 && Boolean(pages)) || exporting !== null || notice !== null || report !== undefined || editing || (chapter?.raw === true && !running);
   // Anything the reader must see or is interacting with keeps the bar in place.
   const open = editing || menuOpen || viewOpen || langOpen || renameOpen || exportOpen || draft !== null;
   const hidden = barHidden && !open && exporting === null && !attention;
@@ -754,6 +759,11 @@ export function Reader({ id }: { id: string }) {
                   <Icon name="list" size={20} /> {t('missing.check')}
                 </button>
               )}
+              {byDevice.length > 0 && (
+                <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), void startChapter(id, { pageIds: byDevice }))} disabled={running}>
+                  <Icon name="refresh" size={20} /> {t('reader.deviceAgain', { n: byDevice.length })}
+                </button>
+              )}
               <button className="sheet-item" role="menuitem" onClick={() => void reanalyseAll()}>
                 <Icon name="scan" size={20} /> {t('reader.reanalyse')}
               </button>
@@ -801,6 +811,7 @@ export function Reader({ id }: { id: string }) {
                         })}
               </span>
             )}
+            {running && job?.device && <span className="status-note">{t('reader.device', { provider: providerName })}</span>}
             {running && job?.phase !== 'download' && usesAi && <UsageMeter />}
             {running && (
               <button className="btn small ghost" onClick={() => cancelChapter(id)}>
@@ -818,6 +829,14 @@ export function Reader({ id }: { id: string }) {
               </button>
             )}
             {exporting && <span>{exporting}</span>}
+            {report && (
+              <span className={`notice-inline ${/stopped|failed/.test(report.key) ? '' : 'plain'}`}>
+                {t(report.key, report.vars)}
+                <button className="icon-btn" onClick={() => dismissReport(id)} aria-label={t('common.close')}>
+                  <Icon name="close" size={14} />
+                </button>
+              </span>
+            )}
             {notice && (
               <span className="notice-inline">
                 {notice}
