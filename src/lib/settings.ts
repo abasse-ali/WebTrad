@@ -153,6 +153,7 @@ export const DEFAULT_SETTINGS: Settings = {
   scrollSpeed: DEFAULT_SPEED,
   voiceRate: 1,
   voiceEngine: 'mix',
+  voiceChain: true,
   eleven: DEFAULT_ELEVEN,
 };
 

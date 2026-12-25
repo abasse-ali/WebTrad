@@ -270,6 +270,8 @@ export interface Settings {
   voiceRate: number;
   /** Reading aloud: device voices, NVIDIA or ElevenLabs. */
   voiceEngine: VoiceEngine;
+  /** Reading aloud goes on with the next chapter by itself. */
+  voiceChain?: boolean;
   eleven: ElevenSettings;
   /** NVIDIA key for the voices; empty: the one of the AI settings. */
   ttsNvidiaKey?: string;

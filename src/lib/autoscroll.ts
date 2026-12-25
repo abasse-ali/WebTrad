@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { keepScreenOn } from './screen';
 
 /** Number of speeds of the automatic scrolling. */
 export const SPEED_LEVELS = 9;
@@ -66,36 +67,15 @@ export function useAutoScroll(active: boolean, level: number, onEnd: () => void)
     window.addEventListener('touchcancel', touchEnd, { passive: true });
 
     // Nobody touches the screen while it scrolls: keep it from going to sleep.
-    let lock: WakeLockSentinel | null = null;
-    let stopped = false;
-    const acquire = async () => {
-      if (stopped || lock || document.visibilityState !== 'visible') return;
-      try {
-        const l = await navigator.wakeLock?.request('screen');
-        if (!l) return;
-        if (stopped || lock) return void l.release().catch(() => undefined);
-        lock = l;
-        l.addEventListener('release', () => {
-          if (lock === l) lock = null;
-        });
-      } catch {
-        /* unsupported or refused: the scrolling still works */
-      }
-    };
-    const onVisible = () => void acquire();
-    document.addEventListener('visibilitychange', onVisible);
-    void acquire();
+    const letSleep = keepScreenOn();
 
     return () => {
-      stopped = true;
       cancelAnimationFrame(frame);
       window.removeEventListener('wheel', hold);
       window.removeEventListener('touchstart', touchStart);
       window.removeEventListener('touchend', touchEnd);
       window.removeEventListener('touchcancel', touchEnd);
-      document.removeEventListener('visibilitychange', onVisible);
-      void lock?.release().catch(() => undefined);
-      lock = null;
+      letSleep();
     };
   }, [active]);
 }

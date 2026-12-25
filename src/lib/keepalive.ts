@@ -8,6 +8,7 @@
 
 import { logInfo } from './log';
 import { isNativeApp, nativeKeepAlive, otherAudioPlaying } from './native';
+import { keepScreenOn } from './screen';
 import { getSettings } from './settings';
 
 const JOB_LOCK = 'webtrad-job';
@@ -151,29 +152,8 @@ function backgroundWork(on: boolean): void {
 }
 
 let processing = false;
-let sentinel: WakeLockSentinel | null = null;
+let letSleep: (() => void) | null = null;
 let releaseJobLock: (() => void) | null = null;
-let listening = false;
-
-async function acquireWakeLock(): Promise<void> {
-  if (!processing || sentinel || typeof document === 'undefined' || document.visibilityState !== 'visible') return;
-  try {
-    const lock = await navigator.wakeLock?.request('screen');
-    if (!lock) return;
-    if (!processing || sentinel) {
-      void lock.release().catch(() => undefined);
-      return;
-    }
-    sentinel = lock;
-    // The browser drops the lock when the page is hidden: forget it so it is
-    // requested again when the page comes back.
-    lock.addEventListener('release', () => {
-      if (sentinel === lock) sentinel = null;
-    });
-  } catch {
-    /* unsupported, battery saver… reading still works, the screen may just sleep */
-  }
-}
 
 function holdJobLock(): void {
   if (typeof navigator === 'undefined' || !navigator.locks || releaseJobLock) return;
@@ -208,17 +188,13 @@ export function keepWorking(owner: string, active: boolean): void {
   if (next === processing) return;
   processing = next;
   if (next) {
-    if (!listening && typeof document !== 'undefined') {
-      listening = true;
-      document.addEventListener('visibilitychange', () => void acquireWakeLock());
-    }
-    void acquireWakeLock();
+    letSleep ??= keepScreenOn();
     holdJobLock();
     backgroundWork(true);
   } else {
     backgroundWork(false);
-    void sentinel?.release().catch(() => undefined);
-    sentinel = null;
+    letSleep?.();
+    letSleep = null;
     releaseJobLock?.();
     releaseJobLock = null;
   }

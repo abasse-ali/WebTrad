@@ -162,9 +162,22 @@ export function playTogether(lines: { buffer: AudioBuffer; rate?: number }[], si
       finish();
     };
     for (const src of sources) src.addEventListener('ended', () => --left === 0 && finish());
-    // In case "ended" never comes (context suspended by the system).
+    // In case "ended" never comes. A sound held by the system (a call, the
+    // phone locked) is waited for: the lines went by unheard meanwhile.
+    const context = ctx;
     const longest = Math.max(...buffers.map((b) => b.duration));
-    const timer = setTimeout(finish, longest * 1000 + 1500);
+    const end = context.currentTime + longest + 1.5;
+    let seen = context.currentTime;
+    const check = () => {
+      const now = context.currentTime;
+      const running = context.state === 'running';
+      // Over, or a clock that stands still though the sound is said to run.
+      if (now >= end || (running && now === seen)) return finish();
+      seen = now;
+      if (!running) void context.resume().catch(() => undefined);
+      timer = setTimeout(check, running ? Math.max(200, (end - now) * 1000) : 1000);
+    };
+    let timer = setTimeout(check, longest * 1000 + 1500);
     signal.addEventListener('abort', stop, { once: true });
   });
 }
