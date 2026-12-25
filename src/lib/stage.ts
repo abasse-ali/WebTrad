@@ -17,6 +17,50 @@ let ambience: { id: string; source: AudioBufferSourceNode; gain: GainNode } | nu
 const live = new Set<AudioBufferSourceNode>();
 const decoded = new Map<string, Promise<AudioBuffer>>();
 
+// --- out of sight ------------------------------------------------------------------
+//
+// With the phone locked, iOS may hold the Web Audio sound of an app, and lets
+// an <audio> element go on: when that happens the mix goes through one, until
+// the app is back on screen. (iOS 26.5 lets the mix itself go on.)
+
+let relay: { node: MediaStreamAudioDestinationNode; element: HTMLAudioElement } | null = null;
+let relayed = false;
+
+function throughElement(on: boolean): void {
+  if (!ctx || relayed === on) return;
+  relayed = on;
+  master.disconnect();
+  if (!on) {
+    master.connect(ctx.destination);
+    relay?.element.pause();
+    return;
+  }
+  if (!relay) {
+    const node = ctx.createMediaStreamDestination();
+    const element = new Audio();
+    element.setAttribute('playsinline', '');
+    element.srcObject = node.stream;
+    relay = { node, element };
+  }
+  master.connect(relay.node);
+  playRelay();
+  void ctx.resume().catch(() => undefined);
+}
+
+function playRelay(): void {
+  // Refused (a call is going on): the lines wait, as they do on screen.
+  void relay?.element.play().catch(() => throughElement(false));
+}
+
+/** Sends the sound the way iOS lets it through, on screen or not. */
+function follow(): void {
+  if (!ctx || typeof document === 'undefined') return;
+  if (!document.hidden) return throughElement(false);
+  if (ctx.state !== 'running') {
+    if (live.size > 0) throughElement(true);
+  } else if (relayed && relay?.element.paused) playRelay();
+}
+
 /** Ambience level while a line is said, relative to its own. */
 const DUCK = 0.45;
 
@@ -38,6 +82,10 @@ export function unlockStage(): void {
     voiceBus.connect(master);
     sfxBus.connect(master);
     ambienceBus.connect(master);
+    if (typeof document !== 'undefined') {
+      ctx.onstatechange = follow;
+      document.addEventListener('visibilitychange', follow);
+    }
   }
   // Heard even with the ring switch on silent, like a video (iOS 17 Audio Session API).
   const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
@@ -162,9 +210,25 @@ export function playTogether(lines: { buffer: AudioBuffer; rate?: number }[], si
       finish();
     };
     for (const src of sources) src.addEventListener('ended', () => --left === 0 && finish());
-    // In case "ended" never comes (context suspended by the system).
+    // In case "ended" never comes. A sound held by the system (a call, the
+    // phone locked) is waited for: the lines went by unheard meanwhile.
+    const context = ctx;
     const longest = Math.max(...buffers.map((b) => b.duration));
-    const timer = setTimeout(finish, longest * 1000 + 1500);
+    const end = context.currentTime + longest + 1.5;
+    let seen = context.currentTime;
+    const check = () => {
+      const now = context.currentTime;
+      const running = context.state === 'running';
+      // Over, or a clock that stands still though the sound is said to run.
+      if (now >= end || (running && now === seen)) return finish();
+      seen = now;
+      if (!running) {
+        follow();
+        void context.resume().catch(() => undefined);
+      }
+      timer = setTimeout(check, running ? Math.max(200, (end - now) * 1000) : 1000);
+    };
+    let timer = setTimeout(check, longest * 1000 + 1500);
     signal.addEventListener('abort', stop, { once: true });
   });
 }

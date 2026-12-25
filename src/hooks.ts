@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { getChapter, getPages, listChapters, onDbChange } from './lib/db';
+import { getChapter, getPage, getPages, listChapters, onDbChange } from './lib/db';
 import type { Chapter, Page } from './lib/types';
 
-/** Re-runs `load` whenever the database changes for the given chapter (or any). */
+/** Re-runs `load` whenever the record of the given chapter (or of any) changes. A page of it alone does not count: see usePages. */
 function useDbQuery<T>(load: () => Promise<T>, chapterId: string | null, deps: unknown[]): T | undefined {
   const [value, setValue] = useState<T | undefined>(undefined);
   useEffect(() => {
@@ -18,8 +18,9 @@ function useDbQuery<T>(load: () => Promise<T>, chapterId: string | null, deps: u
       }, 30);
     };
     load().then((v) => alive && setValue(v));
-    const off = onDbChange((id) => {
-      if (chapterId === null || id === null || id === chapterId) refresh();
+    const off = onDbChange((change) => {
+      if (change.pageId) return;
+      if (chapterId === null || change.chapterId === null || change.chapterId === chapterId) refresh();
     });
     return () => {
       alive = false;
@@ -33,10 +34,65 @@ export function useChapters(): Chapter[] | undefined {
   return useDbQuery(listChapters, null, []);
 }
 
+/** `pages` with the fresh copies of some of them in their place (the others keep their identity: they are not drawn again). */
+export function withFresh(pages: Page[], fresh: (Page | undefined)[]): Page[] {
+  const byId = new Map(fresh.filter((p): p is Page => p !== undefined).map((p) => [p.id, p]));
+  return byId.size > 0 ? pages.map((p) => byId.get(p.id) ?? p) : pages;
+}
+
+/**
+ * The pages of a chapter, kept up to date. A page that changes is read again
+ * alone: each step of a translation reloaded the images of the whole chapter
+ * (tens of megabytes, on a phone).
+ */
+function usePages(id: string): Page[] | undefined {
+  const [pages, setPages] = useState<Page[] | undefined>(undefined);
+  useEffect(() => {
+    let alive = true;
+    let all = true;
+    const changed = new Set<string>();
+    let waiting = false;
+    // One reading at a time: an older one never lands on a newer one.
+    let last: Promise<void> = Promise.resolve();
+    const read = async () => {
+      waiting = false;
+      if (!alive) return;
+      if (all) {
+        all = false;
+        changed.clear();
+        const list = await getPages(id);
+        if (alive) setPages(list);
+        return;
+      }
+      const ids = [...changed];
+      changed.clear();
+      const fresh = await Promise.all(ids.map(getPage));
+      if (alive) setPages((list) => list && withFresh(list, fresh));
+    };
+    const refresh = (delay: number) => {
+      if (waiting) return;
+      waiting = true;
+      // Coalesce bursts of writes into one reading.
+      setTimeout(() => (last = last.then(read).catch(() => undefined)), delay);
+    };
+    refresh(0);
+    const off = onDbChange((change) => {
+      if (change.record || (change.chapterId !== null && change.chapterId !== id)) return;
+      if (change.pageId) changed.add(change.pageId);
+      else all = true;
+      refresh(30);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [id]);
+  return pages;
+}
+
 export function useChapter(id: string): { chapter: Chapter | null | undefined; pages: Page[] | undefined } {
   const chapter = useDbQuery(async () => (await getChapter(id)) ?? null, id, [id]);
-  const pages = useDbQuery(() => getPages(id), id, [id]);
-  return { chapter, pages };
+  return { chapter, pages: usePages(id) };
 }
 
 /** Object URL for a blob, revoked automatically. */

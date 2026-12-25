@@ -30,6 +30,8 @@ import MediaPlayer
  *   event "volumeButton" { direction: "up" | "down" } for each press
  *   keepAlive({ on }) -> {}: while a chapter is being translated, the app
  *     keeps running when the reader leaves it or locks the phone (see below).
+ *   readText({ image, languages }) -> { lines }: the text of an image (base64)
+ *     read by the system's own recogniser (TextReader.swift).
  */
 @objc(WebTradBrowserPlugin)
 public class WebTradBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
@@ -41,8 +43,43 @@ public class WebTradBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "readClipboard", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "keepAlive", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "otherAudio", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "volumeButtons", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "volumeButtons", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "readText", returnType: CAPPluginReturnPromise)
     ]
+
+    // MARK: - Reading text
+
+    /// One image at a time, away from the main thread.
+    private static let readingQueue = DispatchQueue(label: "webtrad.text", qos: .userInitiated)
+
+    @objc func readText(_ call: CAPPluginCall) {
+        guard let image = call.getString("image"), let data = Data(base64Encoded: image) else {
+            call.reject("No image")
+            return
+        }
+        let languages = call.getArray("languages", String.self) ?? []
+        Self.readingQueue.async {
+            autoreleasepool {
+                do {
+                    let lines = try TextReader.read(data, languages: languages)
+                    call.resolve(["lines": lines.map { line -> [String: Any] in
+                        [
+                            "text": line.text,
+                            "confidence": line.confidence,
+                            "box": line.box,
+                            "height": line.height,
+                            "angle": line.angle,
+                            "words": line.words.map { ["text": $0.text, "box": $0.box] as [String: Any] }
+                        ]
+                    }])
+                } catch TextReader.Failure.unknownLanguage {
+                    call.reject("Language not read by the system", "LANGUAGE")
+                } catch {
+                    call.reject(error.localizedDescription)
+                }
+            }
+        }
+    }
 
     // MARK: - Volume buttons turn the pages
 

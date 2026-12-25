@@ -13,13 +13,14 @@
  */
 import { useSyncExternalStore } from 'react';
 import { translate, type MessageKey } from '../i18n';
-import { listChapters } from './db';
+import { listChapters, patchChapter } from './db';
 import { keepWorking } from './keepalive';
 import { createChapter, guessTitle, ImportError, isImageUrl } from './importers';
 import { AUTO } from './languages';
 import { logError, logInfo } from './log';
+import { startChapter } from './pipeline';
 import { fetchChapter, seriesInLanguage } from './quick';
-import { guessNextUrl, seriesOf } from './series';
+import { guessNextUrl, neighbours, seriesOf } from './series';
 import { getSettings } from './settings';
 import type { Chapter } from './types';
 
@@ -79,6 +80,87 @@ export function sameSeries(a: string, b: string): boolean {
   return !ka || !kb || ka === kb;
 }
 
+/** How the chapters after `from` are kept: read as they are when it is, or when the series is already in the target language. */
+async function sameWay(from: Chapter): Promise<{ raw: boolean; sameLang: boolean }> {
+  const sameLang = Boolean(from.sameLanguage) || (await seriesInLanguage(from.title, from.targetLang));
+  return { raw: Boolean(from.raw) || sameLang, sameLang };
+}
+
+/**
+ * The chapter at `url`, imported the way `from` was: 'end' when the series
+ * stops before it (no such page, or one of something else), null when the
+ * reader stopped it. `visited`: the pages already gone through.
+ */
+async function importFollowing(
+  url: string,
+  from: Chapter,
+  lastTitle: string,
+  way: { raw: boolean; sameLang: boolean },
+  visited: Set<string>,
+  signal: AbortSignal,
+  onImages: (done: number, total: number) => void,
+): Promise<{ chapter: Chapter; page: string; next: string | null } | 'end' | null> {
+  const settings = getSettings();
+  const t = (key: MessageKey) => translate(settings.uiLang, key);
+  let found;
+  try {
+    found = await fetchChapter(url, t, onImages, signal, undefined, true);
+  } catch (err) {
+    if (signal.aborted) return null;
+    // The chapter after the last one does not exist: the end of the series.
+    if (err instanceof ImportError && err.code === 'PAGE_UNREACHABLE') return 'end';
+    throw err;
+  }
+  // The in-app browser closed by the reader: stopped there.
+  if (signal.aborted || !found) return null;
+  const title = found.title || guessTitle(url);
+  if (found.images.length === 0 || !sameSeries(title, lastTitle) || (found.page && visited.has(found.page) && found.page !== url)) return 'end';
+  const chapter = await createChapter({
+    title,
+    images: found.images,
+    sourceLang: from.sourceLang !== AUTO ? from.sourceLang : settings.sourceLang,
+    targetLang: from.targetLang,
+    layout: from.layout,
+    origin: found.page ?? url,
+    nextUrl: found.nextUrl,
+    coverBlob: found.coverBlob,
+    raw: way.raw,
+    sameLanguage: way.sameLang || undefined,
+    deferred: way.raw ? undefined : true,
+  });
+  const page = found.page ?? url;
+  return { chapter, page, next: found.nextUrl ?? (isImageUrl(page) ? null : guessNextUrl(page)) };
+}
+
+/**
+ * The chapter that follows `from`, for reading on without a touch (the voice
+ * goes from one chapter to the next): the one of the library, else imported
+ * from the website. Null when the series ends there, or when it was stopped.
+ */
+export async function bringNext(from: Chapter, signal: AbortSignal): Promise<Chapter | null> {
+  const there = async () => neighbours(await listChapters(), from).next ?? null;
+  let next = await there();
+  // "Download the rest" is under way: it brings it.
+  while (!next && controller && !signal.aborted) {
+    await new Promise((r) => setTimeout(r, 1500));
+    next = await there();
+  }
+  if (next || signal.aborted) return next;
+  const url = nextUrlOf(from);
+  if (!url) return null;
+  logInfo('import', `Chapitre suivant préparé pour la lecture à voix haute : ${url}`);
+  const got = await importFollowing(url, from, from.title, await sameWay(from), new Set(from.origin ? [from.origin] : []), signal, () => undefined);
+  return got && got !== 'end' ? got.chapter : null;
+}
+
+/** Translates now a chapter that would wait for its opening (or whose translation was interrupted). */
+export async function makeReady(chapter: Chapter): Promise<void> {
+  if (chapter.raw) return;
+  if (chapter.deferred) await patchChapter(chapter.id, { deferred: false }, false);
+  else if (chapter.stats && chapter.stats.done >= chapter.stats.total) return;
+  void startChapter(chapter.id);
+}
+
 /** Downloads the chapters after `from`, until the last one (or a stop). */
 export async function downloadRest(from: Chapter): Promise<void> {
   if (controller) return;
@@ -87,9 +169,8 @@ export async function downloadRest(from: Chapter): Promise<void> {
   const settings = getSettings();
   const t = (key: MessageKey, vars?: Record<string, string | number>) => translate(settings.uiLang, key, vars);
   const series = seriesOf(from.title).name || from.title;
-  // Read as it is: when chosen for this chapter, or when the series is already in the target language.
-  const sameLang = Boolean(from.sameLanguage) || (await seriesInLanguage(from.title, from.targetLang));
-  const raw = Boolean(from.raw) || sameLang;
+  const way = await sameWay(from);
+  const { raw } = way;
   let done = 0;
   let skipped = 0;
   let endReached = false;
@@ -117,44 +198,13 @@ export async function downloadRest(from: Chapter): Promise<void> {
       }
       const n = done + skipped + 1;
       show(t('batch.fetching', { n }));
-      let found;
-      try {
-        found = await fetchChapter(url, t, (got, total) => show(t('batch.images', { n, done: got, total })), own.signal, undefined, true);
-      } catch (err) {
-        if (own.signal.aborted) break;
-        // The chapter after the last one does not exist: the end of the series.
-        if (err instanceof ImportError && err.code === 'PAGE_UNREACHABLE') {
-          endReached = true;
-          break;
-        }
-        throw err;
-      }
-      if (own.signal.aborted) break;
-      // The in-app browser closed by the reader: stopped there.
-      if (!found) break;
-      const title = found.title || guessTitle(url);
-      if (found.images.length === 0 || !sameSeries(title, lastTitle) || (found.page && visited.has(found.page) && found.page !== url)) {
-        endReached = true;
-        break;
-      }
-      await createChapter({
-        title,
-        images: found.images,
-        sourceLang: from.sourceLang !== AUTO ? from.sourceLang : settings.sourceLang,
-        targetLang: from.targetLang,
-        layout: from.layout,
-        origin: found.page ?? url,
-        nextUrl: found.nextUrl,
-        coverBlob: found.coverBlob,
-        raw,
-        sameLanguage: sameLang || undefined,
-        deferred: raw ? undefined : true,
-      });
+      const got = await importFollowing(url, from, lastTitle, way, visited, own.signal, (images, total) => show(t('batch.images', { n, done: images, total })));
+      if (got === 'end') endReached = true;
+      if (!got || got === 'end') break;
       done++;
-      lastTitle = title;
-      const page = found.page ?? url;
-      visited.add(page);
-      url = found.nextUrl ?? (isImageUrl(page) ? null : guessNextUrl(page));
+      lastTitle = got.chapter.title;
+      visited.add(got.page);
+      url = got.next;
       // A short pause between chapters: the website is not hammered.
       await new Promise((r) => setTimeout(r, 800));
     }

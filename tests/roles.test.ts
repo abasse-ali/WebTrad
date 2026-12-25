@@ -53,6 +53,21 @@ describe('four voices: the narrator, the hero, the women, the men', () => {
     expect(heroKey(OTHER)).toBe('jinwoo');
   });
 
+  it('lends the narrator a calm voice of Google while theirs cannot speak, never the hero’s nor the men’s', () => {
+    const without = { ...src(true), magpie: false, device: [{ voice: { name: 'Thomas' } as SpeechSynthesisVoice, quality: 1, gender: 'male' as const }] };
+    expect(mixProvider(OG, { kind: 'narration' }, without)).toBe('google');
+    expect(googleVoiceOf(OG, { kind: 'narration' })).toBe('Charon');
+    expect(mixChoice(OG, { kind: 'narration' })).toEqual({ via: 'google', voice: 'Charon' });
+    updateSettings({ google: { apiKey: 'AIza-test', men: 'Charon' } });
+    expect(googleVoiceOf(OG, { kind: 'narration' })).toBe('Schedar');
+    // Their own again as soon as it can, one the device had lent before included.
+    expect(mixProvider(OG, { kind: 'narration' }, src(true))).toBe('magpie');
+    updateMember(OTHER, 'narrateur', { via: 'device', voice: 'Thomas', pitch: 1 }, 'Narrateur');
+    expect(mixProvider(OTHER, { kind: 'narration' }, src(true))).toBe('magpie');
+    // Without a key of Google: the device's, as before.
+    expect(mixProvider(OTHER, { kind: 'narration' }, { ...without, google: false })).toBe('device');
+  });
+
   it('never gives Pascal to a character, even when the narrator has another voice', () => {
     updateMember(OG, 'narrateur', { via: 'device', voice: 'Thomas', pitch: 1, picked: true }, 'Narrateur');
     rememberSpeakers(OG, [b({ speaker: 'Khan' })]);

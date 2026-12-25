@@ -303,6 +303,14 @@ input[type='radio'] {
   width: auto;
   accent-color: var(--accent);
 }
+/* Beside a long text the box shrank to a dot. */
+.check input[type='checkbox'] {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  margin: 0;
+}
 textarea {
   resize: vertical;
 }
@@ -706,6 +714,9 @@ textarea {
   border: 2px solid rgba(255, 255, 255, 0.25);
   border-top-color: #fff;
   animation: spin 0.8s linear infinite;
+}
+svg.spin {
+  animation: spin 1s linear infinite;
 }
 @keyframes spin {
   to {
@@ -2198,6 +2209,59 @@ textarea {
   position: static;
   transform: none;
   max-width: 100%;
+  gap: 0;
+}
+/* Eight buttons and the speed on the narrowest iPhone (375 px). */
+.voice-panel .auto-bar .icon-btn {
+  flex: none;
+  width: 36px;
+  height: 38px;
+}
+.voice-panel .auto-speed {
+  min-width: 2.6em;
+  font-size: 0.85rem;
+}
+/* Reading options: sleep timer, volumes, pronunciation. */
+.sleep-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.voice-options .chip {
+  min-height: 40px;
+}
+.voice-options .chip.active {
+  background: var(--accent);
+  color: #fff;
+}
+.voice-options .field-label {
+  margin-top: 18px;
+}
+.voice-options input[type='range'] {
+  min-height: 32px;
+}
+.say-list {
+  list-style: none;
+  margin: 8px 0 14px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.say-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px;
+}
+.say-list input {
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 12px;
+}
+/* The voice's bar does not cover the links at the end of the chapter. */
+.chapter-end.with-voice {
+  padding-bottom: calc(170px + env(safe-area-inset-bottom));
 }
 .voice-who {
   display: inline-flex;
@@ -3088,4 +3152,49 @@ svg .art-bubble {
   .app .batch-status {
     bottom: calc(var(--tabbar-h) + 84px + env(safe-area-inset-bottom));
   }
+}
+
+/* ---------- backup (settings) ---------- */
+
+.backup {
+  margin: 18px 0 22px;
+  padding: 16px 0;
+  border-block: 1px solid var(--border);
+}
+.backup h3 {
+  margin: 0 0 6px;
+  font-size: 1.02rem;
+}
+.backup .check {
+  align-items: flex-start;
+  margin: 12px 0 14px;
+}
+.backup .stack {
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 14px;
+}
+.backup .stack p {
+  margin: 0;
+}
+.backup .stack .btn {
+  align-self: flex-start;
+}
+.modal-card > h2 {
+  margin: 0 0 12px;
+  font-size: 1.35rem;
+}
+.backup-series {
+  max-height: 32vh;
+  overflow-y: auto;
+  margin: 8px 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.backup-series li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
 }

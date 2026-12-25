@@ -19,12 +19,36 @@ let moving: { from: number; to: number; start: number; frame: number } | null = 
 
 /** Scrolls the window by `by` pixels, softly. */
 export function glideBy(by: number, duration = 520): void {
-  const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
   // A press during a move: from where the page is, to beyond the last aim.
-  const aim = moving ? moving.to : window.scrollY;
+  glideTo((moving ? moving.to : window.scrollY) + by, duration);
+}
+
+/**
+ * How long a move of `distance` pixels takes on a screen this high: a move of
+ * several screens is slower, so that the drawings on the way are seen.
+ */
+export function glideTime(distance: number, screen: number): number {
+  const screens = Math.abs(distance) / Math.max(1, screen);
+  return Math.round(Math.min(3200, 520 + Math.max(0, screens - 0.6) * 620));
+}
+
+/** Stops the move under way (a finger on the screen: the reader has the hand). */
+export function stopGliding(): void {
   if (moving) cancelAnimationFrame(moving.frame);
-  const to = Math.min(max, Math.max(0, aim + by));
+  moving = null;
+}
+
+/** Scrolls the window to `top`, softly (at once out of sight, where nothing is animated). */
+export function glideTo(top: number, duration = 520): void {
+  const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  if (moving) cancelAnimationFrame(moving.frame);
+  const to = Math.min(max, Math.max(0, top));
   const from = window.scrollY;
+  if (document.hidden) {
+    moving = null;
+    window.scrollTo(0, to);
+    return;
+  }
   if (Math.abs(to - from) < 1) {
     moving = null;
     return;

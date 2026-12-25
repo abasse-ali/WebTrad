@@ -31,6 +31,21 @@ export function readable(bubbles: Bubble[], layout?: Chapter['layout']): Bubble[
     });
 }
 
+/** The bubble at a point of the page (its own pixels), `slack` around it included: the smallest one there, -1 when none. */
+export function bubbleAt(items: Bubble[], x: number, y: number, slack = 0): number {
+  let best = -1;
+  let size = Infinity;
+  for (const [i, b] of items.entries()) {
+    const box = b.area ?? b;
+    if (x < box.x - slack || x > box.x + box.w + slack || y < box.y - slack || y > box.y + box.h + slack) continue;
+    if (box.w * box.h < size) {
+      best = i;
+      size = box.w * box.h;
+    }
+  }
+  return best;
+}
+
 /** Bubbles of the page whose speaker was never asked. */
 function unknown(page: Page): Bubble[] {
   return readable(page.bubbles).filter((b) => !b.speaker && !b.kind);

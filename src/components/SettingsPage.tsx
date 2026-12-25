@@ -13,6 +13,7 @@ import { clearLayoutCache } from '../lib/layout';
 import type { FontId, LetterCase, OcrEngine, ProviderId, ThemeId } from '../lib/types';
 import { Icon } from './Icon';
 import { checkNow, installNow, type UpdateStatus } from '../lib/update';
+import { BackupPanel } from './BackupPanel';
 import { LangSelect } from './LangSelect';
 import { VoiceSettings } from './VoiceSettings';
 
@@ -491,9 +492,11 @@ export function SettingsPage() {
             {t('settings.storage.used', { used: formatBytes(storage.usage), quota: formatBytes(storage.quota) })}
           </p>
         )}
-        {persisted !== null && (
+        {/* An app keeps its library: only a browser may clear it. */}
+        {persisted !== null && !isNativeApp() && (
           <p className="muted small">{t(persisted ? 'settings.storage.persisted' : 'settings.storage.volatile')}</p>
         )}
+        <BackupPanel />
         <button className="btn danger ghost" onClick={wipe}>
           <Icon name="trash" size={16} /> {t('settings.storage.clear')}
         </button>

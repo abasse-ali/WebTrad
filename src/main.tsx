@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import '@fontsource/comic-neue/700.css';
 import './styles.css';
 import { App } from './App';
+import { listChapters } from './lib/db';
 import { resumeInterrupted } from './lib/pipeline';
 import { installLogging } from './lib/log';
 import { isNativeApp } from './lib/native';
@@ -27,6 +28,10 @@ createRoot(document.getElementById('root')!).render(
   });
 }
 void resumeInterrupted();
+// Something to lose: the browser is asked never to clear it when space runs low.
+void listChapters()
+  .then((list) => (list.length > 0 ? navigator.storage?.persist?.() : undefined))
+  .catch(() => undefined);
 // Updates without a computer (iPhone app), once the app is on screen.
 setTimeout(startUpdates, 3000);
 

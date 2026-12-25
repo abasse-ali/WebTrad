@@ -105,6 +105,15 @@ export function roleVoice(role: VoiceRole): string {
   return chosen && CHIRP_VOICES.some((v) => v.name === chosen) ? chosen : DEFAULT_ROLES[role];
 }
 
+/** Calm voices for the narration, when the narrator's own cannot speak. */
+const NARRATORS = ['Charon', 'Schedar', 'Vindemiatrix', 'Gacrux'];
+
+/** The narrator's, for the time their own voice cannot speak: one no character has. */
+export function narratorVoice(): string {
+  const taken = (Object.keys(DEFAULT_ROLES) as VoiceRole[]).map(roleVoice);
+  return NARRATORS.find((v) => !taken.includes(v)) ?? NARRATORS[0];
+}
+
 /** The full name of a voice in a language ("fr-FR-Chirp3-HD-Fenrir"). */
 export function voiceId(voice: string, lang: string): string {
   return `${googleLocale(lang)}-Chirp3-HD-${voice}`;

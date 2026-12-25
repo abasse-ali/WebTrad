@@ -246,8 +246,8 @@ export async function voiceOf(title: string, b: Pick<Bubble, 'speaker' | 'gender
 }
 
 /** The line as ElevenLabs reads it: with its delivery tags when the model takes them. */
-export function lineText(b: Bubble, tags: string | undefined, model: string): string {
-  const text = spokenText(b.translation);
+export function lineText(b: Bubble, tags: string | undefined, model: string, chapter?: Pick<Chapter, 'title' | 'targetLang'>): string {
+  const text = spokenText(b.translation, chapter?.targetLang, chapter?.title);
   return tags && takesTags(model) ? `${tags} ${text}` : text;
 }
 
@@ -281,7 +281,7 @@ export async function lineAudio(chapter: Chapter, page: Page, b: Bubble, signal?
   const voice = await voiceOf(chapter.title, b);
   if (!voice) return undefined;
   const model = await speechModel();
-  const text = lineText(b, page.direction?.lines[b.id]?.tags, model);
+  const text = lineText(b, page.direction?.lines[b.id]?.tags, model, chapter);
   const speed = Math.min(1.2, Math.max(0.7, getSettings().voiceRate));
   const key = `line:${hashKey(`${model}|${voice.id}|${speed}|${text}`)}`;
   const bytes = await kept(
@@ -352,7 +352,7 @@ export async function magpieLine(chapter: Chapter, page: Page, b: Bubble, signal
   const given = await magpieVoiceOf(chapter.title, b, chapter.targetLang);
   if (!given) throw new Error('Aucune voix NVIDIA');
   const voice = voiceName(locale, given.speaker, speakers[given.speaker] ?? [], page.direction?.lines[b.id]?.tags);
-  const text = spokenText(b.translation);
+  const text = spokenText(b.translation, chapter.targetLang, chapter.title);
   const key = `line:${hashKey(`magpie|${voice}|${text}`)}`;
   const bytes = await kept(key, 'line', () => synthesize(text, locale, voice, nvidiaKey(), signal), 0);
   return { key, bytes };
@@ -366,7 +366,7 @@ export function googleReady(): boolean {
 /** A line said by Google's voice of its speaker (the hero's, the women's, the men's), at the pace of its tone (made once, then kept). */
 export async function googleLine(chapter: Chapter, page: Page, b: Bubble, signal?: AbortSignal): Promise<LineAudio> {
   const voice = googleVoiceOf(chapter.title, b);
-  const text = spokenText(b.translation);
+  const text = spokenText(b.translation, chapter.targetLang, chapter.title);
   const pace = paceOf(page.direction?.lines[b.id]?.tags, Math.min(1.25, Math.max(0.85, getSettings().voiceRate)));
   const key = `line:${hashKey(`google|${voice}|${chapter.targetLang}|${pace}|${text}`)}`;
   const bytes = await kept(key, 'line', () => googleSpeech(text, voice, chapter.targetLang, pace, googleKey(), signal), 0);

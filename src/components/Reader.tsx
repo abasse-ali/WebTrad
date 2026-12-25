@@ -28,6 +28,7 @@ import { PageView } from './PageView';
 import { ReadAloud } from './ReadAloud';
 import { unlockSpeech } from '../lib/voices';
 import { unlockStage } from '../lib/stage';
+import { arrived, openedByVoice } from '../lib/voicerun';
 import { displayName } from '../lib/languages';
 
 const NO_BUSY: string[] = [];
@@ -63,8 +64,10 @@ export function Reader({ id }: { id: string }) {
   const [auto, setAuto] = useState<'off' | 'play' | 'pause'>('off');
   const autoRef = useRef(auto);
   autoRef.current = auto;
-  /** Reading aloud, with a voice per character. */
-  const [voiceOn, setVoiceOn] = useState(false);
+  /** Reading aloud, with a voice per character. A chapter opened by the voice (the one before is over) is read at once, from its start. */
+  const [voiceOn, setVoiceOn] = useState(() => openedByVoice(id));
+  const fromVoice = useRef(voiceOn);
+  useEffect(() => arrived(id), [id]);
   const startVoice = () => {
     unlockSpeech();
     unlockStage();
@@ -141,6 +144,11 @@ export function Reader({ id }: { id: string }) {
     if (restored.current || !pages || pages.length === 0) return;
     const saved = loadPosition(id);
     finished.current = saved?.finished ?? false;
+    if (fromVoice.current) {
+      restored.current = true;
+      setLastRead(id);
+      return;
+    }
     const frame = requestAnimationFrame(() => {
       // A chapter that was read to the end opens at its beginning again, and
       // one that was barely started stays at the very top, bar in view.
@@ -195,6 +203,11 @@ export function Reader({ id }: { id: string }) {
 
   // Changing the layout (compare mode halves every page) must not lose the place.
   const keepPlace = useRef<ReadingPosition | null>(null);
+  // Stopped, or a bubble edited: the voice then starts again from what is on screen.
+  useEffect(() => {
+    if (!voiceOn || editing || draft) fromVoice.current = false;
+  }, [voiceOn, editing, draft]);
+
   const setMode = useCallback(
     (next: ReaderMode | ((m: ReaderMode) => ReaderMode)) => {
       keepPlace.current = measure();
@@ -751,7 +764,7 @@ export function Reader({ id }: { id: string }) {
           <div className="col">{renderPages(mode === 'translated', true)}</div>
         )}
         {chapter && pages && pages.length > 0 && !editing && (
-          <footer className="chapter-end">
+          <footer className={`chapter-end ${voiceOn ? 'with-voice' : ''}`}>
             <p className="chapter-end-label">{t('reader.end.title')}</p>
             <h2>{chapter.title}</h2>
             <div className="chapter-end-actions">
@@ -883,7 +896,9 @@ export function Reader({ id }: { id: string }) {
         </div>
       )}
 
-      {voiceOn && chapter && pages && !editing && !draft && <ReadAloud chapter={chapter} pages={pages} onClose={() => setVoiceOn(false)} />}
+      {voiceOn && chapter && pages && pages.length > 0 && !editing && !draft && (
+        <ReadAloud chapter={chapter} pages={pages} fromStart={fromVoice.current} onClose={() => setVoiceOn(false)} />
+      )}
 
       {draft && selection && (
         <BubbleSheet
