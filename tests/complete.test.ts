@@ -89,6 +89,16 @@ describe('completing a chapter', () => {
     expect(started).not.toHaveBeenCalled();
   });
 
+  it('has a chapter taken for one in colour looked at again', async () => {
+    const missing = [2, 4, 5].map((n) => ({ n, url: url(n) }));
+    const colour = await chapterWith([1, 3, 6], { missing, grey: false });
+    await completeChapter(colour);
+    expect((await getChapter(colour))!.grey).toBeUndefined();
+    // (One in black and white is shown in colour: it must not lose them for a moment.)
+    const grey = await chapterWith([1, 3, 6], { missing, grey: true });
+    await completeChapter(grey);
+    expect((await getChapter(grey))!.grey).toBe(true);
+  });
   it('says when the website cannot be read, and changes nothing', async () => {
     const id = await chapterWith([1, 2]);
     listed = null;

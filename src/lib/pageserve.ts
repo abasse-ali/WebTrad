@@ -31,6 +31,7 @@ export function servePages(port: Port): void {
     readNatively: (image, languages) => ask('readNatively', [image, languages]),
     readByTesseract: (lang, image, psm) => ask('readByTesseract', [lang, image, psm]),
     seeLetters: (rgba, w, h) => ask('seeLetters', [rgba, w, h], undefined, [rgba.buffer as ArrayBuffer]),
+    seeColours: (grey, w, h) => ask('seeColours', [grey, w, h], undefined, [grey.buffer as ArrayBuffer]),
   });
 
   const pictureOf = (id: number): DecodedImage => {

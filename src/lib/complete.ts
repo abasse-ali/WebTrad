@@ -216,7 +216,9 @@ async function complete(id: string, look: boolean, wall: boolean): Promise<Compl
     keepPosition(id, pages, order);
     await addPages(id, added.map((a) => a.page), order);
   }
-  await patchChapter(id, { missing: missing.length > 0 ? missing : undefined, checkedAt: Date.now() }, false);
+  // (Taken for one in colour from a few pages: looked at again with the others.)
+  const again = added.length > 0 && chapter.grey === false ? { grey: undefined } : {};
+  await patchChapter(id, { missing: missing.length > 0 ? missing : undefined, checkedAt: Date.now(), ...again }, false);
   logInfo('import', `Pages de « ${chapter.title} » : ${added.length} retrouvée(s), ${missing.length} encore manquante(s)`, {
     numéros: added.map((a) => a.at + 1).join(', ').slice(0, 200) || undefined,
   });

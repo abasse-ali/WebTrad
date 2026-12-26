@@ -11,6 +11,7 @@ import { layAhead, type LayoutOptions } from '../lib/layout';
 import { covered, placeText, readBox, translateAgain } from '../lib/byhand';
 import { isImageUrl } from '../lib/importers';
 import { forgetPageUrls, pageUrl } from '../lib/pageurls';
+import { useColours, type Colours } from '../lib/colour';
 import { cancelChapter, dismissReport, startChapter, stopChapter, useJob } from '../lib/pipeline';
 import { clearPosition, loadPosition, placeToOpen, savePosition, setLastRead, type ReadingPosition } from '../lib/progress';
 import { shownAt, twinChanges } from '../lib/seams';
@@ -104,6 +105,12 @@ export function Reader({ id }: { id: string }) {
   const [fontsOk, setFontsOk] = useState(fontsLoaded);
   useEffect(() => void fontsReady().then(() => setFontsOk(true)), []);
   useEffect(() => () => forgetPageUrls(id), [id]);
+
+  /** The colours given to a chapter in black and white. */
+  const colours = useColours(chapter, pages, current, siblings.next?.id);
+  useEffect(() => {
+    if (colours.failed) setNotice(t('reader.colour.failed'));
+  }, [colours.failed, t]);
 
   // Keep the latest values reachable from stable callbacks (PageView is memoised).
   const latest = useRef({ pages: column, chapter, draft, selection });
@@ -494,7 +501,7 @@ export function Reader({ id }: { id: string }) {
     const page = pages.find((p) => p.index === current) ?? pages[0];
     // In the Compare view the page is saved side by side too.
     const compare = mode === 'compare';
-    const blob = await renderPage(page, chapter.targetLang, compare ? 'compare' : 'translated');
+    const blob = await renderPage(page, chapter, compare ? 'compare' : 'translated');
     downloadBlob(blob, `${safeName(chapter.title)}${compare ? ' (comparer)' : ''} - ${String(page.index + 1).padStart(3, '0')}.jpg`);
   };
 
@@ -587,6 +594,7 @@ export function Reader({ id }: { id: string }) {
             ? t('reader.now.prepare')
             : t('reader.now.translating', { done: job.done + job.failed, total: job.total })
       : null,
+    colours.painting ? t('reader.now.colour', colours.painting) : null,
     quick && !quick.error ? t('reader.now.import') : null,
   ].filter((x) => x !== null);
   if (downloading) doing.push(doing.length > 0 ? `↓ ${downloading.chapter ?? '…'}` : t('reader.now.download', { n: downloading.chapter ?? '…' }));
@@ -663,6 +671,8 @@ export function Reader({ id }: { id: string }) {
               url={pageUrl(p)}
               first={opening?.first.has(p.id) ?? false}
               showTranslation={showTranslation}
+              // (Beside its translation, the original is shown as it was drawn.)
+              colour={colours.on && interactive}
               interactive={interactive}
               editing={editing}
               drawing={drawing}
@@ -755,6 +765,11 @@ export function Reader({ id }: { id: string }) {
               <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), setViewOpen(true))}>
                 <Icon name="text" size={20} /> {t('reader.settings')}
               </button>
+              {colours.possible && (
+                <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), colours.set(!colours.on))}>
+                  <Icon name="palette" size={20} /> {t(colours.on ? 'reader.colour.off' : 'reader.colour.on')}
+                </button>
+              )}
               <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), setExportOpen(true))} disabled={!pages?.length}>
                 <Icon name="download" size={20} /> {t('reader.export')}
               </button>
@@ -943,7 +958,7 @@ export function Reader({ id }: { id: string }) {
         </div>
       )}
       {notice && <Toast key={notice} text={notice} raised={!hidden || voiceOn || auto !== 'off'} onClose={() => setNotice(null)} />}
-      {nowOpen && <NowSheet id={id} provider={providerName} usesAi={usesAi} exporting={exporting} onClose={() => setNowOpen(false)} />}
+      {nowOpen && <NowSheet id={id} provider={providerName} usesAi={usesAi} exporting={exporting} colours={colours} onClose={() => setNowOpen(false)} />}
       {viewOpen && (
         <ReaderSettings
           mode={mode}
@@ -1167,14 +1182,28 @@ const PHASES: Record<string, MessageKey> = {
 };
 
 /** All that is under way, in full: the translation of the chapter, what is being downloaded. */
-function NowSheet({ id, provider, usesAi, exporting, onClose }: { id: string; provider: string; usesAi: boolean; exporting: string | null; onClose: () => void }) {
+function NowSheet({
+  id,
+  provider,
+  usesAi,
+  exporting,
+  colours,
+  onClose,
+}: {
+  id: string;
+  provider: string;
+  usesAi: boolean;
+  exporting: string | null;
+  colours: Colours;
+  onClose: () => void;
+}) {
   const t = useT();
   const job = useJob(id);
   const batch = useBatch();
   const quick = useQuickImport();
   const share = job && job.total > 0 ? (job.done + job.failed) / job.total : 0;
   const percent = job?.message?.match(/\d+%/)?.[0];
-  const over = !job?.running && !batch?.running && !quick && !exporting;
+  const over = !job?.running && !batch?.running && !quick && !exporting && !colours.painting;
   return (
     <Sheet title={t('reader.now')} onClose={onClose}>
       {over && <p className="muted">{t('reader.now.over')}</p>}
@@ -1202,6 +1231,18 @@ function NowSheet({ id, provider, usesAi, exporting, onClose }: { id: string; pr
           )}
           <button className="btn" onClick={() => cancelChapter(id)}>
             <Icon name="stop" size={16} /> {t('reader.now.stop')}
+          </button>
+        </section>
+      )}
+      {colours.painting && (
+        <section className="now">
+          <h3>{t('reader.now.colour.title')}</h3>
+          <p>{t('reader.now.colour.text', colours.painting)}</p>
+          <span className="bar" aria-hidden="true">
+            <span style={{ transform: `scaleX(${Math.max(0.02, colours.painting.done / colours.painting.total)})` }} />
+          </span>
+          <button className="btn" onClick={() => colours.set(false)}>
+            <Icon name="stop" size={16} /> {t('reader.colour.off')}
           </button>
         </section>
       )}

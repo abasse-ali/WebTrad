@@ -6,6 +6,7 @@
  * whole chapter were read first. The other pages are read once it is there
  * (hooks.ts).
  */
+import { inColour } from './colour';
 import { getChapter, getPages, getPagesById, onDbChange, pageKeys } from './db';
 import { facesNeeded, loadFaces } from './faces';
 import { fontsReady } from './fonts';
@@ -110,12 +111,16 @@ async function open(id: string): Promise<Opening | null> {
   // The images of the first screen are decoded before it shows, those after it meanwhile.
   const first = new Set<string>();
   const decoded: Promise<unknown>[] = [];
+  const ahead = (src: string) => {
+    const image = new Image();
+    image.src = src;
+    images.push(image);
+    return image.decode().catch(() => undefined);
+  };
+  const colour = chapter.grey === true && inColour(chapter.title);
   for (const [p, top] of heights(column, start, at?.offset ?? 0)) {
     if (p.hollow || top >= 1 + AHEAD) break;
-    const image = new Image();
-    image.src = pageUrl(p)!;
-    images.push(image);
-    const done = image.decode().catch(() => undefined);
+    const done = Promise.all([ahead(pageUrl(p)!), colour && p.tint?.layer && ahead(p.tint.layer)]);
     if (top >= 1) continue;
     first.add(p.id);
     decoded.push(done);

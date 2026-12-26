@@ -41,6 +41,8 @@ export interface Chapter {
   missing?: { n: number; url: string }[];
   /** When its pages were last compared with the ones of the website (complete.ts). */
   checkedAt?: number;
+  /** Its pages are in black and white: they can be coloured (colour.ts). */
+  grey?: boolean;
 }
 
 export type ComicLayout = 'webtoon' | 'manga' | 'comic';
@@ -234,6 +236,12 @@ export interface Page {
    * pages read the first way (each image alone).
    */
   textRead?: boolean | number;
+  /**
+   * A page in black and white: the layer that colours it (a small JPEG,
+   * tint.ts); none: it has its own colours. `v`: what made it; `of`: which
+   * letters were off its drawing (colour.ts), none when not said.
+   */
+  tint?: { v: number; layer?: string; of?: number };
   /** In the reader only: not read yet, its size alone is known (opening.ts). */
   hollow?: boolean;
 }
@@ -324,6 +332,8 @@ export interface Settings {
   minConfidence: number;
   font: FontId;
   letterCase: LetterCase;
+  /** Pages in black and white are shown in colour, in the series where nothing else was chosen (colour.ts). */
+  colour?: boolean;
   corsProxy: string;
   /** Maximum size of an exported .cbz in megabytes (0 = no limit). */
   exportMaxMB: number;

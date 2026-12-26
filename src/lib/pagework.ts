@@ -9,6 +9,7 @@ import { setAppSide, type ChapterOf } from './appside';
 import { getPage } from './db';
 import { canvasToBlob, context2d, createCanvas, decodeImage, type DecodedImage } from './image';
 import { logInfo, logWarn } from './log';
+import type { Erased } from './layout';
 import type { Look } from './looks';
 import type { JobArgs, JobName, JobResult, Rows } from './pagejobs';
 import { PagesThread, type Port, type SentPart } from './pagelink';
@@ -269,6 +270,12 @@ export async function looksOf(page: Page, items: Bubble[]): Promise<Map<string, 
   if (items.length === 0) return new Map();
   return on(page, (picture) => run('looks', picture, NEVER, [light(items), light(page.bubbles)]));
 }
+
+/** Whether a page is in black and white. */
+export const greyPage = (page: Page): Promise<boolean> => on(page, (picture) => run('grey', picture, NEVER, []));
+
+/** The layer that colours a page without the letters `erased` from it (see tintpage.ts); null: it has its own colours; undefined: not made. */
+export const tintPage = (page: Page, erased: Erased[], signal: AbortSignal): Promise<string | null | undefined> => on(page, (picture) => run('tint', picture, signal, [erased]));
 
 /** A strip of pages with its texts numbered, for the AI (see numbered.ts). */
 export const numbered = (picture: Picture, places: Box[]): Promise<{ image: string; arrows: number }> => run('numbered', picture, NEVER, [places]);

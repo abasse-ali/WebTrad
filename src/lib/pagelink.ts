@@ -121,7 +121,7 @@ export class PagesThread {
       else if (m.is === 'log') writeLog(...m.line);
       else
         this.answer(m).then(
-          (value) => this.post({ do: 'answer', id: m.id, value }, Array.isArray(value) ? arraysIn(value) : []),
+          (value) => this.post({ do: 'answer', id: m.id, value }, Array.isArray(value) ? arraysIn(value) : arraysIn([value])),
           (err) => this.post({ do: 'answer', id: m.id, failure: toFailure(err) }),
         );
     };
@@ -144,6 +144,7 @@ export class PagesThread {
     }
     if (name === 'readNatively') return app.readNatively(rest[0], rest[1]);
     if (name === 'readByTesseract') return app.readByTesseract(rest[0], rest[1], rest[2]);
+    if (name === 'seeColours') return app.seeColours(rest[0], rest[1], rest[2]);
     return app.seeLetters(rest[0], rest[1], rest[2]);
   }
 

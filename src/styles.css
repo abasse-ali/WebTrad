@@ -3015,6 +3015,39 @@ li + li > .choice::before {
   isolation: isolate;
 }
 
+/* The colours of a page in black and white: the drawing is multiplied by them, its erased places too, not its texts. */
+.page.tinted {
+  isolation: isolate;
+}
+
+.page.tinted .tb-layer {
+  isolation: auto;
+}
+
+/* Until its drawing and its colours are there (PageView.tsx). */
+.page[data-wait] > * {
+  visibility: hidden;
+}
+
+.tint {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+
+.tint.late {
+  animation: tint-in 0.5s ease-out;
+}
+
+@keyframes tint-in {
+  from {
+    opacity: 0;
+  }
+}
+
 .tb > div {
   position: absolute;
   pointer-events: auto;
