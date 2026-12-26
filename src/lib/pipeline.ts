@@ -29,7 +29,7 @@ import { imageReader, replaceGone } from './translate/imagereader';
 import { imagesOut } from './translate/outage';
 import { resumeAfterQuota, switchToBackup } from './backup';
 import { TranslateError } from './translate/types';
-import { looksLikeSpeech, isDrawnEffect, isScreenChat, isSeriesTitle, isSoundEffect, isWatermark, withoutWatermark } from './text';
+import { holdsSpokenWord, looksLikeSpeech, isDrawnEffect, isScreenChat, isSeriesTitle, isSoundEffect, isWatermark, withoutWatermark } from './text';
 import { seriesOf } from './series';
 import { charactersFor, rememberSpeakers } from './cast';
 import { alignToBubbles } from './align';
@@ -798,12 +798,13 @@ export async function visionPage(
       const box = toPageBox(s);
       const region = inRegion(box.x + box.w / 2, box.y + box.h / 2);
       if (!read || !isLeftText(read.text, region !== undefined, series)) continue;
-      const lost = found.find((t, i) => !at[i] && !t.region && similarText(t.f.text, read.text));
-      if (lost) {
-        Object.assign(lost, { box, region, model: { ...box } });
+      // (The same words twice on a page are two texts, each at its place.)
+      const lost = found.findIndex((t, i) => !at[i] && similarText(t.f.text, read.text));
+      if (lost >= 0) {
+        if (!found[lost].region) Object.assign(found[lost], { box, region, model: { ...box } });
+        at[lost] = s;
         continue;
       }
-      if (found.some((t) => similarText(t.f.text, read.text) && Math.abs(t.box.y + t.box.h / 2 - box.y - box.h / 2) < W * 0.3)) continue;
       const f: VisionBubble = { box: [(box.y / H) * 1000, (box.x / W) * 1000, ((box.y + box.h) / H) * 1000, ((box.x + box.w) / W) * 1000], text: read.text, translation: '' };
       found.push({ f, box, region, model: { ...box } });
       seen.push(box);
@@ -1673,7 +1674,7 @@ const isStretched = (text: string) => /(\p{L})\1\1/iu.test(text);
 /** A text someone says, thinks or reads, by what the model told of it: not a sound drawn on the artwork. */
 function isSaid(f: { text: string; kind?: Bubble['kind']; sfx?: boolean }): boolean {
   if (f.sfx || isSoundEffect(f.text)) return false;
-  return looksLikeSpeech(f.text) || (f.kind !== undefined && !isStretched(f.text) && !/\p{L}-\p{L}/u.test(f.text));
+  return holdsSpokenWord(f.text) || (f.kind !== undefined && !isStretched(f.text) && !/\p{L}-\p{L}/u.test(f.text));
 }
 
 /**
@@ -1693,10 +1694,10 @@ const CREDITS = /^\s*(writer|artist|art|story|original(?: story)?|illustrat\w*|t
 /** Whether a text the AI left out is one to translate: said, thought, told or written there, not a noise drawn on the artwork nor a site's name. */
 export function isLeftText(text: string, inBubble: boolean, series = ''): boolean {
   if (isSoundEffect(text) || isWatermark(text) || isScreenChat(text) || CREDITS.test(text)) return false;
-  if (inBubble) return /\p{L}{2}|\p{L}.*\p{L}/u.test(text);
-  if (isDrawnEffect(text) || isSeriesTitle(text, series)) return false;
-  const words = text.split(/\s+/).map((w) => w.replace(/[^\p{L}]/gu, '')).filter((w) => w.length >= 2);
-  return looksLikeSpeech(text) || words.length >= 3 || (words.length === 2 && words.every((w) => w.length >= 4));
+  if (inBubble) return /\p{L}.*\p{L}/u.test(text);
+  if (isSeriesTitle(text, series)) return false;
+  if (holdsSpokenWord(text)) return true;
+  return !isDrawnEffect(text) && text.split(/\s+/).filter((w) => /\p{L}{2}/u.test(w)).length >= 3;
 }
 
 /** Lines all starting (or all ending) at the same place: a list, a sign, a letter. */
@@ -1810,8 +1811,9 @@ export function withoutDrawnShouts(bubbles: Bubble[], H: number, said?: Readonly
   const usual = usualFontSize(bubbles.filter((b) => b.area || b.shape), H);
   return bubbles.filter((b) => {
     if (b.area || b.shape || !b.fontSize) return true;
-    // Said by someone (its letters found, not a sound): a shout may be big.
-    if (said?.has(b.id)) return !(usual && b.fontSize > usual * 3);
+    // Said by someone (its letters found, not a sound): a shout may be big,
+    // and one in plain words ("LOOK OUT!") as big as it likes.
+    if (said?.has(b.id)) return !(usual && b.fontSize > usual * (holdsSpokenWord(b.original) ? 8 : 3));
     const words = b.original.replace(/[-‐–—~]+/g, '').trim().split(/\s+/).filter((w) => /\p{L}/u.test(w));
     if (words.length > 2) return true;
     if (isSoundEffect(b.original.replace(/[-‐–—~]+/g, ' '))) return false;

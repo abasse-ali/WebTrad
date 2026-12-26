@@ -564,6 +564,22 @@ export function looksLikeSpeech(text: string): boolean {
   return words.some((w) => /\p{L}'\p{L}/u.test(w) || SPEECH_WORDS.has(w) || SPEECH_WORDS.has(squeeze(w)));
 }
 
+/** Words said, shouted or written alone ("RUN!!", "MEANWHILE…"), which no drawn noise is. */
+const SAID_ALONE = new Set(
+  ('run die move go attack kill halt listen quiet silence enough really seriously impossible liar idiot fool moron bastard damn shit fuck hell ' +
+    'monster demon master sir boss captain brother sister bro sis mom dad mother father hey hello hi okay ok sorry thanks there here now never ready ' +
+    'faster hurry careful dead alive gotcha perfect amazing incredible unbelievable ridiculous nonsense nothing everyone everybody somebody someone ' +
+    'anyone retreat surrender meanwhile later today tonight tomorrow yesterday chapter episode').split(' '),
+);
+/** Those that are speech with another word only: alone, they are also drawn as what someone does ("GRAB", "LOOK", "SHUT"). */
+const SAID_TOGETHER = new Set('look out watch get take give hold let be see thank fight fire leave stay behind over under left right down up back away off after before the a an of for to in on at with and but if his her their our its all one'.split(' '));
+
+/** Whether a text lettered on the drawing, that nobody told was speech, holds a word people say, shout or write. */
+export function holdsSpokenWord(text: string): boolean {
+  const words = text.toLowerCase().match(/\p{L}+/gu) ?? [];
+  return looksLikeSpeech(text) || words.some((w) => SAID_ALONE.has(w) || (words.length > 1 && SAID_TOGETHER.has(w)));
+}
+
 /** Cries and breaths: dialogue inside a bubble, drawn sound effects outside one. */
 const CRY_WORDS = new Set(
   ('ha haa hah hahn haan ah ahh ahn aah ugh ugh hng hnn hnng nng ngh nngh mm mmm hmm oh ooh uh uhh huh ung eek ' +

@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ["1/3", "2/3", "3/3"]
+        part: ["1/3", "2/3", "3/3", "oublis 1/1", "vrais 1/1"]
     runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
@@ -44,7 +44,11 @@ jobs:
           node lab/serve.mjs ./reader out/reads > out/serve.log 2>&1 &
           node node_modules/vite/bin/vite.js --port 5181 --strictPort > out/vite.log 2>&1 &
           for i in $(seq 1 60); do curl -s -o /dev/null http://localhost:5181/ && break; sleep 0.5; done
-          node lab/read-pages.mjs http://localhost:5181 lab/pages out/pages "$PART" 2>&1 | tee out/pages.txt
+          case "$PART" in
+            oublis*) node lab/oublis.mjs http://localhost:5181 lab/pages out/pages "${PART#oublis }" 3 0.34 2>&1 | tee out/pages.txt ;;
+            vrais*) node lab/read-pages.mjs http://localhost:5181 lab/vrais out/pages "${PART#vrais }" 2>&1 | tee out/pages.txt ;;
+            *) node lab/read-pages.mjs http://localhost:5181 lab/pages out/pages "$PART" 2>&1 | tee out/pages.txt ;;
+          esac
       - run: rm -rf out/reads; echo "nom=$(echo '${{ matrix.part }}' | tr '/ ' '--')" >> "$GITHUB_ENV"
         if: always()
       - uses: actions/upload-artifact@v4
