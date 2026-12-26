@@ -171,6 +171,8 @@ export interface PageDirection {
   blind?: boolean;
   /** What happens there, in a sentence of the AI: told to it with the next page. */
   scene?: string;
+  /** A long page being told part by part: only the lines found so far are in it (never kept). */
+  partial?: boolean;
 }
 
 export interface Page {

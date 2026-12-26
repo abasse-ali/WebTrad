@@ -4,6 +4,7 @@
  * share a voice; narration has a calm voice of its own. The voice given to a
  * character is kept in the series' cast (cast.ts).
  */
+import type { Acting } from './acting';
 import { NARRATOR, castOf, roleOf, updateMember } from './cast';
 import { asSpoken, calmCapitals, heldSays, spelledOut, withSays, writtenOut } from './pronounce';
 import { withoutSites } from './text';
@@ -150,11 +151,22 @@ export function voiceForSpeaker(title: string, key: string, gender: Gender | und
 
 /**
  * The tone of one line: a shout a little faster and higher, a question a
- * little higher, trailing dots slower, a thought softer.
+ * little higher, trailing dots slower, a thought softer. With the tone the
+ * AI found (`acting`), that one is followed instead: these voices do not act
+ * by themselves, it is given a little stronger.
  */
-export function prosody(text: string, kind: Bubble['kind'], pick: Pick): Pick {
+export function prosody(text: string, kind: Bubble['kind'], pick: Pick, acting?: Acting): Pick {
   let { pitch, rate, volume } = pick;
   const t = text.trim();
+  if (acting) {
+    if (/\?\s*$/.test(t)) pitch *= 1.03;
+    return {
+      voice: pick.voice,
+      pitch: Math.min(2, Math.max(0.5, pitch * acting.pitch ** 1.6)),
+      rate: Math.min(1.6, Math.max(0.6, rate * acting.pace)),
+      volume: Math.min(1, volume * acting.gain),
+    };
+  }
   if (/!\s*[!?]*\s*$/.test(t) || /!{2,}/.test(t)) {
     rate *= 1.08;
     pitch *= 1.05;

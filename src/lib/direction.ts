@@ -513,9 +513,11 @@ function learnNames(chapter: Chapter, answer: Answer, items: Bubble[]): void {
 
 /** What is known so far of a long page, for the voice that is reading it. */
 async function tell(draft: Draft, around: Around): Promise<void> {
-  if (!around.onPart) return;
+  if (!around.onPart || draft.found.size === 0) return;
   const { bubbles } = await merged(draft);
-  around.onPart({ ...draft.page, bubbles, direction: directionOf(draft) });
+  const direction = directionOf(draft);
+  const lines = Object.fromEntries(Object.entries(direction.lines).filter(([id]) => draft.found.has(id)));
+  around.onPart({ ...draft.page, bubbles, direction: { ...direction, lines, partial: true } });
 }
 
 /**

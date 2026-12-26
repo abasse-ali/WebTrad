@@ -278,7 +278,7 @@ export interface Role {
 }
 
 /** What tells who says a line; with its text, an inner voice is told from the narration. */
-export type Said = Pick<Bubble, 'speaker' | 'gender' | 'kind'> & { translation?: string };
+export type Said = Pick<Bubble, 'speaker' | 'gender' | 'kind' | 'told'> & { translation?: string };
 
 /**
  * Who says a line: the narrator for narration, captions and signs; else the
@@ -287,12 +287,12 @@ export type Said = Pick<Bubble, 'speaker' | 'gender' | 'kind'> & { translation?:
  *
  * A box in the first person ("Je dois finir mon épée…") is an inner voice,
  * whatever the AI called it: the one of the character named with it, else
- * the hero's.
+ * the hero's. What the reader said of a bubble is taken as it is.
  */
 export function roleOf(title: string | undefined, b: Said): Role {
   const narrator: Role = { key: NARRATOR, narrator: true, unknown: false };
   const someone = !isNarrator(b.speaker) && speakerKey(b.speaker!) !== '';
-  const inner = b.kind !== 'sign' && !/^(sign|text|caption|syst[eè]me?)$/i.test(b.speaker?.trim() ?? '') && b.translation !== undefined && firstPerson(b.translation);
+  const inner = !b.told && b.kind !== 'sign' && !/^(sign|text|caption|syst[eè]me?)$/i.test(b.speaker?.trim() ?? '') && b.translation !== undefined && firstPerson(b.translation);
   if (b.kind === 'narration' || b.kind === 'sign' || tellsStory(b.speaker)) {
     if (!inner) return narrator;
     if (!someone) {

@@ -274,6 +274,11 @@ export interface Spoken {
   acting?: Pick<Acting, 'pitch' | 'gain' | 'inner'>;
 }
 
+/** Makes a line ready to be said at once (measured, brought to its speed), while the one before it is heard. */
+export function readyLine({ buffer, rate, acting }: Spoken): void {
+  if (ctx) shaped(buffer, rate ?? 1, acting?.pitch ?? 1);
+}
+
 /**
  * Says a line, with several voices at once for a bubble with several tails,
  * each a little softer so that together they are not louder than one. Every
