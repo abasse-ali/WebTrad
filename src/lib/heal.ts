@@ -31,6 +31,10 @@ function half(l: Piece): Piece {
 /** The bits of a tone, of hatching, put back this right (see `betterWay`): nothing is joined by hand there. */
 const REGULAR = 4.5;
 
+/** The same all over the letters, on a drawing this busy: a tone, or hatching. */
+const TONE = 7;
+const BUSY = 12;
+
 /** How many pixels the hole has to be eaten from its sides to be gone. */
 function depthOf({ w, h, hole }: Piece): number {
   let now = hole;
@@ -205,8 +209,9 @@ function plainParts({ w, h, rgb, hole }: Piece): Uint8Array | null {
 /**
  * For each place of the piece half as big: whether carrying the lines did
  * better than copying bits (1) or not (0), and how wrong the bits were.
+ * `rim`: what may be left of an outline there, that is no drawing to judge by.
  */
-function betterWay(bits: Piece, lines: Piece): { way: Float32Array; wrong: Float32Array } {
+function betterWay(bits: Piece, lines: Piece, rim?: Uint8Array): { way: Float32Array; wrong: Float32Array } {
   const { w, h, hole } = bits;
   const shift = Math.max(4, depthOf(bits) * 2 + 2);
   const wrong = [new Float32Array(w * h), new Float32Array(w * h)];
@@ -218,11 +223,12 @@ function betterWay(bits: Piece, lines: Piece): { way: Float32Array; wrong: Float
       const from = p - d * w;
       if (from < 0 || from >= test.length || hole[p] || !hole[from]) continue;
       test[p] = 1;
+      if (rim?.[p]) continue;
       tried[p]++;
       n++;
     }
     if (n < 30) {
-      for (let p = 0; p < test.length; p++) tried[p] -= test[p];
+      for (let p = 0; p < test.length; p++) if (!rim?.[p]) tried[p] -= test[p];
       continue;
     }
     for (const [way, real] of [bits, lines].entries()) {
@@ -233,7 +239,7 @@ function betterWay(bits: Piece, lines: Piece): { way: Float32Array; wrong: Float
       const now = around(stepsOf(t), w, h, 2);
       const was = around(stepsOf(real), w, h, 2);
       for (let p = 0; p < test.length; p++) {
-        if (!test[p]) continue;
+        if (!test[p] || rim?.[p]) continue;
         let off = 0;
         for (let k = p * 3; k < p * 3 + 3; k++) off += Math.abs(t.rgb[k] - real.rgb[k]);
         wrong[way][p] += Math.min(80, off / 3) ** 2 / 20 + Math.abs(now[p] - was[p]);
@@ -251,11 +257,167 @@ function betterWay(bits: Piece, lines: Piece): { way: Float32Array; wrong: Float
   };
 }
 
+/** Whether the hole is in a tone or in hatching: a busy drawing, that bits of it put back right (`wrong`: how wrong they are at a place). */
+function isTone(l: Piece, wrong: (p: number) => number): boolean {
+  const { w, h, hole } = l;
+  let n = 0;
+  let sum = 0;
+  for (let p = 0; p < hole.length; p++) {
+    if (!hole[p]) continue;
+    n++;
+    sum += wrong(p);
+  }
+  if (sum > n * TONE) return false;
+  const steps = stepsOf(l);
+  let free = 0;
+  let busy = 0;
+  for (let y = 0; y < h - 1; y++)
+    for (let x = 0; x < w - 1; x++) {
+      const p = y * w + x;
+      if (hole[p] || hole[p + 1] || hole[p + w]) continue;
+      free++;
+      busy += steps[p];
+    }
+  return busy > free * BUSY;
+}
+
+function asPixels({ w, h, rgb }: Piece): Pixels {
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let p = 0; p < w * h; p++) {
+    data[p * 4] = rgb[p * 3];
+    data[p * 4 + 1] = rgb[p * 3 + 1];
+    data[p * 4 + 2] = rgb[p * 3 + 2];
+    data[p * 4 + 3] = 255;
+  }
+  return { data, width: w, height: h };
+}
+
+/** How even the plain side of a border is, and how much the other side differs from it (sums over the three colours). */
+const EVEN = 36;
+const APART = 90;
+
+/** The border of a panel, straight across a piece. */
+interface Border {
+  /** Up and down, or from side to side. */
+  upright: boolean;
+  /** The first pixel, across or down, of what is beyond it. */
+  at: number;
+  /** The plain colour on one side of it, and which side that is. */
+  plain: number[];
+  before: boolean;
+}
+
+/** The sides of a piece cut along a border, with its plain colour: another one may stop there. */
+interface Ends {
+  left?: number[];
+  right?: number[];
+  top?: number[];
+  bottom?: number[];
+}
+
+/**
+ * The border of a panel that goes under the letters. On one side of it a plain
+ * colour (the paper between two panels, their black frame), on the other the
+ * drawing, all along what is known of it. Null without any. (`wide`: where
+ * what is left of an outline may hide it.)
+ */
+function borderUnder({ w, h, rgb, hole }: Piece, wide: Uint8Array | undefined, ends: Ends): Border | null {
+  let best: Border | null = null;
+  let most = 0;
+  for (const upright of [false, true]) {
+    // Along the border, and across it.
+    const [long, deep] = upright ? [h, w] : [w, h];
+    const index = (along: number, across: number) => (upright ? along * w + across : across * w + along);
+    const off = (p: number, c: number[]) => Math.abs(rgb[p * 3] - c[0]) + Math.abs(rgb[p * 3 + 1] - c[1]) + Math.abs(rgb[p * 3 + 2] - c[2]);
+    for (let at = 3; at <= deep - 3; at++) {
+      const known: number[] = [];
+      let first = long;
+      let last = -1;
+      for (let a = 0; a < long; a++) {
+        let free = true;
+        for (let d = -3; d < 3; d++) if (hole[index(a, at + d)] || wide?.[index(a, at + d)]) free = false;
+        if (free) known.push(a);
+        if (hole[index(a, at - 1)] && hole[index(a, at)]) {
+          first = Math.min(first, a);
+          last = a;
+        }
+      }
+      // It goes under them, and comes out on both sides (or stops at the
+      // border of another panel).
+      if (last - first < 6) continue;
+      const before = known.filter((a) => a < first).length;
+      const after = known.filter((a) => a > last).length;
+      const stops = [first < 3 && before < 8 && (upright ? ends.top : ends.left), last > long - 4 && after < 8 && (upright ? ends.bottom : ends.right)].filter((c) => !!c);
+      if (!stops.length && (before < 8 || after < 8)) continue;
+      if (Math.max(before, after) < 8 || known.length < (stops.length ? 12 : 24)) continue;
+      for (const side of [-1, 1]) {
+        // The plain side: two pixels of it, a pixel away from the border.
+        const [near, far, beyond] = side < 0 ? [at - 2, at - 3, at + 1] : [at + 1, at + 2, at - 2];
+        const plain = [0, 1, 2].map((k) => known.map((a) => rgb[index(a, near) * 3 + k]).sort((p, q) => p - q)[known.length >> 1]);
+        // (It runs into paper of its own colour.)
+        if (stops.some((c) => c.reduce((s, v, k) => s + Math.abs(v - plain[k]), 0) > EVEN)) continue;
+        let even = 0;
+        let differ = 0;
+        let sum = 0;
+        for (const a of known) {
+          if (off(index(a, near), plain) < EVEN && off(index(a, far), plain) < EVEN) even++;
+          const d = off(index(a, beyond), plain);
+          if (d > APART) differ++;
+          sum += Math.min(200, off(index(a, side < 0 ? at : at - 1), plain)) - Math.min(200, off(index(a, side < 0 ? at - 1 : at), plain));
+        }
+        if (even < known.length * 0.94 || differ < known.length * 0.86) continue;
+        // (Where the change is the sharpest: the exact place of the border.)
+        const score = sum / known.length;
+        if (score > most) {
+          most = score;
+          best = { upright, at, plain, before: side < 0 };
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/** A piece cut in two along the border of a panel, each side put back on its own: null when one of them cannot be. */
+function healBothSides(px: Pixels, box: Box, hole: Uint8Array, wide: Uint8Array | undefined, border: Border, ends: Ends): Pixels | null {
+  const { upright, at, plain, before } = border;
+  const data = new Uint8ClampedArray(box.w * box.h * 4);
+  const sides: Box[] = upright ? [{ x: 0, y: 0, w: at, h: box.h }, { x: at, y: 0, w: box.w - at, h: box.h }] : [{ x: 0, y: 0, w: box.w, h: at }, { x: 0, y: at, w: box.w, h: box.h - at }];
+  for (const [n, s] of sides.entries()) {
+    const cut = (mask: Uint8Array) => {
+      const out = new Uint8Array(s.w * s.h);
+      for (let y = 0; y < s.h; y++) out.set(mask.subarray((s.y + y) * box.w + s.x, (s.y + y) * box.w + s.x + s.w), y * s.w);
+      return out;
+    };
+    const own = cut(hole);
+    // Past its border the paper is no paper any more, but what is left there
+    // of a white outline.
+    if (wide && (n === 0) !== before) {
+      const near = cut(wide);
+      for (let p = 0; p < own.length; p++) {
+        if (own[p] || !near[p]) continue;
+        const i = ((box.y + s.y + Math.floor(p / s.w)) * px.width + box.x + s.x + (p % s.w)) * 4;
+        if (Math.abs(px.data[i] - plain[0]) + Math.abs(px.data[i + 1] - plain[1]) + Math.abs(px.data[i + 2] - plain[2]) < APART) own[p] = 1;
+      }
+    }
+    const place = { x: box.x + s.x, y: box.y + s.y, w: s.w, h: s.h };
+    const done = own.includes(1) ? heal(px, place, own, wide && cut(wide), { ...ends, [upright ? (n ? 'left' : 'right') : n ? 'top' : 'bottom']: plain }) : null;
+    if (!done && own.includes(1)) return null;
+    for (let y = 0; y < s.h; y++) {
+      const from = done ? y * s.w * 4 : ((place.y + y) * px.width + place.x) * 4;
+      data.set((done ?? px).data.subarray(from, from + s.w * 4), ((s.y + y) * box.w + s.x) * 4);
+    }
+  }
+  return { data, width: box.w, height: box.h };
+}
+
 /**
  * The pixels of `box` with those of `hole` (1, in the pixels of the box)
  * filled from the drawing around them. Null when nothing around is known.
+ * `wide`: what goes away too on a tone or on hatching. That comes back dot
+ * for dot: better take off too much there than leave some of an outline.
  */
-export function heal(px: Pixels, box: Box, hole: Uint8Array): Pixels | null {
+export function heal(px: Pixels, box: Box, hole: Uint8Array, wide?: Uint8Array, ends: Ends = {}): Pixels | null {
   const { x, y, w, h } = box;
   if (w < 4 || h < 4 || hole.length !== w * h) return null;
   const rgb = new Float32Array(w * h * 3);
@@ -269,6 +431,9 @@ export function heal(px: Pixels, box: Box, hole: Uint8Array): Pixels | null {
     }
   if (holes === 0 || holes === hole.length) return null;
   const bits: Piece = { w, h, rgb, hole };
+  const border = borderUnder(bits, wide, ends);
+  const both = border && healBothSides(px, box, hole, wide, border, ends);
+  if (both) return both;
   let rest = !isPlain(bits);
   if (!rest) fillPlain(bits);
   else {
@@ -292,8 +457,13 @@ export function heal(px: Pixels, box: Box, hole: Uint8Array): Pixels | null {
     const small = half(bits);
     const smallLines: Piece = { ...small, rgb: small.rgb.slice() };
     if (!fillWithBits(small) || !fillAlongLines(smallLines, 0.65)) return null;
-    const { way, wrong } = betterWay(small, smallLines);
+    const { way, wrong } = betterWay(small, smallLines, wide && half({ ...bits, hole: wide }).hole);
     const at = (p: number) => Math.min(small.h - 1, Math.floor(p / w) >> 1) * small.w + Math.min(small.w - 1, (p % w) >> 1);
+    if (wide && isTone(bits, (p) => wrong[at(p)])) {
+      bits.hole = hole.map((v, p) => (v || wide[p] ? 1 : 0));
+      if (!fillWithBits(bits)) return null;
+      return asPixels(bits);
+    }
     // The strokes that come out on both sides of the letters first, where
     // the drawing is not one that bits of it put back dot for dot.
     const was = rgb.slice();
@@ -319,12 +489,5 @@ export function heal(px: Pixels, box: Box, hole: Uint8Array): Pixels | null {
       }
     }
   }
-  const out = new Uint8ClampedArray(w * h * 4);
-  for (let p = 0; p < w * h; p++) {
-    out[p * 4] = rgb[p * 3];
-    out[p * 4 + 1] = rgb[p * 3 + 1];
-    out[p * 4 + 2] = rgb[p * 3 + 2];
-    out[p * 4 + 3] = 255;
-  }
-  return { data: out, width: w, height: h };
+  return asPixels(bits);
 }

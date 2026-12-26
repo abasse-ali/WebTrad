@@ -32,12 +32,17 @@ vérification à toucher.
 
 1. **Détection des bulles** – les zones claires fermées qui contiennent de « l’encre » sont repérées
    (`src/lib/imageproc.ts`). Chaque bulle est lue séparément, ce qui est bien plus fiable que l’OCR de la page entière.
-2. **OCR** – [Tesseract.js](https://github.com/naptha/tesseract.js) (WebAssembly) lit chaque bulle ; le japonais et le
+2. **Repérage des lettres** – un petit réseau de neurones à nous (1,5 Mo) tourne sur l’appareil, sans rien envoyer : il
+   dit, pixel par pixel, ce qui est une lettre et ce qui est dessiné avec elle (contour, ombre, halo). Les textes sans
+   bulle sont ainsi trouvés, lus un par un, remis à leur place et effacés sans toucher au dessin
+   (`src/lib/nets.ts`, `src/lib/lettering.ts` ; pour le refaire : `tools/letternet`).
+3. **OCR** – [Tesseract.js](https://github.com/naptha/tesseract.js) (WebAssembly) lit chaque bulle ; le japonais et le
    chinois traditionnel verticaux sont lus avec les modèles `*_vert`. Une seconde passe « texte épars » attrape les
    cartouches de narration et le texte hors bulles (`src/lib/ocr.ts`).
-3. **Traduction** – les bulles d’une page sont envoyées ensemble au moteur choisi, avec repli automatique sur un
+4. **Traduction** – les bulles d’une page sont envoyées ensemble au moteur choisi, avec repli automatique sur un
    autre moteur gratuit en cas d’échec ou de quota atteint (`src/lib/translate/`).
-4. **Lettrage** – le texte original est effacé avec la couleur du fond de la bulle et la traduction est mise en page
+5. **Lettrage** – le texte original est effacé avec la couleur du fond de la bulle (hors des bulles, le dessin est
+   refait dessous, y compris le bord droit des cases : `src/lib/heal.ts`) et la traduction est mise en page
    pour remplir au mieux l’intérieur de la bulle : taille calée sur le lettrage d’origine, lignes équilibrées (pas de
    mot orphelin en dernière ligne) (`src/lib/layout.ts`). Dans le lecteur, la traduction est une couche HTML
    au-dessus de l’image originale (net à tous les zooms, rien n’est perdu) ; à l’export elle est dessinée dans
@@ -282,6 +287,14 @@ src/
   lib/exporter.ts      rendu et export .cbz
   components/          interface React (bibliothèque, import, lecteur, éditeur, réglages)
 tools/cors-proxy-worker.js   proxy CORS gratuit (Cloudflare Workers)
+tools/letternet/     apprentissage du réseau qui repère les lettres
 ```
+
+## Crédits
+
+Le réseau qui repère les lettres (`src/assets/eye.bin`) a appris sur des textes posés par nos soins sur les pages de
+[Pepper&Carrot](https://www.peppercarrot.com), de David Revoy, licence
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), avec des polices de
+[Google Fonts](https://fonts.google.com) (licence OFL). Aucune image de ces pages n’est dans l’application.
 
 Licence MIT.
