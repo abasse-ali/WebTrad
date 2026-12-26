@@ -1,7 +1,8 @@
 // Each test text cut out, read by the recogniser: node read-crops.mjs <dir> <out.json>
 import { readFile, writeFile } from 'node:fs/promises';
-const [dir, out] = process.argv.slice(2);
-const list = JSON.parse(await readFile(`${dir}/liste.json`, 'utf8'));
+const [dir, out, part = '1/1'] = process.argv.slice(2);
+const [k, of] = part.split('/').map(Number);
+const list = JSON.parse(await readFile(`${dir}/liste.json`, 'utf8')).filter((_, i) => i % of === k - 1);
 const key = (t) => t.toUpperCase().replace(/[^A-Z0-9]/g, '');
 const distance = (a, b) => { let row = Array.from({ length: b.length + 1 }, (_, i) => i); for (let i = 1; i <= a.length; i++) { const next = [i]; for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); row = next; } return row[b.length]; };
 const ways = {};
