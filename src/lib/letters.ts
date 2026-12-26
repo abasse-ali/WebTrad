@@ -34,6 +34,8 @@ export interface Letters {
   far: Uint8Array;
   /** How far from the letters their outline and their glow go. */
   reach: number;
+  /** For each of these pixels, how far it is from what goes away with the letters: themselves, their outline, their shadow, their glow (0 on it). */
+  cover: Uint8Array;
 }
 
 /** Scripts whose characters are several marks each, or joined: letters cannot be counted. */
@@ -87,8 +89,8 @@ function marksOf(on: Uint8Array, w: number, h: number): { marks: Mark[]; ids: In
   return { marks, ids };
 }
 
-/** The colours most used in a box: that of the letters is one of them. */
-function palette(px: Pixels, box: Box): RGB[] {
+/** The colours most used in a box (or in what is `ours` in it, by the place of its pixels in the data): that of the letters is one of them. */
+function palette(px: Pixels, box: Box, ours?: (i: number) => boolean): RGB[] {
   const { data, width: W } = px;
   const count = new Int32Array(4096);
   const sums = new Float64Array(4096 * 3);
@@ -97,6 +99,7 @@ function palette(px: Pixels, box: Box): RGB[] {
   for (let y = box.y; y < box.y + box.h; y += step)
     for (let x = box.x; x < box.x + box.w; x += step) {
       const i = (y * W + x) * 4;
+      if (ours && !ours(i)) continue;
       const k = ((data[i] >> 4) << 8) | ((data[i + 1] >> 4) << 4) | (data[i + 2] >> 4);
       count[k]++;
       sums[k * 3] += data[i];
@@ -548,6 +551,25 @@ function bestReading(px: Pixels, area: Box, asked: Wanted): Reading | null {
     if (!best || reading.score > best.score) best = reading;
   };
   const lum = (i: number) => light(data[i], data[i + 1], data[i + 2]);
+  if (px.marks) {
+    // Among what the network takes for lettering only: nothing of the drawing
+    // is left to be taken for letters, whatever its colour.
+    const { letters, all } = px.marks;
+    const ours = (i: number) => all[i >> 2] > LETTERING;
+    let n = 0;
+    for (let r = inner.y; r < inner.y + inner.h; r++) for (let c = inner.x; c < inner.x + inner.w; c++) if (all[r * W + c] > LETTERING) n++;
+    if (n > inner.w * inner.h * 0.03) {
+      for (const t of [128, 70]) attempt((i) => letters[i >> 2] > t);
+      const colors = palette(px, inner, ours);
+      for (const within of [100, 180]) {
+        for (const c of colors) attempt((i) => ours(i) && apart(data, i, c) < within);
+        if (best && (best as Reading).score > 0.9) return best;
+      }
+      for (const t of [205, 160]) attempt((i) => ours(i) && lum(i) >= t);
+      for (const t of [60, 105]) attempt((i) => ours(i) && lum(i) <= t);
+      if (best && (best as Reading).score > 0.8) return best;
+    }
+  }
   const colors = palette(px, inner);
   for (const within of [100, 180]) {
     for (const c of colors) attempt((i) => apart(data, i, c) < within);
@@ -1241,6 +1263,7 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
   }
   if (shade) sweep(mask, w, h, shade);
   const far = distances(mask, w, h);
+  const cover = coverOf(px, area, far, reach, height);
   const onPage = (b: Box): Box => ({ x: b.x + area.x, y: b.y + area.y, w: b.w, h: b.h });
   // The tilt all the lines agree on.
   const long = lines.filter((l) => l.count >= 4 && l.box.w >= height * 3);
@@ -1273,7 +1296,54 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
     area,
     far,
     reach,
+    cover,
   };
+}
+
+/** From how sure the network is that a pixel was drawn with letters it is taken for it (of 255). */
+const LETTERING = 100;
+
+/**
+ * How far each pixel is from what goes away with the letters. Their outline,
+ * their shadow and their glow are what the network sees drawn with them; when
+ * it does not see this text, all that is within `reach` of its letters.
+ */
+function coverOf(px: Pixels, area: Box, far: Uint8Array, reach: number, height: number): Uint8Array {
+  const { w, h } = area;
+  const out = new Uint8Array(w * h);
+  const all = px.marks?.all;
+  if (all) {
+    const near = Math.max(reach + 2, Math.round(height * 1.3));
+    const on = new Uint8Array(w * h);
+    let letters = 0;
+    let seen = 0;
+    for (let y = 0, p = 0; y < h; y++)
+      for (let x = 0, q = (area.y + y) * px.width + area.x; x < w; x++, p++, q++) {
+        const is = all[q] > LETTERING;
+        if (far[p] === 0) {
+          letters++;
+          if (is) seen++;
+          on[p] = 1;
+        } else if (is && far[p] <= near) on[p] = 1;
+      }
+    if (seen >= letters * 0.7) {
+      // What is joined to the letters, and the dots and accents right beside
+      // them: not a sound drawn close by.
+      const { marks, ids } = marksOf(on, w, h);
+      const least = new Uint8Array(marks.length + 1).fill(255);
+      for (let p = 0; p < on.length; p++) if (on[p] && far[p] < least[ids[p]]) least[ids[p]] = far[p];
+      const ours = new Uint8Array(marks.length + 1);
+      for (const m of marks) ours[m.id] = least[m.id] === 0 || (m.w <= height && m.h <= height && least[m.id] <= height * 0.6) ? 1 : 0;
+      for (let p = 0; p < on.length; p++) on[p] = ours[ids[p]];
+      const from = distances(on, w, h);
+      // (Their soft edges, and what the compression of the picture spread.)
+      const edge = height >= 12 ? 2 : 1;
+      for (let p = 0; p < out.length; p++) out[p] = Math.max(0, from[p] - edge);
+      return out;
+    }
+  }
+  for (let p = 0; p < out.length; p++) out[p] = Math.max(0, far[p] - reach);
+  return out;
 }
 
 /**
@@ -1285,9 +1355,8 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
  * `others`: the texts close by.
  */
 export function underLetters(px: Pixels, l: Letters, inside?: BubbleRegion, others: Box[] = []): { drawn: number; shaded: number } {
-  const { area, far } = l;
-  const from = l.reach + 2;
-  const to = Math.max(from + 3, Math.round(l.height * 0.8));
+  const { area, far, cover } = l;
+  const to = Math.max(l.reach + 5, Math.round(l.height * 0.8));
   const at: number[] = [];
   const cells = new Map<number, number[]>();
   const wide = Math.max(12, Math.round(l.height * 2));
@@ -1296,8 +1365,8 @@ export function underLetters(px: Pixels, l: Letters, inside?: BubbleRegion, othe
     const r = inside ? py - inside.y : 0;
     if (inside && (r < 3 || r >= inside.h - 3)) continue;
     for (let x = 0; x < area.w; x++) {
-      const d = far[y * area.w + x];
-      if (d < from || d > to) continue;
+      const p = y * area.w + x;
+      if (cover[p] < 2 || far[p] > to) continue;
       const px0 = area.x + x;
       if (inside && (inside.spans[r * 2] < 0 || px0 < inside.spans[r * 2] + 4 || px0 > inside.spans[r * 2 + 1] - 4)) continue;
       if (others.some((o) => px0 > o.x - 3 && px0 < o.x + o.w + 3 && py > o.y - 3 && py < o.y + o.h + 3)) continue;
@@ -1360,12 +1429,11 @@ export function eraseLetters(
   l: Letters,
   { more = 0, others = [], bubbles = [] }: { more?: number; others?: Letters[]; bubbles?: BubbleRegion[] } = {},
 ): { pixels: Pixels; x: number; y: number } | null {
-  const { area, far } = l;
-  const reach = l.reach + more;
+  const { area, cover } = l;
   let x0 = area.w, y0 = area.h, x1 = -1, y1 = -1;
   for (let y = 0; y < area.h; y++)
     for (let x = 0; x < area.w; x++) {
-      if (far[y * area.w + x] > reach) continue;
+      if (cover[y * area.w + x] > more) continue;
       if (x < x0) x0 = x;
       if (x > x1) x1 = x;
       if (y < y0) y0 = y;
@@ -1383,7 +1451,7 @@ export function eraseLetters(
   const w = x1 - x0 + 1;
   const h = y1 - y0 + 1;
   const hole = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (far[(y0 + y) * area.w + x0 + x] <= reach) hole[y * w + x] = 1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (cover[(y0 + y) * area.w + x0 + x] <= more) hole[y * w + x] = 1;
   const box = { x: area.x + x0, y: area.y + y0, w, h };
   const all = hole.slice();
   let more1 = 0;
@@ -1391,7 +1459,7 @@ export function eraseLetters(
     if (o === l) continue;
     for (let y = Math.max(box.y, o.area.y); y < Math.min(box.y + h, o.area.y + o.area.h); y++)
       for (let x = Math.max(box.x, o.area.x); x < Math.min(box.x + w, o.area.x + o.area.w); x++) {
-        if (o.far[(y - o.area.y) * o.area.w + x - o.area.x] > o.reach) continue;
+        if (o.cover[(y - o.area.y) * o.area.w + x - o.area.x] > 0) continue;
         all[(y - box.y) * w + x - box.x] = 1;
         more1++;
       }

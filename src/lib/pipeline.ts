@@ -3,8 +3,10 @@ import type { MessageKey } from '../i18n';
 import { getChapter, getPage, getPages, patchChapter, patchPage, resetStalePages, uid } from './db';
 import { bitmapPixels, context2d, createCanvas, decodeImage, pixelsToCanvas, type DecodedImage } from './image';
 import { cleanBubble, cleanPaper, contrastColor, luminance, detectAllBubbles, enclosingBubble, boxSkew, boxSlant, findBareText, findCries, findTextBlocks, fitShift, growToLetters, growToText, innerBox, letterColor, letterHeight, letterHeightByEdges, negative, opposite, paperShape, plainAround, plainPaper, toHex, trimStrokes, maskedCrop, meanLuminance, regionFill, snapToText, type BubbleRegion, type Pixels } from './imageproc';
+import { matchSeen, textsSeen } from './lettering';
 import { eraseLetters, findLetters, lettersKept, underLetters, type Letters } from './letters';
 import { otherTabIsProcessing, setProcessing } from './keepalive';
+import { mapLetters } from './nets';
 import {
   awayFrom,
   detectPageLanguage,
@@ -13,6 +15,7 @@ import {
   type TextLook,
   finishLanguageDetection,
   ocrPage,
+  readSeen,
   setOcrStatusListener,
   type DetectedText,
 } from './ocr';
@@ -425,6 +428,8 @@ export async function visionPage(
   const scale = Math.min(1, Math.sqrt(12_000_000 / (W * H)));
   const px = bitmapPixels(bitmap, scale);
   const regions = detectAllBubbles(px);
+  // Its letters, looked for on the device while the AI answers.
+  const lettering = mapLetters(px, opts.known?.map((t) => ({ x: (t.box.x - t.box.w) * scale, y: (t.box.y - t.box.h) * scale, w: t.box.w * 3 * scale, h: t.box.h * 3 * scale })), signal);
   // A dark bubble (white letters on black) is found and measured on the
   // negative of the page, where it reads as any other; made when one is met.
   let inverted: Pixels | undefined;
@@ -715,7 +720,7 @@ export async function visionPage(
       // Website watermarks are not translated, even over a bubble; nor are
       // the credits of the title page ("Artist: Choi TaeYoung" came out as
       // « Artiste : » in another font, the writer's line left in English).
-      if (isWatermark(f.text) || /^\s*(writer|artist|art|story|original(?: story)?|illustrat\w*|translat\w*|editor|proofread\w*)\s*[:：]/i.test(f.text)) continue;
+      if (isWatermark(f.text) || CREDITS.test(f.text)) continue;
       // Chat lines on a drawn screen stay as drawn: too small to letter over.
       if (isScreenChat(f.text)) {
         chat.push(box);
@@ -768,7 +773,45 @@ export async function visionPage(
       }
     return all > 0 && dark / all >= 0.08 && mid / all <= 0.25;
   };
+  px.marks = await lettering;
+  // The texts the network sees, and those of them outside the bubbles found.
+  const allTexts = px.marks ? textsSeen(px.marks, px.width, px.height).texts : [];
+  const drawnTexts = allTexts.filter((s) => !inRegion((s.x + s.w / 2) / scale, (s.y + s.h / 2) / scale));
   const onceOnly = opts.once || opts.known !== undefined || opts.read !== undefined;
+  // Those the model said nothing of are read on the iPhone, which takes a
+  // moment (another image sent to the model took half a minute). One the
+  // model read and placed somewhere else goes to its place.
+  const lang = sourceLanguage(chapter.sourceLang === AUTO ? 'en' : chapter.sourceLang);
+  const onPhone = !onceOnly && px.marks && canReadText() && !lang.vertical ? px.marks : null;
+  if (onPhone) {
+    const at = matchSeen(found.map((t) => ({ box: toPx(t.box), text: t.f.text })), allTexts, px.width);
+    const left = allTexts.filter((s) => {
+      const b = toPageBox(s);
+      if (at.includes(s) || s.marks < 3 || b.h > W * 0.4 || seen.some((t) => overlapShare(b, t) > 0.3)) return false;
+      const own = inRegion(b.x + b.w / 2, b.y + b.h / 2);
+      return !own || !found.some((t) => t.region === own);
+    });
+    let more = 0;
+    for (const s of left.sort((a, b) => b.ink - a.ink).slice(0, 10)) {
+      if (signal.aborted) break;
+      const read = await readSeen(px, onPhone, s, [], lang, getSettings().minConfidence);
+      const box = toPageBox(s);
+      const region = inRegion(box.x + box.w / 2, box.y + box.h / 2);
+      if (!read || !isLeftText(read.text, region !== undefined, series)) continue;
+      const lost = found.find((t, i) => !at[i] && !t.region && similarText(t.f.text, read.text));
+      if (lost) {
+        Object.assign(lost, { box, region, model: { ...box } });
+        continue;
+      }
+      if (found.some((t) => similarText(t.f.text, read.text) && Math.abs(t.box.y + t.box.h / 2 - box.y - box.h / 2) < W * 0.3)) continue;
+      const f: VisionBubble = { box: [(box.y / H) * 1000, (box.x / W) * 1000, ((box.y + box.h) / H) * 1000, ((box.x + box.w) / W) * 1000], text: read.text, translation: '' };
+      found.push({ f, box, region, model: { ...box } });
+      seen.push(box);
+      untranslated.push(f);
+      more++;
+    }
+    if (more > 0) logInfo('ocr', `${more} texte(s) oublié(s) par l’IA, lu(s) par l’iPhone`);
+  }
   const missed = pageBlocks.filter((b) => {
     if (onceOnly || b.h > W * 0.25 || b.w < W * 0.05) return false;
     const cx = b.x + b.w / 2;
@@ -790,7 +833,7 @@ export async function visionPage(
   // model came near: thoughts, a line of narration, a sign it skipped (it is
   // told to leave the drawn sound effects out, and at times leaves more). A
   // whole text only, not a short word that may be such an effect.
-  const bare = onceOnly ? { light: [], big: [] } : findBareText(px);
+  const bare = onceOnly || onPhone ? { light: [], big: [] } : findBareText(px);
   const forgotten = [...bare.light, ...bare.big.filter((b) => !bare.light.some((l) => overlapShare(b, l) > 0.3))]
     .filter((b) => b.marks >= 7 || (b.lines >= 2 && b.marks >= 5))
     .map(toPageBox)
@@ -849,10 +892,18 @@ export async function visionPage(
         return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
       }),
     );
-    const look = (t: Found) => findLetters(px, toPx(t.box), t.f.text, given);
+    // The texts the network sees there: each text read is one of them.
+    const free = found.filter((t) => !t.region);
+    const theirs = new Map<Found, Box>();
+    matchSeen(free.map((t) => ({ box: toPx(t.box), text: t.f.text })), drawnTexts, px.width).forEach((s, i) => s && theirs.set(free[i], s));
+    const look = (t: Found) => {
+      const at = theirs.get(t);
+      const l = at ? findLetters(px, at, t.f.text, given) : null;
+      return l && l.score >= 0.72 ? l : [l, findLetters(px, toPx(t.box), t.f.text, given)].reduce((a, b) => (b && (!a || b.score > a.score) ? b : a), null);
+    };
     const read: { t: Found; l: Letters }[] = [];
-    for (const t of found) {
-      const l = t.region ? null : look(t);
+    for (const t of free) {
+      const l = look(t);
       if (l) read.push({ t, l });
     }
     read.sort((a, b) => b.l.score - a.l.score);
@@ -1634,6 +1685,18 @@ function isSaid(f: { text: string; kind?: Bubble['kind']; sfx?: boolean }): bool
 export function isLetteredCry(f: { text: string; kind?: Bubble['kind']; sfx?: boolean }, l: Pick<Letters, 'height' | 'angle' | 'score'>, usual: number): boolean {
   if (f.sfx || isStretched(f.text) || l.score < 0.65 || Math.abs(l.angle) > 25) return false;
   return l.height <= usual * (isDrawnEffect(f.text, false) ? 1.35 : 2.8);
+}
+
+/** The credits of a title page ("Artist: …"). */
+const CREDITS = /^\s*(writer|artist|art|story|original(?: story)?|illustrat\w*|translat\w*|editor|proofread\w*)\s*[:：]/i;
+
+/** Whether a text the AI left out is one to translate: said, thought, told or written there, not a noise drawn on the artwork nor a site's name. */
+export function isLeftText(text: string, inBubble: boolean, series = ''): boolean {
+  if (isSoundEffect(text) || isWatermark(text) || isScreenChat(text) || CREDITS.test(text)) return false;
+  if (inBubble) return /\p{L}{2}|\p{L}.*\p{L}/u.test(text);
+  if (isDrawnEffect(text) || isSeriesTitle(text, series)) return false;
+  const words = text.split(/\s+/).map((w) => w.replace(/[^\p{L}]/gu, '')).filter((w) => w.length >= 2);
+  return looksLikeSpeech(text) || words.length >= 3 || (words.length === 2 && words.every((w) => w.length >= 4));
 }
 
 /** Lines all starting (or all ending) at the same place: a list, a sign, a letter. */

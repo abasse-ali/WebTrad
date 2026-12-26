@@ -5,12 +5,15 @@
  *  - largest text area that fits inside a bubble
  * Everything is plain TypeScript so it runs in the main thread or a worker.
  */
+import type { LetterMap } from './nets';
 import type { Box } from './text';
 
 export interface Pixels {
   data: Uint8ClampedArray;
   width: number;
   height: number;
+  /** Where its letters are, once they were looked for (see nets.ts). */
+  marks?: LetterMap | null;
 }
 
 export interface BubbleRegion extends Box {
