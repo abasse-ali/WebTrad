@@ -9,9 +9,11 @@ import { setAppSide, type ChapterOf } from './appside';
 import { getPage } from './db';
 import { canvasToBlob, context2d, createCanvas, decodeImage, type DecodedImage } from './image';
 import { logInfo, logWarn } from './log';
+import type { Look } from './looks';
 import type { JobArgs, JobName, JobResult, Rows } from './pagejobs';
 import { PagesThread, type Port, type SentPart } from './pagelink';
 import { services } from './services';
+import type { Box } from './text';
 import type { Bubble, Page } from './types';
 import type { DetectedText, PageOcrOptions } from './ocr';
 import type { Joined, VisionOptions } from './vision';
@@ -32,9 +34,12 @@ interface Held extends Picture {
   here?: DecodedImage;
 }
 
+/** A page, or a file that is not one. */
+type Source = Page | { blob: Blob };
+
 /** Some rows of a page, and where they go in a picture. */
 export interface PageRows {
-  page: Page;
+  page: Source;
   from: number;
   at: number;
   h: number;
@@ -110,16 +115,17 @@ async function works(link: PagesThread): Promise<void> {
 const jobsHere = () => import('./pagejobs');
 
 /** The file of a page, read again from storage when iOS lost the bytes held in memory. */
-async function bytesOf(page: Page): Promise<ArrayBuffer> {
+async function bytesOf(page: Source): Promise<ArrayBuffer> {
   try {
     return await page.blob.arrayBuffer();
-  } catch {
-    page.blob = await storedImage(page);
+  } catch (err) {
+    page.blob = await storedImage(page, err);
     return page.blob.arrayBuffer();
   }
 }
 
-async function storedImage(page: Page): Promise<Blob> {
+async function storedImage(page: Source, err: unknown): Promise<Blob> {
+  if (!('id' in page)) throw err;
   const fresh = await getPage(page.id);
   if (!fresh) throw new Error(`Image de la page ${page.index + 1} illisible`);
   logWarn('job', `Image de la page ${page.index + 1} relue depuis le stockage`);
@@ -127,11 +133,11 @@ async function storedImage(page: Page): Promise<Blob> {
 }
 
 /** The image of a page decoded here (the image element of the document opens some the thread does not). */
-async function decodedHere(page: Page): Promise<DecodedImage> {
+async function decodedHere(page: Source): Promise<DecodedImage> {
   try {
     return await decodeImage(page.blob);
-  } catch {
-    page.blob = await storedImage(page);
+  } catch (err) {
+    page.blob = await storedImage(page, err);
     return decodeImage(page.blob);
   }
 }
@@ -141,7 +147,7 @@ async function open(rows: (Omit<PageRows, 'from' | 'at' | 'h'> & Partial<PageRow
   try {
     const link = await (thread ??= start());
     if (link) {
-      const parts = async (file: (page: Page) => Promise<SentPart['file']>) => Promise.all(rows.map(async ({ page, ...where }): Promise<SentPart> => ({ ...where, file: await file(page) })));
+      const parts = async (file: (page: Source) => Promise<SentPart['file']>) => Promise.all(rows.map(async ({ page, ...where }): Promise<SentPart> => ({ ...where, file: await file(page) })));
       const opened = await link
         .open(await parts(async (page) => ({ bytes: await bytesOf(page), type: page.blob.type || 'image/jpeg' })), size)
         .catch(async (err: Error) => {
@@ -182,8 +188,8 @@ function held(p: Omit<Held, 'close'>): Held {
   };
 }
 
-/** The picture of a page. */
-export const openPage = (page: Page): Promise<Picture> => open([{ page }]);
+/** The picture of a page (or of an image that is not one). */
+export const openPage = (page: Source): Promise<Picture> => open([{ page }]);
 
 /** A picture made of rows of several pages. */
 export const openRows = (rows: PageRows[], width: number, height: number): Promise<Picture> => open(rows, { width, height });
@@ -242,5 +248,33 @@ export const rowsOf = (picture: Picture, guarded = false): Promise<Rows> => run(
 export const cutAtEnd = (picture: Picture): Promise<boolean> => run('cutAtEnd', picture, NEVER, []);
 
 /** The bubbles cut by the break between two pages, read as one (see vision.ts). */
-export const joinCut = (picture: Picture, chapter: ChapterOf, signal: AbortSignal, at: number, first: { height: number; bubbles: Bubble[] }, context?: string): Promise<Joined> =>
-  run('joinCut', picture, signal, [brief(picture, chapter), at, first, context], chapter);
+export const joinCut = (picture: Picture, chapter: ChapterOf, signal: AbortSignal, at: number, { height, bubbles }: { height: number; bubbles: Bubble[] }, context?: string): Promise<Joined> =>
+  run('joinCut', picture, signal, [brief(picture, chapter), at, { height, bubbles: light(bubbles) }, context], chapter);
+
+/** Something done on one picture, opened for it. */
+async function on<T>(source: Source, job: (picture: Picture) => Promise<T>): Promise<T> {
+  const picture = await openPage(source);
+  try {
+    return await job(picture);
+  } finally {
+    picture.close();
+  }
+}
+
+/** The texts without the pictures of what is under them: a job that does not need them is sent less. */
+const light = (bubbles: Bubble[]): Bubble[] => bubbles.map(({ patch: _, ...b }) => b);
+
+/** What is around each text of a page, by bubble id (see looks.ts). */
+export async function looksOf(page: Page, items: Bubble[]): Promise<Map<string, Look>> {
+  if (items.length === 0) return new Map();
+  return on(page, (picture) => run('looks', picture, NEVER, [light(items), light(page.bubbles)]));
+}
+
+/** A strip of pages with its texts numbered, for the AI (see numbered.ts). */
+export const numbered = (picture: Picture, places: Box[]): Promise<{ image: string; arrows: number }> => run('numbered', picture, NEVER, [places]);
+
+/** Small cover for the library: top part of the first page. */
+export const makeThumbnail = (blob: Blob): Promise<string> => on({ blob }, (picture) => run('thumbnail', picture, NEVER, []));
+
+/** Library artwork: the image cropped to a 3:4 card. */
+export const makeCover = (blob: Blob, width: number): Promise<string> => on({ blob }, (picture) => run('cover', picture, NEVER, [width]));

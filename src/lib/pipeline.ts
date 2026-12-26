@@ -606,8 +606,7 @@ async function stitchSeam(page: Page, image: Picture, chapter: Chapter, signal: 
   const strip = await openRows([{ page, from: H - at, at: 0, h: at }, { page: next, from: 0, at, h }], W, at + h);
   let joined: Awaited<ReturnType<typeof joinCut>>;
   try {
-    // (Without the pictures of the texts read: they are of no use there.)
-    joined = await joinCut(strip, chapter, signal, at, { height: H, bubbles: bubbles.map(({ patch: _, ...b }) => b) }, context);
+    joined = await joinCut(strip, chapter, signal, at, { height: H, bubbles }, context);
   } finally {
     strip.close();
   }
@@ -1130,36 +1129,34 @@ async function readText(page: Page, lang: string, around: Around): Promise<Page>
   const { width: W, height: H } = page;
   /** The page before or after, when its image goes on from this one (as wide). */
   const beside = (p?: Page) => (p && p.status === 'done' && Math.abs(p.width - W) <= 2 ? p : undefined);
-  const look = Math.round(W * JOIN_LOOK);
   const edge = Math.min(H, Math.max(12, Math.round(W * 0.03)));
   const prev = beside(around.prev);
   const next = beside(around.next);
-  const above = prev ? Math.min(prev.height, look) : 0;
-  const below = next ? Math.min(next.height, look) : 0;
-  /** The page with `up` rows of the one before it and `down` rows of the one after. */
-  const withRows = (up: number, down: number) => {
-    const rows: PageRows[] = [{ page, from: 0, at: up, h: H }];
-    if (prev && up > 0) rows.push({ page: prev, from: prev.height - up, at: 0, h: up });
-    if (next && down > 0) rows.push({ page: next, from: 0, at: up + H, h: down });
-    return rows.length > 1 ? openRows(rows, W, up + H + down) : openPage(page);
-  };
-  let up = 0;
-  let down = 0;
-  if (above > 0 || below > 0) {
-    // What a bubble cut at its top or bottom holds on the images around it.
-    const wide = await withRows(above, below).catch(() => undefined);
-    if (wide) {
+  /** How many rows of a page beside it a bubble cut by their join takes. */
+  const taken = async (p: Page | undefined, above: boolean): Promise<number> => {
+    if (!p) return 0;
+    const far = Math.min(p.height, Math.round(W * JOIN_LOOK));
+    const there: PageRows = { page: p, from: above ? p.height - far : 0, at: above ? 0 : edge, h: far };
+    const here: PageRows = { page, from: above ? 0 : H - edge, at: above ? far : 0, h: edge };
+    try {
+      const image = await openRows([there, here], W, far + edge);
       try {
-        const { busy } = await rowsOf(wide);
-        const at = above + H;
-        if (above > 0) up = rowsToGutter(busy.slice(0, above).reverse(), W, emptyRows(busy.subarray(above, above + edge)));
-        if (below > 0) down = rowsToGutter(busy.subarray(at), W, emptyRows(busy.subarray(at - edge, at), true));
+        const { busy } = await rowsOf(image);
+        return above ? rowsToGutter(busy.slice(0, far).reverse(), W, emptyRows(busy.subarray(far))) : rowsToGutter(busy.subarray(edge), W, emptyRows(busy.subarray(0, edge), true));
       } finally {
-        wide.close();
+        image.close();
       }
+    } catch {
+      return 0;
     }
-  }
-  const image = await withRows(up, down);
+  };
+  const up = await taken(prev, true);
+  const down = await taken(next, false);
+  const rows: PageRows[] = [{ page, from: 0, at: up, h: H }];
+  // What a bubble cut at its top or bottom holds on the images around it.
+  if (prev && up > 0) rows.push({ page: prev, from: prev.height - up, at: 0, h: up });
+  if (next && down > 0) rows.push({ page: next, from: 0, at: up + H, h: down });
+  const image = await (rows.length > 1 ? openRows(rows, W, up + H + down) : openPage(page));
   let bubbles: Bubble[];
   try {
     bubbles = ownTexts(spokenFrom(await ocrPage(image, lang, { minConfidence: getSettings().minConfidence }), lang), up, H);

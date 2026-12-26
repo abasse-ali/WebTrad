@@ -4,7 +4,9 @@
  * app's.
  */
 import type { ChapterOf } from './appside';
-import { bitmapPixels, context2d, createCanvas, decodeImage, type DecodedImage } from './image';
+import { bitmapPixels, context2d, coverOf, createCanvas, decodeImage, thumbnailOf, type DecodedImage } from './image';
+import { looksOn } from './looks';
+import { numberedStrip } from './numbered';
 import { detectPageLanguage, ocrPage, ocrRegion, type PageOcrOptions } from './ocr';
 import type { Box } from './text';
 import type { Bubble } from './types';
@@ -77,6 +79,10 @@ export const pageJobs = {
     }
     return { busy: rowBusy(px), guard };
   },
+  looks: async (image: DecodedImage, _signal: AbortSignal, items: Bubble[], all: Bubble[]) => looksOn(image, items, all),
+  numbered: (image: DecodedImage, _signal: AbortSignal, places: Box[]) => numberedStrip(image, places),
+  thumbnail: (image: DecodedImage) => thumbnailOf(image),
+  cover: (image: DecodedImage, _signal: AbortSignal, width: number) => coverOf(image, width),
   cutAtEnd: async (image: DecodedImage) => cutAtEnd(image),
   joinCut: (image: DecodedImage, signal: AbortSignal, chapter: ChapterOf, at: number, first: { height: number; bubbles: Bubble[] }, context?: string) => joinCut(image, chapter, signal, at, first, context),
 };

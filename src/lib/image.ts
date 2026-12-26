@@ -133,30 +133,26 @@ export function canvasToBlob(canvas: HTMLCanvasElement, type = 'image/jpeg', qua
 }
 
 /** Small cover for the library: top part of the first page. */
-export async function makeThumbnail(blob: Blob, width = 240): Promise<string> {
-  const bitmap = await decodeImage(blob);
-  const scale = width / bitmap.width;
-  const height = Math.min(bitmap.height * scale, width * 1.4);
+export async function thumbnailOf(image: DecodedImage, width = 240): Promise<string> {
+  const scale = width / image.width;
+  const height = Math.min(image.height * scale, width * 1.4);
   const canvas = createCanvas(width, height);
   const ctx = context2d(canvas);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap.source, 0, 0, bitmap.width, height / scale, 0, 0, width, height);
-  bitmap.close();
+  ctx.drawImage(image.source, 0, 0, image.width, height / scale, 0, 0, width, height);
   return jpegOf(canvas, 0.75);
 }
 
 /** Library artwork: the image cropped to a 3:4 card, centred, from the top. */
-export async function makeCover(blob: Blob, width = 300): Promise<string> {
-  const bitmap = await decodeImage(blob);
+export async function coverOf(image: DecodedImage, width = 300): Promise<string> {
   const height = Math.round(width * (4 / 3));
-  const scale = Math.max(width / bitmap.width, height / bitmap.height);
+  const scale = Math.max(width / image.width, height / image.height);
   const sw = width / scale;
   const sh = height / scale;
   const canvas = createCanvas(width, height);
   const ctx = context2d(canvas);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap.source, (bitmap.width - sw) / 2, 0, sw, sh, 0, 0, width, height);
-  bitmap.close();
+  ctx.drawImage(image.source, (image.width - sw) / 2, 0, sw, sh, 0, 0, width, height);
   return jpegOf(canvas, 0.82);
 }
 
