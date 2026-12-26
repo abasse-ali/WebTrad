@@ -87,50 +87,40 @@ async function run(): Promise<void> {
     say('fini');
     return;
   }
-  await wait(4000);
-  const click = (sel: string, text?: string) => {
-    const el = [...document.querySelectorAll<HTMLElement>(sel)].find((e) => !text || e.textContent?.includes(text));
-    if (!el) say('introuvable', sel, text ?? '');
-    el?.click();
+  await wait(3500);
+  say('départ', { version: document.querySelector('script[src]')?.getAttribute('src'), écran: [innerWidth, innerHeight, devicePixelRatio] });
+  const all = await listChapters();
+  const names = ['Le Forgeron', 'Lame de Lune', 'Retour du Roi', 'Tour Infinie', 'Rang S', 'Dragon Bleu'];
+  const openOne = async (id: string, name: string) => {
+    next(name);
+    const t0 = performance.now();
+    const frames: number[] = [];
+    let on = true;
+    const tick = () => {
+      frames.push(performance.now() - t0);
+      if (on) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    location.hash = `#/read/${id}`;
+    while (!document.querySelector('#page-0 img')) await wait(4);
+    const there = Math.round(performance.now() - t0);
+    await wait(1800);
+    on = false;
+    const gaps = frames.slice(1).map((t, k) => [Math.round(frames[k]), Math.round(t - frames[k])]).filter(([, g]) => g > 60);
+    say('ouvert', name, 'image posée en', there, 'ms, trous', gaps);
+    location.hash = '#/';
+    await wait(1500);
   };
-  say('départ', { offscreen: typeof OffscreenCanvas, fil: typeof Worker, fondu: 'startViewTransition' in document, écran: [innerWidth, innerHeight, devicePixelRatio] });
-  next('série');
-  click('.cover-link', 'La Grande Saga');
-  await wait(2200);
-  next('réglages');
-  click('.dock-tabs a:nth-child(2)');
-  await wait(2200);
-  next('sous-page');
-  click('a[href^="#/settings/"]');
-  await wait(2200);
-  next('retour réglages');
-  location.hash = '#/settings';
-  await wait(2200);
-  next('bibliothèque');
-  click('.dock-tabs a:nth-child(1)');
-  await wait(2200);
-  next('chapitre');
-  const long = (await listChapters()).find((c) => c.title.endsWith('Chapitre 12'))!;
-  const t0 = performance.now();
+  for (const n of names) await openOne(all.find((c) => c.title.startsWith(n))!.id, n);
+  await openOne(all.find((c) => c.title.endsWith('Chapitre 12'))!.id, 'le long');
+  const long = all.find((c) => c.title.endsWith('Chapitre 12'))!;
   location.hash = `#/read/${long.id}`;
-  while (!document.querySelector('#page-0 img')) await wait(4);
-  say('première image posée en', Math.round(performance.now() - t0), 'ms');
   await wait(2500);
-  next('défilement lent');
-  await gaps('défilement 700 px/s', () => scroll(700, 9000));
-  await wait(600);
-  next('défilement rapide');
-  await gaps('défilement 2600 px/s', () => scroll(2600, 7000));
-  await wait(600);
-  next('remonte');
-  await gaps('remontée 2600 px/s', () => scroll(-2600, 4000));
-  await wait(600);
-  next('retour série');
-  location.hash = '#/series/' + encodeURIComponent('s:la grande saga');
-  await wait(2200);
-  next('traduction');
+  await gaps('défilement 700 px/s', () => scroll(700, 6000));
+  await gaps('défilement 2600 px/s', () => scroll(2600, 4000));
+  location.hash = '#/';
+  await wait(1500);
   await translating();
-  next('fin');
   say('fini');
 }
 
@@ -149,8 +139,8 @@ async function translating(): Promise<void> {
     return { status: 200, text: JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }) };
   };
   const blobs: Blob[] = [];
-  for (let k = 1; k <= 6; k++) blobs.push(await (await fetch(`./lab/lu-${k}.jpg`)).blob());
-  const ch = await createChapter({ title: 'Page à Page - Chapitre 1', images: blobs.map((blob, i) => ({ name: `${String(i + 1).padStart(3, '0')}.jpg`, blob })), sourceLang: 'en', targetLang: 'fr', layout: 'webtoon' });
+  for (let k = 1; k <= 3; k++) blobs.push(await (await fetch(`./lab/lu-${k}.jpg`)).blob());
+  const ch = await createChapter({ title: `Page à Page ${Date.now() % 1000} - Chapitre 1`, images: blobs.map((blob, i) => ({ name: `${String(i + 1).padStart(3, '0')}.jpg`, blob })), sourceLang: 'en', targetLang: 'fr', layout: 'webtoon' });
   location.hash = `#/read/${ch.id}`;
   await wait(2500);
   const from = performance.now();
@@ -164,13 +154,7 @@ async function translating(): Promise<void> {
   });
   await job;
   say('traduit en', Math.round(performance.now() - from), 'ms', { texts, images });
-  for (const p of await getPages(ch.id)) say('page', p.index + 1, p.status, p.error ?? '', (p.bubbles ?? []).map((b) => `${b.original} [${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.w)},${Math.round(b.h)} t${Math.round(b.fontSize ?? 0)}${b.patch ? ' effacé' : ''}]`));
-  const lines = ['webtrad.log.v1', 'webtrad.log.tail'].flatMap((k) => JSON.parse(localStorage.getItem(k) ?? '[]') as { level: string; msg: string }[]);
-  for (const l of lines.filter((l) => l.level !== 'info' || /fil|lettres|Fin de/.test(l.msg)).slice(-14)) say('journal', l.level, l.msg.slice(0, 220));
-  for (let k = 0; k < 6; k++) {
-    document.querySelector(`#page-${k}`)?.scrollIntoView();
-    await wait(900);
-  }
+  void 0;
 }
 window.addEventListener('error', (e) => say('erreur', e.message));
 window.addEventListener('unhandledrejection', (e) => say('rejet', String(e.reason)));

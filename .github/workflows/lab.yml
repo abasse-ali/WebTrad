@@ -13,33 +13,48 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with: { path: new }
+      - uses: actions/checkout@v4
+        with: { path: old, ref: lab/avant }
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - run: npm ci --no-audit --no-fund && npx vite build && npx cap sync ios
+      - name: Web, both versions
+        run: |
+          cp new/src/lab.ts old/src/lab.ts
+          (cd new && npm ci --no-audit --no-fund && npx vite build && npx cap sync ios) > new.log 2>&1 || { tail -30 new.log; exit 1; }
+          (cd old && npm ci --no-audit --no-fund && npx vite build) > old.log 2>&1 || { tail -30 old.log; exit 1; }
       - name: Build for the simulator
         run: |
-          xcodebuild -version
+          cd new
           xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -40; tail -20 build.log; exit 1; }
+          APP=ios/build/Build/Products/Debug-iphonesimulator/App.app
+          mkdir -p ../apps/new ../apps/old
+          cp -R $APP ../apps/new/App.app; cp -R $APP ../apps/old/App.app
+          for f in ../old/dist/*; do rm -rf "../apps/old/App.app/public/$(basename "$f")"; cp -R "$f" ../apps/old/App.app/public/; done
+          grep -o 'assets/index-[^"]*js' ../apps/*/App.app/public/index.html
       - name: Film
         run: |
           set +e
-          APP=ios/build/Build/Products/Debug-iphonesimulator/App.app
-          ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" $APP/Info.plist)
-          DEVICE=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; ok=lambda x: x['name'].startswith('iPhone 1') and 'Pro' not in x['name'] and 'Plus' not in x['name'] and 'e' not in x['name'][7:]; ks=sorted(k for k in d if 'iOS' in k and any(ok(x) for x in d[k])); print(ks, file=sys.stderr); k=ks[-1]; x=next(x for x in d[k] if ok(x)); print(x['name'], file=sys.stderr); print(x['udid'])")
+          ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" apps/new/App.app/Info.plist)
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; ok=lambda x: x['name'].startswith('iPhone 1') and 'Pro' not in x['name'] and 'Plus' not in x['name'] and 'e' not in x['name'][7:]; ks=sorted(k for k in d if 'iOS' in k and any(ok(x) for x in d[k])); k=ks[-1]; x=next(x for x in d[k] if ok(x)); print(x['udid'])")
           xcrun simctl boot "$DEVICE"; xcrun simctl bootstatus "$DEVICE" -b | tail -1
           for i in $(seq 1 30); do load=$(sysctl -n vm.loadavg | awk '{print $2}'); echo "charge $load"; awk "BEGIN{exit !($load < 5)}" && break; sleep 8; done
-          xcrun simctl install "$DEVICE" $APP
           mkdir -p out
-          xcrun simctl launch --console-pty --terminate-running-process "$DEVICE" "$ID" > out/journal.txt 2>&1 &
-          for i in $(seq 1 90); do grep -q "relance" out/journal.txt && break; sleep 1; done
-          xcrun simctl io "$DEVICE" recordVideo --codec h264 --force out/film.mov > out/record.txt 2>&1 &
-          REC=$!
-          for i in $(seq 1 240); do grep -q "LAB fini\|LAB échec" out/journal.txt && break; sleep 1; done
-          sleep 1; kill -INT $REC; sleep 4
-          xcrun simctl io "$DEVICE" screenshot out/fin.png > /dev/null 2>&1
-          grep "LAB" out/journal.txt | sed 's/.*LAB/LAB/' | head -80
+          n=0
+          for v in old new old new; do
+            n=$((n+1)); J=out/$n-$v.txt
+            xcrun simctl install "$DEVICE" apps/$v/App.app
+            xcrun simctl launch --console-pty --terminate-running-process "$DEVICE" "$ID" > $J 2>&1 &
+            [ $n = 1 ] && for i in $(seq 1 90); do grep -q "relance" $J && break; sleep 1; done
+            xcrun simctl io "$DEVICE" recordVideo --codec h264 --force out/$n-$v.mov > /dev/null 2>&1 &
+            REC=$!
+            for i in $(seq 1 200); do grep -q "étape 7\|LAB échec" $J && break; sleep 1; done
+            sleep 5; kill -INT $REC
+            for i in $(seq 1 200); do grep -q "LAB fini\|LAB échec" $J && break; sleep 1; done
+            echo "== $n $v"; grep "LAB" $J | sed 's/.*LAB/LAB/' | grep -v "étape" | cut -c1-300
+            xcrun simctl terminate "$DEVICE" "$ID"; sleep 3
+          done
           ls -lh out
       - uses: actions/upload-artifact@v4
         if: always()
