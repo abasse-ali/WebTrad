@@ -414,7 +414,10 @@ export function enclosingBubble(px: Pixels, seed: Box, bright = 200, cutDone = f
   // where a white patch touches it (a censor bar, a splash): the paper ran
   // out through that narrow gap. The narrow necks are cut and the part
   // around the lettering is kept.
-  const failed = () => (y0 <= wy0 && wy0 > 0) || (y1 >= wy1 - 1 && wy1 < H) || y1 - y0 + 1 > reach;
+  // So is the white between two panels, as wide as the page, that a bubble's
+  // tail opens on.
+  const failed = () => (y0 <= wy0 && wy0 > 0) || (y1 >= wy1 - 1 && wy1 < H) || y1 - y0 + 1 > reach || isGutter(x0, x1);
+  const isGutter = (from: number, to: number) => to - from + 1 >= W * 0.8 && (from <= 2 || to >= W - 3);
   if (failed() && !cutDone) {
     for (const k of [4, 7, 11]) {
       const cut = cutNecks(seen, W, wh, k, sx0, sy0 - wy0, sx1, sy1 - wy0);
@@ -430,7 +433,7 @@ export function enclosingBubble(px: Pixels, seed: Box, bright = 200, cutDone = f
         if (y < cy0) cy0 = y;
         if (y > cy1) cy1 = y;
       }
-      if ((cy0 <= wy0 && wy0 > 0) || (cy1 >= wy1 - 1 && wy1 < H) || cy1 - cy0 + 1 > reach) continue;
+      if ((cy0 <= wy0 && wy0 > 0) || (cy1 >= wy1 - 1 && wy1 < H) || cy1 - cy0 + 1 > reach || isGutter(cx0, cx1)) continue;
       seen.set(cut);
       x0 = cx0; y0 = cy0; x1 = cx1; y1 = cy1; area = carea;
       break;
@@ -726,7 +729,7 @@ export const toHex = (c: readonly number[]) => '#' + c.map((v) => Math.round(v).
 export function letterColor(rgb: readonly number[]): string {
   const lum = (rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000;
   const spread = Math.max(...rgb) - Math.min(...rgb);
-  return lum < 60 && spread < 40 ? '#111111' : lum > 228 && spread < 30 ? '#ffffff' : toHex(rgb);
+  return lum < 60 && spread < 22 ? '#111111' : lum > 228 && spread < 24 ? '#ffffff' : toHex(rgb);
 }
 
 export function parseHex(hex: string): [number, number, number] {
@@ -1224,6 +1227,116 @@ export function fillHole(px: Pixels, box: Box, holeMask: Uint8Array, margin: num
   return { data: out, width: w, height: h };
 }
 
+/** Takes off a mask the marks lying in one of these boxes. What was taken off, and its soft edge. */
+function keepMarks(mask: Uint8Array, w: number, h: number, boxes: Box[]): Uint8Array {
+  const kept = new Uint8Array(w * h);
+  const seen = new Uint8Array(w * h);
+  for (let start = 0; start < mask.length; start++) {
+    if (!mask[start] || seen[start]) continue;
+    const mark = [start];
+    seen[start] = 1;
+    let sx = 0;
+    let sy = 0;
+    for (let k = 0; k < mark.length; k++) {
+      const p = mark[k];
+      const x = p % w;
+      const y = (p - x) / w;
+      sx += x;
+      sy += y;
+      for (let v = Math.max(0, y - 1); v <= Math.min(h - 1, y + 1); v++)
+        for (let u = Math.max(0, x - 1); u <= Math.min(w - 1, x + 1); u++) {
+          const q = v * w + u;
+          if (!mask[q] || seen[q]) continue;
+          seen[q] = 1;
+          mark.push(q);
+        }
+    }
+    const [cx, cy] = [sx / mark.length, sy / mark.length];
+    if (!boxes.some((b) => cx >= b.x - 2 && cx <= b.x + b.w + 2 && cy >= b.y - 2 && cy <= b.y + b.h + 2)) continue;
+    for (const p of mark) {
+      mask[p] = 0;
+      const x = p % w;
+      const y = (p - x) / w;
+      for (let v = Math.max(0, y - 2); v <= Math.min(h - 1, y + 2); v++) for (let u = Math.max(0, x - 2); u <= Math.min(w - 1, x + 2); u++) kept[v * w + u] = 1;
+    }
+  }
+  return kept;
+}
+
+/**
+ * Takes out of `inside` and `mask` (both of `area`) what is outside a bubble
+ * though its rows go past it: the drawing between its body and a curved tail
+ * was painted over, as letters are. It is reached from around the bubble by a
+ * brush too thick for the strokes of the letters.
+ */
+function leaveNotches(px: Pixels, region: BubbleRegion, area: Box, color: [number, number, number], letter: number, inside: Uint8Array, mask: Uint8Array): void {
+  const far = Math.ceil(letter * 1.5);
+  const end = (y: number, side: 0 | 1): number => (y < region.y || y >= region.y + region.h ? -1 : region.spans[(y - region.y) * 2 + side]);
+  // Such a place is where a row is suddenly much longer than the next one.
+  let jump = false;
+  for (let y = Math.max(region.y + 1, area.y - far); y < Math.min(region.y + region.h, area.y + area.h + far) && !jump; y++)
+    for (const side of [0, 1] as const) if (end(y, side) >= 0 && end(y - 1, side) >= 0 && Math.abs(end(y, side) - end(y - 1, side)) > letter * 0.5) jump = true;
+  if (!jump) return;
+  const x0 = Math.max(0, area.x - far);
+  const y0 = Math.max(0, area.y - far);
+  const w = Math.min(px.width, area.x + area.w + far) - x0;
+  const h = Math.min(px.height, area.y + area.h + far) - y0;
+  // How far from the paper each of the other pixels is.
+  const deep = new Uint8Array(w * h);
+  for (let y = 0, p = 0; y < h; y++) for (let x = 0, i = ((y0 + y) * px.width + x0) * 4; x < w; x++, p++, i += 4) deep[p] = colorDistance(px.data, i, color) > 45 ? 255 : 0;
+  const least = (p: number, q: number) => {
+    if (deep[q] + 1 < deep[p]) deep[p] = deep[q] + 1;
+  };
+  for (let y = 0, p = 0; y < h; y++)
+    for (let x = 0; x < w; x++, p++) {
+      if (!deep[p]) continue;
+      if (x > 0) least(p, p - 1);
+      if (y > 0) for (let u = Math.max(0, x - 1); u <= Math.min(w - 1, x + 1); u++) least(p, p - w + u - x);
+    }
+  for (let y = h - 1, p = w * h - 1; y >= 0; y--)
+    for (let x = w - 1; x >= 0; x--, p--) {
+      if (!deep[p]) continue;
+      if (x < w - 1) least(p, p + 1);
+      if (y < h - 1) for (let u = Math.max(0, x - 1); u <= Math.min(w - 1, x + 1); u++) least(p, p + w + u - x);
+    }
+  const brush = Math.max(2, Math.round(letter * 0.12));
+  // 1: reached; then what is left around, up to where the brush did not go.
+  const out = new Uint8Array(w * h);
+  let edge: number[] = [];
+  for (let y = 0, p = 0; y < h; y++) {
+    const [from, to] = [end(y0 + y, 0), end(y0 + y, 1)];
+    for (let x = 0; x < w; x++, p++)
+      if (deep[p] > brush && (from < 0 || x0 + x < from || x0 + x > to)) {
+        out[p] = 1;
+        edge.push(p);
+      }
+  }
+  const spread = (thick: number, steps: number) => {
+    for (let n = 0; n < steps && edge.length > 0; n++) {
+      const next: number[] = [];
+      for (const p of edge) {
+        const x = p % w;
+        for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) {
+          if (q < 0 || q >= out.length || out[q] || deep[q] <= thick) continue;
+          out[q] = 1;
+          next.push(q);
+        }
+      }
+      edge = next;
+    }
+  };
+  spread(brush, Infinity);
+  edge = [];
+  for (let p = 0; p < out.length; p++) if (out[p]) edge.push(p);
+  spread(0, brush * 2 + 3);
+  for (let y = 0; y < area.h; y++)
+    for (let x = 0; x < area.w; x++) {
+      if (!out[(area.y + y - y0) * w + area.x + x - x0]) continue;
+      inside[y * area.w + x] = 0;
+      mask[y * area.w + x] = 0;
+    }
+}
+
 /**
  * Erases the lettering of a plain bubble without leaving its outline: inside
  * `rect`, every pixel of the bubble interior that differs from the fill (the
@@ -1238,6 +1351,8 @@ export function cleanBubble(
   fill: string,
   /** Size of the biggest letter: longer marks crossing the box (the bubble's own outline, where its shape was not closed) are kept. */
   maxGlyph?: number,
+  /** Where other lettering of the bubble is, that stays as drawn. */
+  others: Box[] = [],
 ): { pixels: Pixels; x: number; y: number } {
   const color = parseHex(fill);
   const x0 = Math.max(region.x, Math.floor(rect.x));
@@ -1267,7 +1382,11 @@ export function cleanBubble(
       if (colorDistance(px.data, si, color) > 45) mask[y * w + x] = 1;
     }
   }
-  if (maxGlyph) keepLines(mask, w, h, maxGlyph);
+  if (maxGlyph) {
+    leaveNotches(px, region, { x: x0, y: y0, w, h }, color, maxGlyph, inside, mask);
+    keepLines(mask, w, h, maxGlyph);
+  }
+  const kept = others.length > 0 ? keepMarks(mask, w, h, others.map((b) => ({ x: b.x - x0, y: b.y - y0, w: b.w, h: b.h }))) : null;
   // Two to four more pixels around each letter (more for bigger lettering)
   // for the faint edge of anti-aliasing and of a soft or enlarged page:
   // with one, the outline of the letters stayed as a grey ghost of the
@@ -1283,6 +1402,7 @@ export function cleanBubble(
       }
     }
   }
+  if (kept) for (let p = 0; p < mask.length; p++) if (kept[p]) mask[p] = 0;
   // The bubble's own colour here (a shaded or tinted bubble is not the same
   // colour everywhere): the median of what is left around the letters.
   const rs: number[] = [];
@@ -1307,7 +1427,7 @@ export function cleanBubble(
         const p = y * w + x;
         if (!inside[p] || was[p]) continue;
         if (!((x > 0 && was[p - 1]) || (x < w - 1 && was[p + 1]) || (y > 0 && was[p - w]) || (y < h - 1 && was[p + w]))) continue;
-        if (colorDistance(out, p * 4, paint) > 12) mask[p] = 2;
+        if (!kept?.[p] && colorDistance(out, p * 4, paint) > 12) mask[p] = 2;
       }
   }
   for (let p = 0; p < mask.length; p++) {
@@ -2585,14 +2705,19 @@ export function cleanPaper(px: Pixels, rect: Box, fill: string, maxGlyph: number
         if ((x > 0 && was[p - 1]) || (x < w - 1 && was[p + 1]) || (y > 0 && was[p - w]) || (y < h - 1 && was[p + w])) near[p] = 1;
       }
   }
-  // The paper as it is around the box (a light gradient, a tint), not one flat colour.
-  const paper = smoothFill(px, { x: x0, y: y0, w, h });
-  const flat = paper && paper.width === w && paper.height === h ? paper.data : null;
+  // One flat colour when it is all around the letters: rebuilt from the sides
+  // of the box, a bubble's outline running along one of them left grey stains
+  // on white paper.
+  const around: number[] = [];
+  for (let p = 0; p < keep.length; p += 2) if (!keep[p] && !near[p]) around.push(p * 4);
+  const mid = [0, 1, 2].map((k) => around.map((i) => out[i + k]).sort((a, b) => a - b)[around.length >> 1] ?? color[k]) as [number, number, number];
+  const plain = around.length < 30 || around.filter((i) => colorDistance(out, i, mid) < 18).length >= around.length * 0.96;
+  // Else the paper as it is around the box (a light gradient, a tint).
+  const paper = plain ? null : smoothFill(px, { x: x0, y: y0, w, h });
+  const smooth = paper && paper.width === w && paper.height === h ? paper.data : null;
   for (let p = 0; p < keep.length; p++) {
     if (keep[p] || !near[p]) continue;
-    out[p * 4] = flat ? flat[p * 4] : color[0];
-    out[p * 4 + 1] = flat ? flat[p * 4 + 1] : color[1];
-    out[p * 4 + 2] = flat ? flat[p * 4 + 2] : color[2];
+    for (let k = 0; k < 3; k++) out[p * 4 + k] = smooth ? smooth[p * 4 + k] : mid[k];
   }
   return { pixels: { data: out, width: w, height: h }, x: x0, y: y0 };
 }

@@ -64,6 +64,35 @@ describe('enclosingBubble', () => {
   });
 });
 
+describe('the drawing between a bubble and its curved tail', () => {
+  const body = (x: number, y: number) => ((x - 110) / 80) ** 2 + ((y - 80) / 50) ** 2 < 1;
+  // A hook leaving the foot of the bubble, its tip up beside it.
+  const hook = (x: number, y: number) => {
+    const d = Math.hypot(x - 175, y - 108);
+    return y > 92 && d < 40 && d > 30 && !(x < 160 && y < 108) && (x > 175 || y > 112);
+  };
+  const at = (x: number, y: number): Rgb => (body(x, y) || hook(x, y) ? WHITE : [40, 110, 130]);
+  const written = (x: number, y: number) => letters(x, y, 64, 62, 92, 12) || letters(x, y, 80, 82, 60, 12);
+  const page = image(260, 180, (x, y) => (written(x, y) ? BLACK : at(x, y)));
+
+  it('is not painted over with the letters', () => {
+    const region = enclosingBubble(page, { x: 64, y: 62, w: 92, h: 32 })!;
+    // (Its rows go from the body to the tip of the tail.)
+    expect(region.spans[(100 - region.y) * 2 + 1]).toBeGreaterThan(200);
+    const cleaned = cleanBubble(page, region, { x: 56, y: 54, w: 165, h: 48 }, '#ffffff', 26);
+    let [off, left] = [0, 0];
+    for (let y = 0; y < cleaned.pixels.height; y++)
+      for (let x = 0; x < cleaned.pixels.width; x++) {
+        const [px, py] = [cleaned.x + x, cleaned.y + y];
+        const got = colourAt(cleaned.pixels, x, y)[0];
+        if (written(px, py) && got < 240) left++;
+        if (!written(px, py) && Math.abs(got - at(px, py)[0]) > 20) off++;
+      }
+    expect(left).toBe(0);
+    expect(off).toBe(0);
+  });
+});
+
 describe('bubbles lettered in colour', () => {
   const inBubble = (x: number, y: number) => ((x - 100) / 80) ** 2 + ((y - 60) / 45) ** 2;
   const whisper = image(200, 120, (x, y) => {

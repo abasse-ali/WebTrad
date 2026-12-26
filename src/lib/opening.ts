@@ -7,9 +7,11 @@
  * (hooks.ts).
  */
 import { getChapter, getPages, getPagesById, onDbChange, pageKeys } from './db';
+import { facesNeeded, loadFaces } from './faces';
 import { fontsReady } from './fonts';
 import { pageUrl, forgetPageUrls } from './pageurls';
 import { loadPosition, placeToOpen } from './progress';
+import { getSettings } from './settings';
 import type { Chapter, Page } from './types';
 import { openedByVoice } from './voicerun';
 
@@ -118,6 +120,10 @@ async function open(id: string): Promise<Opening | null> {
     first.add(p.id);
     decoded.push(done);
   }
+  // The letters of their texts too.
+  const { font } = getSettings();
+  decoded.push(loadFaces(facesNeeded(column.filter((p) => first.has(p.id)).flatMap((p) => p.bubbles), font)));
+  void loadFaces(facesNeeded(column.flatMap((p) => p.bubbles), font));
   await Promise.all(decoded);
   return { chapter, at, column, first, rest, changed: new Set() };
 }

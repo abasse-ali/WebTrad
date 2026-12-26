@@ -7,6 +7,7 @@ import { charactersFor, rememberSpeakers } from './cast';
 import { countPages, getChapter, getPage, getPages, getPagesAt, getPagesById, patchChapter, patchPage, resetStalePages, standings, uid } from './db';
 import { otherTabIsProcessing, setProcessing } from './keepalive';
 import { AUTO, sameLanguage } from './languages';
+import { facesOf, type FacesSoFar } from './chapterfaces';
 import { logError, logInfo, logWarn, since } from './log';
 import { canReadText } from './native';
 import type { DetectedText } from './ocr';
@@ -255,6 +256,16 @@ export async function storySoFar(chapter: Chapter, pageIndex: number): Promise<s
   }
 }
 
+/** The letters the pages just before were lettered in: a chapter keeps the same ones. */
+async function facesBefore(chapter: ChapterOf, pageIndex: number): Promise<FacesSoFar | undefined> {
+  try {
+    const before = pageIndex > 0 ? await getPagesAt(chapter.id, Math.max(0, pageIndex - 6), pageIndex - 1) : [];
+    return facesOf(before.flatMap((p) => p.bubbles));
+  } catch {
+    return undefined;
+  }
+}
+
 export function visionEnabled(): boolean {
   const settings = getSettings();
   const preset = LLM_PRESETS.find((p) => p.id === settings.llm.preset);
@@ -432,7 +443,7 @@ function onDevice<T>(job: () => Promise<T>): Promise<T> {
  * outage.ts), its texts translated by the AI, which still answers texts, with
  * the lines just before.
  */
-async function readWithoutImages(image: Picture, chapter: Chapter, signal: AbortSignal, context?: string): Promise<{ bubbles: Bubble[]; engine?: string }> {
+async function readWithoutImages(image: Picture, chapter: Chapter, signal: AbortSignal, context?: string, faces?: FacesSoFar): Promise<{ bubbles: Bubble[]; engine?: string }> {
   setJob(chapter.id, { device: true });
   await findLanguage(chapter, signal);
   // In the language asked for already: the chapter is shown as it is (see startChapter).
@@ -443,7 +454,7 @@ async function readWithoutImages(image: Picture, chapter: Chapter, signal: Abort
   if (bubbles.length === 0) return { bubbles };
   setJob(chapter.id, { phase: 'translate' });
   const done = await translateBubbles(bubbles, chapter, signal, { provider: 'llm', context });
-  return { ...done, bubbles: await placeRead(image, chapter, signal, done.bubbles) };
+  return { ...done, bubbles: await placeRead(image, chapter, signal, done.bubbles, faces) };
 }
 
 /**
@@ -451,14 +462,14 @@ async function readWithoutImages(image: Picture, chapter: Chapter, signal: Abort
  * own letters, taken off the drawing one by one, in their colours and at
  * their size; the drawn sound effects and the watermarks left as they are.
  */
-export async function placeRead(image: Picture, chapter: ChapterOf, signal: AbortSignal, read: Bubble[]): Promise<Bubble[]> {
+export async function placeRead(image: Picture, chapter: ChapterOf, signal: AbortSignal, read: Bubble[], faces?: FacesSoFar): Promise<Bubble[]> {
   const { width: W, height: H } = image;
   const items = read.map((b): VisionBubble => ({
     box: [(b.y / H) * 1000, (b.x / W) * 1000, ((b.y + b.h) / H) * 1000, ((b.x + b.w) / W) * 1000],
     text: b.original,
     translation: b.translation,
   }));
-  return visionPage(image, chapter, signal, undefined, { read: items });
+  return visionPage(image, chapter, signal, undefined, { read: items, faces });
 }
 
 /** The busy rows of each page, and the rows not to cut through (each page decoded once). */
@@ -508,15 +519,15 @@ async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal)
   /** Read on the device, the AI reading no image. */
   let device = false;
   if (vision) {
-    const context = await storySoFar(chapter, first.index);
+    const [context, faces] = await Promise.all([storySoFar(chapter, first.index), facesBefore(chapter, first.index)]);
     try {
       try {
-        all = await visionPage(joined, chapter, signal, context, { group: true });
+        all = await visionPage(joined, chapter, signal, context, { group: true, faces });
         setJob(chapter.id, { device: false });
       } catch (err) {
         if (!isImagesOut(err)) throw err;
         device = true;
-        const read = await readWithoutImages(joined, chapter, signal, context);
+        const read = await readWithoutImages(joined, chapter, signal, context, faces);
         all = read.bubbles;
         engine = read.engine ?? engine;
       }
@@ -644,14 +655,14 @@ async function processPage(page: Page, chapter: Chapter, signal: AbortSignal): P
   try {
     let refused = false;
     if (useVision) {
-      const context = await storySoFar(chapter, page.index);
+      const [context, faces] = await Promise.all([storySoFar(chapter, page.index), facesBefore(chapter, page.index)]);
       let bubbles: Bubble[];
       try {
-        bubbles = await visionPage(image, chapter, signal, context);
+        bubbles = await visionPage(image, chapter, signal, context, { faces });
         setJob(chapter.id, { device: false });
       } catch (err) {
         if (isImagesOut(err)) {
-          const read = await readWithoutImages(image, chapter, signal, context);
+          const read = await readWithoutImages(image, chapter, signal, context, faces);
           logInfo('ocr', `Page ${page.index + 1} lue sur l’appareil (images en panne chez l’IA) : ${read.bubbles.length} texte(s)`, { ...where, langue: chapter.sourceLang, traduction: read.engine, ms: since(start) });
           await patchPage(page.id, { bubbles: read.bubbles, status: 'done', stalled: 0, direction: undefined, readBy: 'device' });
           return read.engine;

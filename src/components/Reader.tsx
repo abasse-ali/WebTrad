@@ -6,6 +6,7 @@ import { deleteChapter, getPage, patchChapter, patchPage, uid } from '../lib/db'
 import { downloadBlob, exportChapter, renderPage, safeName, type ExportFormat, type ExportMode } from '../lib/exporter';
 import { fontsLoaded, fontsReady } from '../lib/fonts';
 import { isNativeApp, volumeButtonsTurnPages } from '../lib/native';
+import { useFaces } from '../lib/faces';
 import { layAhead, type LayoutOptions } from '../lib/layout';
 import { covered, placeText, readBox, translateAgain } from '../lib/byhand';
 import { isImageUrl } from '../lib/importers';
@@ -108,9 +109,10 @@ export function Reader({ id }: { id: string }) {
   const latest = useRef({ pages: column, chapter, draft, selection });
   latest.current = { pages: column, chapter, draft, selection };
 
+  const faces = useFaces();
   const opts: LayoutOptions = useMemo(
-    () => ({ font: settings.font, letterCase: settings.letterCase, target: chapter?.targetLang ?? settings.targetLang }),
-    [settings.font, settings.letterCase, chapter?.targetLang, settings.targetLang],
+    () => ({ font: settings.font, letterCase: settings.letterCase, target: chapter?.targetLang ?? settings.targetLang, faces }),
+    [settings.font, settings.letterCase, chapter?.targetLang, settings.targetLang, faces],
   );
 
   // --- reading position ------------------------------------------------------
@@ -1269,14 +1271,14 @@ function ReaderSettings({
       )}
       <p className="field-label">{t('reader.settings.font')}</p>
       <div className="segmented" role="group" aria-label={t('reader.settings.font')}>
-        {(['comic', 'sans', 'serif'] as const).map((f) => (
+        {(['auto', 'comic', 'sans', 'serif'] as const).map((f) => (
           <button
             key={f}
             className={`font-${f} ${settings.font === f ? 'active' : ''}`}
             aria-pressed={settings.font === f}
             onClick={() => updateSettings({ font: f })}
           >
-            {f === 'comic' ? 'Comic' : f === 'sans' ? 'Sans' : 'Serif'}
+            {f === 'auto' ? t('reader.settings.font.auto') : f === 'comic' ? 'Comic' : f === 'sans' ? 'Sans' : 'Serif'}
           </button>
         ))}
       </div>

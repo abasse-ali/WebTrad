@@ -1,4 +1,5 @@
 import { uid } from './db';
+import { facesOf } from './chapterfaces';
 import { logInfo, logWarn } from './log';
 import { cutRows, ocrRegion, openPage, visionPage, type Picture } from './pagework';
 import { shiftBubble, storySoFar, translateBubbles, visionEnabled } from './pipeline';
@@ -48,7 +49,7 @@ async function putOn(image: Picture, b: Bubble, box: Box, chapter: Chapter, othe
   return onBand(image, box, async (band, top) => {
     const f: VisionBubble = { box: [0, 0, 0, 0], text: b.original, translation: b.translation, speaker: b.speaker, gender: b.gender, kind: b.kind };
     const places = others.filter((o) => o.id !== b.id && !o.hidden && o.translation.trim()).map((o) => ({ x: o.x, y: o.y - top, w: o.w, h: o.h }));
-    const [made] = await visionPage(band, chapter, NEVER, undefined, { known: [{ f, box: { ...box, y: box.y - top } }], others: places });
+    const [made] = await visionPage(band, chapter, NEVER, undefined, { known: [{ f, box: { ...box, y: box.y - top } }], others: places, faces: facesOf(others) });
     if (!made) return null;
     const { fontScale, edited, hidden, chorus } = b;
     return { ...shiftBubble(made, top), id: b.id, fontScale, edited, hidden, chorus };
@@ -76,7 +77,7 @@ export async function readBox(page: Page, box: Box, chapter: Chapter, signal: Ab
     if (visionEnabled()) {
       try {
         const context = await storySoFar(chapter, page.index);
-        const read = await onBand(image, box, async (band, top) => (await visionPage(band, chapter, signal, context, { once: true })).map((b) => shiftBubble(b, top)));
+        const read = await onBand(image, box, async (band, top) => (await visionPage(band, chapter, signal, context, { once: true, faces: facesOf(page.bubbles) })).map((b) => shiftBubble(b, top)));
         const here = read.filter((b) => b.translation.trim() && covered(b, box) > 0.35);
         logInfo('ocr', `Zone de la page ${page.index + 1} lue par l’IA : ${here.length} texte(s)`);
         if (here.length > 0) return here;

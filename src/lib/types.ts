@@ -1,3 +1,4 @@
+import type { SIZES } from './facesizes';
 export type ChapterStatus = 'new' | 'processing' | 'done' | 'error' | 'partial';
 export type PageStatus = 'pending' | 'ocr' | 'translating' | 'done' | 'error';
 
@@ -43,6 +44,32 @@ export interface Chapter {
 }
 
 export type ComicLayout = 'webtoon' | 'manga' | 'comic';
+
+/** The faces the app letters with (see tools/faces). */
+export type FaceId = keyof typeof SIZES;
+
+/** What the lettering of a text looks like, measured on the page (see style.ts). */
+export interface Lettering {
+  /** The face whose letters are the closest to its own. */
+  face?: FaceId;
+  /** Height of its capitals (page pixels). */
+  cap?: number;
+  /** Width and ink of its words, against those of Comic Neue in bold with capitals of the same height. */
+  wide?: number;
+  ink?: number;
+  /** What is left between two words, in heights of its capitals. */
+  space?: number;
+  /** From one line to the next, in heights of its capitals. */
+  lead?: number;
+  /** How many lines it has. */
+  rows?: number;
+  /** The colours its letters go from and to, from their top to their foot. */
+  fade?: [string, string];
+  /** A second outline around the first one: how far from the letters it goes, in heights of a capital. */
+  rim?: { color: string; width: number };
+  /** The shadow they cast: how far, in heights of a capital. */
+  shade?: { x: number; y: number; color: string };
+}
 
 export interface Bubble {
   id: string;
@@ -110,6 +137,8 @@ export interface Bubble {
     body?: number[];
     bodyY?: number;
   };
+  /** What the original lettering looks like: the translation is lettered the same. */
+  lettering?: Lettering;
   /** Alignment of the original lines (centred when undefined). */
   align?: 'left' | 'right';
   /** Artwork repaired under the lettering (data URL) and the rectangle it covers. */
@@ -230,7 +259,8 @@ export interface Around {
 
 export type ProviderId = 'auto' | 'chrome' | 'google' | 'mymemory' | 'llm';
 export type OcrEngine = 'tesseract' | 'vision';
-export type FontId = 'comic' | 'sans' | 'serif';
+/** `auto`: each text in the face the closest to its original's. */
+export type FontId = 'auto' | 'comic' | 'sans' | 'serif';
 export type ThemeId = 'auto' | 'light' | 'dark';
 /** `original`: capitals when the source lettering is in capitals. */
 export type LetterCase = 'original' | 'upper' | 'normal';

@@ -43,8 +43,8 @@ vérification à toucher.
    autre moteur gratuit en cas d’échec ou de quota atteint (`src/lib/translate/`).
 5. **Lettrage** – le texte original est effacé avec la couleur du fond de la bulle (hors des bulles, le dessin est
    refait dessous, y compris le bord droit des cases : `src/lib/heal.ts`) et la traduction est mise en page
-   pour remplir au mieux l’intérieur de la bulle : taille calée sur le lettrage d’origine, lignes équilibrées (pas de
-   mot orphelin en dernière ligne) (`src/lib/layout.ts`). Dans le lecteur, la traduction est une couche HTML
+   comme l’original : lettres de la même forme et de la même taille, bloc de la même largeur, lignes équilibrées (pas
+   de mot orphelin en dernière ligne) (`src/lib/style.ts`, `src/lib/layout.ts`). Dans le lecteur, la traduction est une couche HTML
    au-dessus de l’image originale (net à tous les zooms, rien n’est perdu) ; à l’export elle est dessinée dans
    l’image.
 
@@ -56,7 +56,13 @@ une seule requête. C’est nettement meilleur sur les mangas japonais, où Tess
 La traduction reprend l’apparence du texte qu’elle remplace, dans les bulles comme sur le décor (enseignes, écrans,
 affiches, cris dessinés sur l’image…) :
 
-- **couleur** des lettres relevée sur l’original ; lettres à **contour** rendues avec un contour ;
+- **police** : parmi dix-sept, celle dont les lettres ressemblent le plus à celles de la page, puis réglée à la même
+  hauteur, à la même largeur et à la même graisse (`src/lib/style.ts`) ; les dialogues d’un chapitre gardent la même
+  d’une page à l’autre, un cri ou une lettre a la sienne (*Réglages → Rendu → Police* pour n’en avoir qu’une) ;
+- **bloc** : même largeur, même écart entre les lignes et à peu près le même nombre de lignes que l’original, au même
+  endroit ; si le français est trop long, les lignes se rapprochent, puis les lettres se resserrent, avant de rapetisser ;
+- **couleur** des lettres relevée sur l’original, **dégradé** compris ; lettres à **contour** (simple ou double), à lueur
+  ou à **ombre** rendues de même ;
 - **casse** : majuscules si l’original est en majuscules (*Réglages → Rendu → Casse du texte*) ;
 - **inclinaison** : un texte penché est redressé pour être relu en entier, puis la traduction est posée avec le même
   angle (réglable dans l’éditeur de bulle) ;
@@ -64,8 +70,8 @@ affiches, cris dessinés sur l’image…) :
 - **décor reconstitué** : hors des bulles unies, seules les lettres sont effacées et le dessin est recomposé
   dessous, au lieu d’un rectangle de couleur (`inpaintText` dans `src/lib/imageproc.ts`).
 
-La police et la graisse d’origine ne sont pas reproduites, et un bloc aux lignes de tailles différentes (titre +
-sous-titre) est rendu d’une seule taille. Les chapitres déjà traduits gardent leur ancien rendu : utilisez
+Un mot en gras au milieu d’une phrase ne l’est pas dans la traduction, et un bloc aux lignes de tailles différentes
+(titre + sous-titre) est rendu d’une seule taille. Les chapitres déjà traduits gardent leur ancien rendu : utilisez
 *Réanalyser tout (OCR)* pour en profiter.
 
 ## Application iPhone
@@ -288,6 +294,7 @@ src/
   components/          interface React (bibliothèque, import, lecteur, éditeur, réglages)
 tools/cors-proxy-worker.js   proxy CORS gratuit (Cloudflare Workers)
 tools/letternet/     apprentissage du réseau qui repère les lettres
+tools/faces/         polices des traductions, réduites à leurs lettres latines, et leur image pour les comparer
 ```
 
 ## Crédits
@@ -296,5 +303,11 @@ Le réseau qui repère les lettres (`src/assets/eye.bin`) a appris sur des texte
 [Pepper&Carrot](https://www.peppercarrot.com), de David Revoy, licence
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), avec des polices de
 [Google Fonts](https://fonts.google.com) (licence OFL). Aucune image de ces pages n’est dans l’application.
+
+Les traductions sont écrites avec des polices de [Google Fonts](https://github.com/google/fonts), réduites à leurs
+lettres latines : Comic Neue, Shantell Sans, Grandstander, Baloo 2, Roboto, Lora, Cinzel, Courier Prime, Patrick Hand,
+Caveat, Kalam, Knewave, Bangers, Londrina Solid, Passion One et Anton, sous licence
+[OFL 1.1](https://openfontlicense.org), et Permanent Marker, sous licence
+[Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
 Licence MIT.

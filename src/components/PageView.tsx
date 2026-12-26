@@ -1,8 +1,8 @@
-import { memo, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { MessageKey, Translate } from '../i18n';
 import { useNearViewport } from '../hooks';
 import { INTERRUPTED } from '../lib/db';
-import { GLOW_PASSES, LINE_HEIGHT, layoutBubble, type BubbleLayout, type LayoutOptions } from '../lib/layout';
+import { coatsOf, layoutBubble, piecesOf, placesOf, type BubbleLayout, type LayoutOptions } from '../lib/layout';
 import { shownAt } from '../lib/seams';
 import type { Box } from '../lib/text';
 import type { Bubble, Page } from '../lib/types';
@@ -10,15 +10,48 @@ import { Icon } from './Icon';
 
 const pct = (v: number, total: number) => `${(v / total) * 100}%`;
 
-function outlineShadow(l: BubbleLayout, width: number): string {
-  const c = l.outlineColor;
-  if (l.glow) return Array.from({ length: GLOW_PASSES }, () => `0 0 ${(((l.fontSize * l.glow!) / width) * 100).toFixed(3)}cqw ${c}`).join(', ');
-  // All around the letters: a thick outline has corners with eight copies only.
-  const n = l.outlineWidth > 0.09 ? 16 : 8;
-  return Array.from({ length: n }, (_, k) => {
-    const at = (v: number) => `${(((l.fontSize * l.outlineWidth * 1.1 * v) / width) * 100).toFixed(3)}cqw`;
-    return `${at(Math.cos((k * 2 * Math.PI) / n))} ${at(Math.sin((k * 2 * Math.PI) / n))} 0 ${c}`;
-  }).join(', ');
+const short = (v: number) => Math.round(v * 100) / 100;
+
+/** The lines of a text, drawn as the exported pages draw them (layout.ts, drawLayouts). */
+function Lettering({ l }: { l: BubbleLayout }) {
+  const id = useId();
+  const { x, y, w, h } = l.area;
+  const places = placesOf(l);
+  // (Read from right to left, a line starts at its right.)
+  const anchor = l.align === 'center' ? 'middle' : (l.align === 'left') === l.rtl ? 'end' : 'start';
+  return (
+    <g
+      transform={`translate(${short(x + w / 2)} ${short(y + h / 2)})${l.rotation ? ` rotate(${short(l.rotation)})` : ''}`}
+      fontFamily={l.family}
+      fontWeight={l.weight}
+      fontSize={l.fontSize}
+      textAnchor={anchor}
+      direction={l.rtl ? 'rtl' : undefined}
+      strokeLinejoin="round"
+      wordSpacing={l.apart ? short(l.apart * l.fontSize) : undefined}
+    >
+      {/* What a finger touches. */}
+      <rect className="tb-touch" x={-w / 2} y={-h / 2} width={w} height={h} />
+      {l.fade && (
+        <linearGradient id={id} gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={-l.fontSize * l.cap} y2="0">
+          <stop offset="0" stopColor={l.fade[0]} />
+          <stop offset="1" stopColor={l.fade[1]} />
+        </linearGradient>
+      )}
+      {coatsOf(l).map((coat, k) => {
+        const color = coat.fade ? `url(#${id})` : coat.color;
+        return (
+          <g key={k} fill={coat.filled ? color : 'none'} stroke={coat.width > 0 ? color : undefined} strokeWidth={coat.width > 0 ? short(coat.width) : undefined} opacity={coat.alpha}>
+            {l.lines.map((line, i) => (
+              <text key={i} transform={`matrix(${l.stretch} 0 ${-l.slant} 1 ${short(places[i].x + coat.x)} ${short(places[i].y + coat.y)})`}>
+                {piecesOf(line).map((piece, j) => (j === 0 ? piece : <tspan key={j} dx={short(-l.thin * l.fontSize)}>{piece}</tspan>))}
+              </text>
+            ))}
+          </g>
+        );
+      })}
+    </g>
+  );
 }
 
 function TranslatedLayer({
@@ -37,76 +70,54 @@ function TranslatedLayer({
   const W = page.width;
   const H = page.height;
   const cq = (v: number) => `${(v / W) * 100}cqw`;
+  const laid = bubbles.flatMap((b) => {
+    const l = layoutBubble(b, page, opts);
+    return l ? [{ id: b.id, l }] : [];
+  });
+  const touched = (id: string) =>
+    onSelect &&
+    ((e: { stopPropagation(): void }) => {
+      e.stopPropagation();
+      onSelect(id);
+    });
   return (
     <div className="tb-layer">
-      {bubbles.map((b) => {
-        const l = layoutBubble(b, page, opts);
-        if (!l) return null;
-        const textStyle: CSSProperties = {
-          left: pct(l.area.x, W),
-          top: pct(l.area.y, H),
-          width: pct(l.area.w, W),
-          height: pct(l.area.h, H),
-          padding: cq(l.padding),
-          fontFamily: l.family,
-          fontWeight: l.weight,
-          fontSize: cq(l.fontSize),
-          lineHeight: LINE_HEIGHT,
-          color: l.color,
-          textShadow: l.outline ? outlineShadow(l, W) : undefined,
-          alignItems: l.align === 'left' ? 'flex-start' : l.align === 'right' ? 'flex-end' : 'center',
-          textAlign: l.align,
-          transform: l.rotation ? `rotate(${l.rotation}deg)` : undefined,
-        };
-        // Each line leans on its own, as it does on exported pages.
-        const lean = l.slant ? `skewX(${((-Math.atan(l.slant) * 180) / Math.PI).toFixed(2)}deg)` : '';
-        const place = (i: number) => [l.lineX?.[i] ? `translateX(${cq(l.lineX[i])})` : '', lean].filter(Boolean).join(' ') || undefined;
-        return (
+      {laid.map(({ id, l }) => (
+        <div key={id} className={`tb ${selectedId === id ? 'selected' : ''}`} onClick={touched(id)}>
           <div
-            key={b.id}
-            className={`tb ${selectedId === b.id ? 'selected' : ''}`}
-            onClick={
-              onSelect &&
-              ((e) => {
-                e.stopPropagation();
-                onSelect(b.id);
-              })
-            }
-          >
-            <div
-              className="tb-erase"
-              style={{
-                left: pct(l.erase.x, W),
-                top: pct(l.erase.y, H),
-                width: pct(l.erase.w, W),
-                height: pct(l.erase.h, H),
-                background: l.patch ? `center / 100% 100% no-repeat url("${l.patch}")` : l.fill,
-                borderRadius: cq(l.radius),
-                transform: l.eraseRotation ? `rotate(${l.eraseRotation}deg)` : undefined,
-                boxShadow: l.eraseRotation || l.softErase ? `0 0 ${cq(l.fontSize * 0.5)} ${cq(l.fontSize * 0.2)} ${l.fill}` : undefined,
-              }}
-            />
-            {l.bubbleOutline && (
-              <svg className="tb-grown" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
-                <polygon
-                  points={l.bubbleOutline.points.join(' ')}
-                  fill={l.fill}
-                  stroke={l.bubbleOutline.rim}
-                  strokeWidth={l.bubbleOutline.width}
-                  strokeLinejoin="round"
-                />
-              </svg>
-            )}
-            <div className="tb-text" dir={l.rtl ? 'rtl' : 'ltr'} style={textStyle}>
-              {l.lines.map((line, i) => (
-                <span key={i} style={place(i) ? { transform: place(i) } : undefined}>
-                  {line}
-                </span>
-              ))}
-            </div>
-          </div>
-        );
-      })}
+            className="tb-erase"
+            style={{
+              left: pct(l.erase.x, W),
+              top: pct(l.erase.y, H),
+              width: pct(l.erase.w, W),
+              height: pct(l.erase.h, H),
+              background: l.patch ? `center / 100% 100% no-repeat url("${l.patch}")` : l.fill,
+              borderRadius: cq(l.radius),
+              transform: l.eraseRotation ? `rotate(${l.eraseRotation}deg)` : undefined,
+              boxShadow: l.eraseRotation || l.softErase ? `0 0 ${cq(l.fontSize * 0.5)} ${cq(l.fontSize * 0.2)} ${l.fill}` : undefined,
+            }}
+          />
+          {l.bubbleOutline && (
+            <svg className="tb-grown" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+              <polygon
+                points={l.bubbleOutline.points.join(' ')}
+                fill={l.fill}
+                stroke={l.bubbleOutline.rim}
+                strokeWidth={l.bubbleOutline.width}
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
+        </div>
+      ))}
+      {/* Every text over every erased place: two texts close to each other are not hidden by the other's. */}
+      <svg className="tb-texts" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+        {laid.map(({ id, l }) => (
+          <g key={id} data-text={id} onClick={touched(id)}>
+            <Lettering l={l} />
+          </g>
+        ))}
+      </svg>
     </div>
   );
 }
@@ -362,6 +373,7 @@ export const PageView = memo(PageViewImpl, (a, b) => {
     a.opts.font === b.opts.font &&
     a.opts.letterCase === b.opts.letterCase &&
     a.opts.target === b.opts.target &&
+    a.opts.faces === b.opts.faces &&
     a.t === b.t
   );
 });

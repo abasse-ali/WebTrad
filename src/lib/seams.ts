@@ -26,6 +26,7 @@ const SHARED = [
   'glow',
   'align',
   'caps',
+  'lettering',
   'speaker',
   'gender',
   'kind',

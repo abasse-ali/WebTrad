@@ -140,7 +140,7 @@ export const DEFAULT_ELEVEN: ElevenSettings = {
 };
 
 export const DEFAULT_SETTINGS: Settings = {
-  v: 5,
+  v: 6,
   uiLang: browserUiLang(),
   theme: 'auto',
   sourceLang: 'auto',
@@ -150,7 +150,7 @@ export const DEFAULT_SETTINGS: Settings = {
   myMemoryEmail: '',
   llm: defaultLlm,
   minConfidence: 40,
-  font: 'comic',
+  font: 'auto',
   letterCase: 'original',
   corsProxy: '',
   exportMaxMB: 30,
@@ -183,8 +183,10 @@ function load(): Settings {
     // v5: the three sources (a natural voice per character) instead of one:
     // NVIDIA's voices alone spoke French with an accent.
     if ((parsed.v ?? 1) < 5) parsed.voiceEngine = 'mix';
+    // v6: each text in the letters of its original, instead of the same ones everywhere.
+    if ((parsed.v ?? 1) < 6 && parsed.font === 'comic') parsed.font = 'auto';
     const eleven = { ...DEFAULT_ELEVEN, ...(parsed.eleven ?? {}) };
-    return { ...DEFAULT_SETTINGS, ...parsed, v: 5, llm, eleven };
+    return { ...DEFAULT_SETTINGS, ...parsed, v: 6, llm, eleven };
   } catch {
     return DEFAULT_SETTINGS;
   }

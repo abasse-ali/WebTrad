@@ -3021,21 +3021,22 @@ li + li > .choice::before {
   cursor: pointer;
 }
 
-/* Every text over every erased place: two texts close to each other are not hidden by the other's. */
-.tb-text {
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
+/* The texts of the page, all over the erased places. */
+.tb-texts {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
   overflow: visible;
+  text-rendering: geometricPrecision;
   -webkit-font-smoothing: antialiased;
 }
 
-.tb-text span {
-  display: block;
-  white-space: pre;
+.tb-touch {
+  fill: none;
+  pointer-events: all;
+  cursor: pointer;
 }
 
 .tb.selected .tb-erase {
