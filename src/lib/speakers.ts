@@ -217,7 +217,7 @@ async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | 
     if (signal?.aborted) throw aborted();
     const texts = strip.items.map((b, i) => ({ id: i + 1, text: b.original || b.translation }));
     try {
-      const answer = await identifySpeakers(strip.image, texts, { characters: charactersFor(chapter.title), before }, signal, await imageReader(signal));
+      const answer = await identifySpeakers(strip.image, texts, { characters: charactersFor(chapter.title), before, lang: chapter.targetLang }, signal, await imageReader(signal));
       strip.items.forEach((b, i) => found.set(b.id, answer.get(i + 1) ?? {}));
     } catch (err) {
       if ((err as Error).name === 'AbortError') throw err;

@@ -7,11 +7,12 @@
 import { goesOn } from './acting';
 import { isNarrator, speakerKey } from './cast';
 import { genderOfLabel, tellsStory } from './labels';
+import { englishName } from './languages';
 import type { Form, Seen } from './looks';
 import type { Bubble } from './types';
 
 /** How a reader tells who speaks without seeing the drawings. */
-const TALK_RULES = `You cannot see the pages. What was measured on them stands in brackets before each text:
+const talkRules = (unnamed: string) => `You cannot see the pages. What was measured on them stands in brackets before each text:
 - "box": a caption with straight sides: the narrator ("narrator", kind "narration") or a game window. But in the first person ("I", "my", "je", "mon", "ma", "moi") it is a character's inner voice, most often the hero's: that character, kind "thought".
 - "round bubble", "bubble": a character says it aloud. "spiky bubble": a character shouts it. "cloud bubble": a character thinks it (kind "thought").
 - "no bubble, on the drawing": a thought, a mutter or a cry of the character drawn there. "no bubble, on the empty page": the narrator, or the inner voice of the character the story follows.
@@ -27,7 +28,7 @@ Find who speaks as an attentive reader does, from the words:
 - The way they speak tells them apart: tu or vous, polite or rude, young or old, their rank, what they are after.
 - "I am X" ("Moi, X…") names the one who speaks. A line about someone ("Grid is here!", "he is strong") is seldom said by them.
 - Words tell the gender of the one who speaks ("je suis prête", "je me suis trompée", 오빠, 언니, あたし: a woman; 형, 누나, 俺, 僕: a man), or of the one spoken to ("tu es blessée").
-- Someone the story does not name gets a short description from who they are, the same every time ("village elder", "guild master", "rival swordsman"), never "man" or "someone".
+- Someone the story does not name gets a short description from who they are, the same every time, ${unnamed}, never "man" or "someone".
 - Always give the most likely one, with "sure":0 when you hesitate; "unknown" only when nothing at all tells.`;
 
 export interface TalkAsked {
@@ -41,12 +42,21 @@ export interface TalkAsked {
   sameAs: string;
   /** How names are asked for (see sayRule). */
   say?: string;
+  /** The reader's language: those the story does not name are described in it. */
+  lang?: string;
+}
+
+/** Someone told from the words alone: by who they are, not by how they look. */
+function unnamedIn(lang: string | undefined): string {
+  const code = (lang ?? 'en').split('-')[0];
+  if (code === 'en') return '("village elder", "guild master", "rival swordsman")';
+  return code === 'fr' ? 'in French ("ancien du village", "maître de la guilde", "épéiste rival")' : `in ${englishName(lang!)} (as "village elder" or "guild master" is in English)`;
 }
 
 /** What the director is asked of texts it only reads. */
 export function talkPrompt(o: TalkAsked): string {
   return `You are the director of an anime dub. You get the texts of a manga, manhwa or webtoon in reading order, and the lines to be spoken (already translated). For each numbered text, say who says it and how it is said.
-${TALK_RULES}
+${talkRules(unnamedIn(o.lang))}
 Fields:
 - "scene": first, in one short sentence: who is there, who talks to whom, and what happens.
 - "speaker": the character's name when the story gives it, else that short description. Reuse the labels of the list of characters for the same people. "narrator" for narration, "sign" for text written in the scenery.

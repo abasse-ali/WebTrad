@@ -25,7 +25,7 @@ import { linesSaid, numberedStrips, readable } from './speakers';
 import { sayRule, settle, talkPrompt, type Told } from './talk';
 import { normaliseCase } from './text';
 import { imageReader, imagesReadable } from './translate/imagereader';
-import { SAME_AS_RULE, VOICE_RULES, chat, chorusOf, isImagesOut, parseJsonAnswer, salvageItems, speakerOf } from './translate/llm';
+import { SAME_AS_RULE, VOICE_RULES, chat, chorusOf, describedIn, isImagesOut, parseJsonAnswer, salvageItems, speakerOf } from './translate/llm';
 import type { Around, Bubble, Chapter, Page, PageDirection, SoundCue } from './types';
 import { aborted, pause, share, type Shared } from './wait';
 
@@ -204,9 +204,9 @@ const FIX_RULE = `- "fix": texts marked [read] were read from the image by a mac
 /** What a name before a text means. */
 const GIVEN_RULE = `- A name in brackets before a text ("(Grid)") is who was heard saying it when it was translated: keep it unless the rest says otherwise; "(Grid, sure)": it is them.`;
 
-const PROMPT = (read: boolean, say: string | undefined) => `You are the director of an anime dub (voice acting and sound design). You get an image of a manga, manhwa or webtoon page where each text has a red number next to its bubble, and the lines to be spoken (already translated). For each numbered text, say who says it and how it is said; then list what is heard.
+const PROMPT = (read: boolean, say: string | undefined, lang: string) => `You are the director of an anime dub (voice acting and sound design). You get an image of a manga, manhwa or webtoon page where each text has a red number next to its bubble, and the lines to be spoken (already translated). For each numbered text, say who says it and how it is said; then list what is heard.
 - "scene": first, in one short sentence: who is there, who talks to whom, and what happens.
-- "speaker": the character's name when the story gives it, else a short description of how they look that you would give again on every page ("masked man", "pink-haired nurse"). Reuse the labels of the list of characters for the same people. "narrator" for narration boxes, "sign" for written text in the scenery.
+- "speaker": the character's name when the story gives it, else a short description of how they look that you would give again on every page, ${describedIn(lang)}. Reuse the labels of the list of characters for the same people. "narrator" for narration boxes, "sign" for written text in the scenery.
 ${VOICE_RULES}
 ${GIVEN_RULE}
 ${SAME_AS_RULE}
@@ -256,7 +256,7 @@ async function askWithImage(chapter: Chapter, items: Bubble[], image: string, si
   const answer = await chat(
     await imageReader(signal),
     [
-      { role: 'system', content: PROMPT(machineRead(items), sayAsked(chapter)) },
+      { role: 'system', content: PROMPT(machineRead(items), sayAsked(chapter), chapter.targetLang) },
       { role: 'user', content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: image } }] },
     ],
     signal,
@@ -275,6 +275,7 @@ async function askWithTexts(chapter: Chapter, written: string, n: number, read: 
     fix: read ? FIX_RULE : undefined,
     sameAs: `${GIVEN_RULE}\n${SAME_AS_RULE}`,
     say: sayAsked(chapter),
+    lang: chapter.targetLang,
   });
   const text = `${storySoFar(chapter, before, scene)}Texts:\n${written}${after ? `\n\nLines just after (for the story only, give them no entry):\n${after}` : ''}`;
   return parsed(await chat(getSettings().llm, [{ role: 'system', content: system }, { role: 'user', content: text }], signal, directionCap(n)));
