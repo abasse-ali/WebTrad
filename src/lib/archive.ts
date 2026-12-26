@@ -24,8 +24,8 @@ const PART_BYTES = 1_000_000_000;
 /** What is written to the phone at once. */
 const PIECE = 1_500_000;
 
-/** What the app keeps per series beside the library: characters and voices, pronunciations, voice references. */
-const PER_SERIES = ['webtrad.cast.v1', 'webtrad.say.v1', 'webtrad.voiceRef.v1'];
+/** What the app keeps per series beside the library: characters and voices, pronunciations, voice references, those read in colour. */
+const PER_SERIES = ['webtrad.cast.v1', 'webtrad.say.v1', 'webtrad.voiceRef.v1', 'webtrad.colour'];
 /** Taken from the backup only where this device has nothing. */
 const PREFS = ['webtrad.cast.rules', 'webtrad.librarySort', 'webtrad.lastLayout', 'webtrad.last'];
 /** Characters sent to Google this month (google.ts). */
@@ -278,7 +278,8 @@ export async function saveBackup({ keys = false, signal, onProgress, delivery, p
       }
       const pages = await getPages(chapter.id);
       const folder = `${safeName(chapter.title)} [${chapter.id.slice(0, 8)}]`;
-      for (const { blob, ...page } of pages) {
+      // (The colours of a page are made again: they are not kept.)
+      for (const { blob, tint: _, ...page } of pages) {
         signal?.throwIfAborted();
         const type = blob.type || 'image/jpeg';
         const name = `${folder}/${String(page.index + 1).padStart(3, '0')}`;

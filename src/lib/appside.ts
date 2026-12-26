@@ -1,7 +1,7 @@
 /**
  * What the work on the pages (vision.ts, ocr.ts) needs of the app: the AI, the
- * iPhone's own reader, Tesseract, the network that finds letters, the chapters
- * kept on the device. That work is done on a thread of its own, which has none
+ * iPhone's own reader, Tesseract, the small networks, the chapters kept on
+ * the device. That work is done on a thread of its own, which has none
  * of them: it asks for them with messages (pagelink.ts). On the app's own
  * thread they are called as they are (services.ts).
  */
@@ -42,6 +42,8 @@ export interface AppSide {
   readByTesseract(lang: string, image: HTMLCanvasElement | Blob, psm: string): Promise<OcrResult>;
   /** The two maps of a picture (see smallnets.ts); null when the device cannot run the network. */
   seeLetters(rgba: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array[] | null>;
+  /** The layer of colour of a page in black and white (see tint.ts); null when the device cannot make it. */
+  seeColours(grey: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array | null>;
 }
 
 let side: AppSide | undefined;

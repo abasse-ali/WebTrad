@@ -1,94 +1,109 @@
-/** The network that finds letters (smallnets.ts), on a thread of its own: a page takes it a second or two. */
+/** The small networks (smallnets.ts), each on a thread of its own: a page takes them a second or two. */
 import { bytesOf } from './bytes';
 import { logInfo, logWarn } from './log';
-import { canRunNets, LetterNet } from './smallnets';
-import type { Asked } from './smallnets.worker';
+import { canRunNets } from './smallnets';
+import type { Asked, NetName } from './smallnets.worker';
 
-/** The two maps of a picture whose sides are multiples of `STEP`. */
-type Runner = (rgba: Uint8ClampedArray, w: number, h: number) => Promise<Uint8Array[]>;
+/** What a network makes of a picture whose sides are multiples of `STEP`. */
+type Runner = (pixels: Uint8ClampedArray, w: number, h: number) => Promise<Uint8Array[]>;
 
-let thread: Worker | null | undefined;
-let runner: Promise<Runner | null> | undefined;
-const waiting = new Map<number, { done: (maps: Uint8Array[]) => void; failed: (err: Error) => void }>();
-let last = 0;
-let idle: ReturnType<typeof setTimeout> | undefined;
-let busy = 0;
+/** The memory it takes is given back once no page has needed it for that long. */
+const IDLE = 45_000;
 
-function stop(why: string): void {
-  thread?.terminate();
-  thread = undefined;
-  runner = undefined;
-  for (const w of waiting.values()) w.failed(new Error(why));
-  waiting.clear();
-}
+class NetThread {
+  private thread: Worker | null | undefined;
+  private runner: Promise<Runner | null> | undefined;
+  private readonly waiting = new Map<number, { done: (maps: Uint8Array[]) => void; failed: (err: Error) => void }>();
+  private last = 0;
+  private idle: ReturnType<typeof setTimeout> | undefined;
+  private busy = 0;
 
-async function numbers(): Promise<ArrayBuffer> {
-  const { default: address } = await import('../assets/eye.bin?url&inline');
-  return bytesOf(address.slice(address.indexOf(',') + 1)).buffer;
-}
+  constructor(
+    private readonly name: NetName,
+    /** Its numbers, written as text (a data URL). */
+    private readonly numbers: () => Promise<{ default: string }>,
+    private readonly what: string,
+  ) {}
 
-function ask(worker: Worker, asked: Omit<Asked, 'id'>, transfer: Transferable[]): Promise<Uint8Array[]> {
-  return new Promise((done, failed) => {
-    const id = ++last;
-    waiting.set(id, { done, failed });
-    worker.postMessage({ id, ...asked }, transfer);
-  });
-}
-
-async function start(): Promise<Runner | null> {
-  if (!canRunNets()) {
-    logInfo('ocr', 'Repérage fin des lettres indisponible sur cet appareil');
-    return null;
+  private stop(why: string): void {
+    this.thread?.terminate();
+    this.thread = undefined;
+    this.runner = undefined;
+    for (const w of this.waiting.values()) w.failed(new Error(why));
+    this.waiting.clear();
   }
-  const file = await numbers();
-  if (thread === undefined && typeof Worker === 'function') {
+
+  private ask(worker: Worker, asked: Omit<Asked, 'id'>, transfer: Transferable[]): Promise<Uint8Array[]> {
+    return new Promise((done, failed) => {
+      const id = ++this.last;
+      this.waiting.set(id, { done, failed });
+      worker.postMessage({ id, ...asked }, transfer);
+    });
+  }
+
+  private async start(): Promise<Runner | null> {
+    if (!canRunNets()) {
+      logInfo('ocr', `${this.what} indisponible sur cet appareil`);
+      return null;
+    }
+    const { default: address } = await this.numbers();
+    const file = bytesOf(address.slice(address.indexOf(',') + 1)).buffer;
+    if (this.thread === undefined && typeof Worker === 'function') {
+      try {
+        const { default: NetsWorker } = await import('./smallnets.worker?worker&inline');
+        const thread = (this.thread = new NetsWorker());
+        thread.onmessage = (e: MessageEvent<{ id: number; maps?: Uint8Array[]; error?: string }>) => {
+          const w = this.waiting.get(e.data.id);
+          this.waiting.delete(e.data.id);
+          if (e.data.error) w?.failed(new Error(e.data.error));
+          else w?.done(e.data.maps ?? []);
+        };
+        thread.onerror = (e) => {
+          for (const w of this.waiting.values()) w.failed(new Error(e.message || 'worker'));
+          this.waiting.clear();
+        };
+      } catch (err) {
+        this.thread = null;
+        logWarn('ocr', `${this.what} : pas de fil à part (${(err as Error).message.slice(0, 120)})`);
+      }
+    }
+    if (this.thread) {
+      const worker = this.thread;
+      await this.ask(worker, { net: this.name, file }, [file]);
+      return (pixels, w, h) => this.ask(worker, { pixels, w, h }, [pixels.buffer as ArrayBuffer]);
+    }
+    const { NETS } = await import('./smallnets.worker');
+    const run = NETS[this.name](file);
+    return async (pixels, w, h) => {
+      // (The screen first.)
+      await new Promise((done) => setTimeout(done, 0));
+      return run(pixels, w, h);
+    };
+  }
+
+  /** What the network makes of a picture; null when the device cannot run it. */
+  async see(pixels: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array[] | null> {
+    this.busy++;
+    clearTimeout(this.idle);
     try {
-      const { default: NetsWorker } = await import('./smallnets.worker?worker&inline');
-      thread = new NetsWorker();
-      thread.onmessage = (e: MessageEvent<{ id: number; maps?: Uint8Array[]; error?: string }>) => {
-        const w = waiting.get(e.data.id);
-        waiting.delete(e.data.id);
-        if (e.data.error) w?.failed(new Error(e.data.error));
-        else w?.done(e.data.maps ?? []);
-      };
-      thread.onerror = (e) => {
-        for (const w of waiting.values()) w.failed(new Error(e.message || 'worker'));
-        waiting.clear();
-      };
+      const run = await (this.runner ??= this.start());
+      return run && (await run(pixels, w, h));
     } catch (err) {
-      thread = null;
-      logWarn('ocr', `Pas de fil à part pour les lettres : ${(err as Error).message.slice(0, 120)}`);
+      // Started again for the next page.
+      this.stop('stopped');
+      throw err;
+    } finally {
+      this.busy--;
+      if (this.busy === 0) this.idle = setTimeout(() => this.stop('idle'), IDLE);
     }
   }
-  if (thread) {
-    const worker = thread;
-    await ask(worker, { file }, [file]);
-    return (rgba, w, h) => ask(worker, { rgba, w, h }, [rgba.buffer as ArrayBuffer]);
-  }
-  const net = new LetterNet(file);
-  return async (rgba, w, h) => {
-    // (The screen first.)
-    await new Promise((done) => setTimeout(done, 0));
-    return net.run(rgba, w, h);
-  };
 }
 
-/**
- * The two maps of a picture; null when the device cannot run the network. The
- * memory it takes is given back once no page has needed it for a while.
- */
-export async function seeLetters(rgba: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array[] | null> {
-  busy++;
-  clearTimeout(idle);
-  try {
-    const run = await (runner ??= start());
-    return run && (await run(rgba, w, h));
-  } catch (err) {
-    // Started again for the next page.
-    stop('stopped');
-    throw err;
-  } finally {
-    busy--;
-    if (busy === 0) idle = setTimeout(() => stop('idle'), 45_000);
-  }
-}
+const letters = new NetThread('letters', () => import('../assets/eye.bin?url&inline'), 'Repérage fin des lettres');
+const tint = new NetThread('tint', () => import('../assets/tint.bin?url&inline'), 'Mise en couleur');
+
+/** Where the letters of a picture are, and all that is drawn with them (RGBA); null when the device cannot tell. */
+export const seeLetters = (rgba: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array[] | null> => letters.see(rgba, w, h);
+
+/** The layer of colour of a picture in black and white (one number a pixel), RGBA; null when the device cannot make it. */
+export const seeColours = async (grey: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array | null> => (await tint.see(grey, w, h))?.[0] ?? null;

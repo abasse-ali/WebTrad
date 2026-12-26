@@ -2,7 +2,7 @@
 import type { AppSide } from './appside';
 import { askImage, translateApart } from './asking';
 import { patchChapter } from './db';
-import { seeLetters } from './eye';
+import { seeColours, seeLetters } from './eye';
 import { AUTO } from './languages';
 import { canReadText, readTextNatively } from './native';
 import { getSettings, passageScale } from './settings';
@@ -23,4 +23,5 @@ export const services: AppSide = {
   readNatively: readTextNatively,
   readByTesseract,
   seeLetters,
+  seeColours,
 };

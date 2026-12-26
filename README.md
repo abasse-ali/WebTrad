@@ -24,6 +24,7 @@ vérification à toucher.
 | Traduction IA | Google Traduction (gratuit, sans clé), MyMemory, **traducteur intégré à Chrome/Edge** (hors ligne), ou **votre IA** (Gemini, Groq, OpenRouter en offre gratuite, Ollama / LM Studio en local) |
 | Bibliothèque sur l’appareil | Bibliothèque IndexedDB avec recherche, tri et progression de lecture, utilisable **hors ligne** (PWA installable) |
 | Lecteur | Lecture **immersive** (la barre s’efface en défilant, revient en remontant ou en touchant l’image), reprise à l’endroit exact, **chapitre suivant / précédent** en fin de chapitre, **défilement automatique** à vitesse réglable (menu ⋯, ou touche A ; Espace met en pause, + et − changent la vitesse) |
+| — | **Mise en couleur** des mangas en noir et blanc, sur l’appareil (menu ⋯ du lecteur) |
 | Toucher une bulle pour voir l’original | Oui, plus modes **Original** et **Comparer** (côte à côte) |
 | Éditer une bulle | Éditeur complet : texte, retraduction, re-OCR, taille, couleurs, déplacer/redimensionner/ajouter/supprimer des zones |
 | — | **Téléchargement de toutes les pages** traduites ou en mode **Comparer** (original à gauche, traduction à droite), en images (vers Photos sur iPhone) ou en **.cbz** |
@@ -73,6 +74,19 @@ affiches, cris dessinés sur l’image…) :
 Un mot en gras au milieu d’une phrase ne l’est pas dans la traduction, et un bloc aux lignes de tailles différentes
 (titre + sous-titre) est rendu d’une seule taille. Les chapitres déjà traduits gardent leur ancien rendu : utilisez
 *Réanalyser tout (OCR)* pour en profiter.
+
+## Mise en couleur
+
+Un manga en noir et blanc se lit en couleur : ⋯ → **Mettre en couleur**, dans le lecteur. Le choix vaut pour toute la
+série (*Réglages → Lecteur* pour toutes les séries à la fois), et le même bouton revient au noir et blanc.
+
+Les pages sont coloriées une par une pendant la lecture, en commençant par celle qui est lue, puis les premières du
+chapitre suivant. Tout se fait sur l’appareil, gratuitement et hors ligne : un réseau de neurones à nous (5,8 Mo) devine
+les teintes, l’application les étale jusqu’aux traits (`src/lib/tint.ts`). L’image d’origine n’est jamais changée : ses couleurs
+sont un calque, gardé à côté, repris à l’export. Les textes traduits hors des bulles sont d’abord ôtés du dessin, sinon
+leurs lettres se liraient encore dans les couleurs : une page traduite après coup est coloriée de nouveau. Il devine sans
+connaître l’histoire : un personnage peut changer de couleur de vêtements d’une case à l’autre, et les cheveux dessinés en
+noir restent noirs. (Pour refaire le réseau : `tools/colour`.)
 
 ## Application iPhone
 
@@ -285,6 +299,7 @@ src/
   lib/text.ts          regroupement des lignes OCR en bulles, nettoyage
   lib/translate/       Google, MyMemory, traducteur intégré Chrome, IA (OpenAI-compatible)
   lib/layout.ts        mise en page de la traduction (HTML et canvas)
+  lib/colour.ts        séries lues en couleur, pages coloriées pendant la lecture
   lib/pipeline.ts      file de traitement des chapitres, reprise après interruption
   lib/keepalive.ts     écran maintenu allumé et verrou entre onglets pendant un traitement
   lib/importers.ts     fichiers, zip/cbz, liens, lien du chapitre suivant
@@ -294,6 +309,7 @@ src/
   components/          interface React (bibliothèque, import, lecteur, éditeur, réglages)
 tools/cors-proxy-worker.js   proxy CORS gratuit (Cloudflare Workers)
 tools/letternet/     apprentissage du réseau qui repère les lettres
+tools/colour/        apprentissage du réseau qui met en couleur
 tools/faces/         polices des traductions, réduites à leurs lettres latines, et leur image pour les comparer
 ```
 
@@ -303,6 +319,10 @@ Le réseau qui repère les lettres (`src/assets/eye.bin`) a appris sur des texte
 [Pepper&Carrot](https://www.peppercarrot.com), de David Revoy, licence
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), avec des polices de
 [Google Fonts](https://fonts.google.com) (licence OFL). Aucune image de ces pages n’est dans l’application.
+
+Le réseau qui met en couleur (`src/assets/tint.bin`) a appris sur des pages dessinées pour lui par
+[FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) (licence Apache 2.0), à partir des premières
+couches de [RepVGG-A0](https://huggingface.co/timm/repvgg_a0.rvgg_in1k) (licence MIT). Aucun vrai manga n’a servi.
 
 Les traductions sont écrites avec des polices de [Google Fonts](https://github.com/google/fonts), réduites à leurs
 lettres latines : Comic Neue, Shantell Sans, Grandstander, Baloo 2, Roboto, Lora, Cinzel, Courier Prime, Patrick Hand,

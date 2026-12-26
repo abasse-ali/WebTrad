@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { MessageKey, Translate } from '../i18n';
 import { useNearViewport } from '../hooks';
 import { INTERRUPTED } from '../lib/db';
@@ -57,12 +57,15 @@ function Lettering({ l }: { l: BubbleLayout }) {
 function TranslatedLayer({
   page,
   bubbles,
+  tint,
   opts,
   selectedId,
   onSelect,
 }: {
   page: Page;
   bubbles: Bubble[];
+  /** The colours of the page: over its erased places too, under its texts. */
+  tint: ReactNode;
   opts: LayoutOptions;
   selectedId?: string;
   onSelect?: (bubbleId: string) => void;
@@ -110,6 +113,7 @@ function TranslatedLayer({
           )}
         </div>
       ))}
+      {tint}
       {/* Every text over every erased place: two texts close to each other are not hidden by the other's. */}
       <svg className="tb-texts" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
         {laid.map(({ id, l }) => (
@@ -259,6 +263,8 @@ export interface PageViewProps {
   /** On screen when the chapter opens. */
   first: boolean;
   showTranslation: boolean;
+  /** Its colours are shown, when it is in black and white (colour.ts). */
+  colour: boolean;
   interactive: boolean;
   editing: boolean;
   drawing: boolean;
@@ -283,8 +289,10 @@ const STATUS_KEY: Record<string, MessageKey> = {
   error: 'reader.page.error',
 };
 
+const NO_BUBBLES: Bubble[] = [];
+
 function PageViewImpl(props: PageViewProps) {
-  const { page, url, first, showTranslation, interactive, editing, drawing, opts, fontsOk, draft, selectedId, busyIds, t } = props;
+  const { page, url, first, showTranslation, colour, interactive, editing, drawing, opts, fontsOk, draft, selectedId, busyIds, t } = props;
   const [ref, near] = useNearViewport<HTMLDivElement>(first);
   const image = useRef<HTMLImageElement>(null);
   // Decoded as soon as it comes near: left to the moment it is on screen, it came late.
@@ -293,10 +301,34 @@ function PageViewImpl(props: PageViewProps) {
   }, [near, url]);
   const bubbles = draft ? page.bubbles.map((b) => (b.id === draft.id ? draft : b)) : page.bubbles;
   const working = page.status === 'ocr' || page.status === 'translating';
+  const layer = colour ? page.tint?.layer : undefined;
+  // Colours that come to a page already shown come softly.
+  const plain = useRef(false);
+  useEffect(() => {
+    if (!near || !url) plain.current = false;
+    else if (!layer) plain.current = true;
+  });
+  // In colour a page comes whole: its drawing for an instant, then its colours, it blinked.
+  const there = useRef(false);
+  useLayoutEffect(() => {
+    const before = there.current;
+    there.current = near && Boolean(url);
+    if (before || !there.current || !layer || first) return;
+    const box = ref.current!;
+    const show = () => box.removeAttribute('data-wait');
+    box.setAttribute('data-wait', '');
+    const late = setTimeout(show, 500);
+    void Promise.allSettled([...box.querySelectorAll('img')].map((i) => i.decode())).then(show);
+    return () => {
+      clearTimeout(late);
+      show();
+    };
+  }, [near, url, layer, first, ref]);
+  const lettered = showTranslation && fontsOk;
   return (
     <div
       ref={ref}
-      className="page"
+      className={`page ${layer ? 'tinted' : ''}`}
       // The reading position is tracked on the interactive column only (compare mode shows two).
       id={interactive ? `page-${page.index}` : undefined}
       data-page={page.index}
@@ -306,10 +338,11 @@ function PageViewImpl(props: PageViewProps) {
       {near && url && (
         <>
           <img ref={image} src={url} alt="" width={page.width} height={page.height} decoding={first ? 'sync' : 'async'} draggable={false} />
-          {showTranslation && fontsOk && (
+          {(lettered || layer) && (
             <TranslatedLayer
               page={page}
-              bubbles={bubbles}
+              bubbles={lettered ? bubbles : NO_BUBBLES}
+              tint={layer && <img className={plain.current ? 'tint late' : 'tint'} src={layer} alt="" decoding="sync" draggable={false} />}
               opts={opts}
               selectedId={selectedId}
               onSelect={interactive && !editing ? (id) => props.onSelect(page.id, id) : undefined}
@@ -363,6 +396,7 @@ export const PageView = memo(PageViewImpl, (a, b) => {
     a.page.status === b.page.status &&
     a.url === b.url &&
     a.showTranslation === b.showTranslation &&
+    a.colour === b.colour &&
     a.interactive === b.interactive &&
     a.editing === b.editing &&
     a.drawing === b.drawing &&

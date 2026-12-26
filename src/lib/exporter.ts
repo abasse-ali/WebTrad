@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { coloursOf, inColour } from './colour';
 import { facesNeeded, loadFaces } from './faces';
 import { fontsReady } from './fonts';
 import { canvasToBlob, context2d, createCanvas, decodeImage } from './image';
@@ -17,6 +18,14 @@ export function pageLayouts(page: Page, target: string): BubbleLayout[] {
 
 const MAX_CANVAS_PIXELS = 16_000_000;
 
+/** A picture written as text, decoded. */
+async function pictureOf(src: string): Promise<HTMLImageElement> {
+  const image = new Image();
+  image.src = src;
+  await image.decode();
+  return image;
+}
+
 function release(canvas: HTMLCanvasElement): void {
   canvas.width = canvas.height = 0; // free memory early (iOS)
 }
@@ -32,11 +41,15 @@ const COMPARE_BACKGROUND = '#111016';
 /**
  * Draws the page on a canvas (kept below Safari's size limit): translated,
  * or in "compare" mode the original on the left and the translation on the
- * right, as the reader's Compare view shows them.
+ * right, as the reader's Compare view shows them. In colour when the reader
+ * shows its series in colour.
  */
-async function renderCanvas(page: Page, target: string, mode: ExportMode = 'translated'): Promise<HTMLCanvasElement> {
+async function renderCanvas(page: Page, chapter: Chapter, mode: ExportMode): Promise<HTMLCanvasElement> {
   await Promise.all([fontsReady(), loadFaces(facesNeeded(page.bubbles, getSettings().font))]);
+  const layer = chapter.grey && inColour(chapter.title) ? (await coloursOf(page).catch(() => undefined))?.layer : undefined;
+  const colours = layer ? await pictureOf(layer).catch(() => undefined) : undefined;
   const bitmap = await decodeImage(page.blob);
+  const { width, height } = bitmap;
   const compare = mode === 'compare';
   const fullWidth = compare ? bitmap.width * 2 + COMPARE_GAP : bitmap.width;
   // Safari refuses canvases above ~16.7 million pixels: shrink taller pages.
@@ -53,24 +66,29 @@ async function renderCanvas(page: Page, target: string, mode: ExportMode = 'tran
   }
   ctx.drawImage(bitmap.source, 0, 0);
   bitmap.close();
-  const layouts = pageLayouts(page, target);
+  const layouts = pageLayouts(page, chapter.targetLang);
   const patches = new Map<string, CanvasImageSource>();
   await Promise.all(
     layouts.map(async (l) => {
       if (!l.patch || patches.has(l.patch)) return;
-      const img = new Image();
-      img.src = l.patch;
       // A patch that does not decode falls back to the flat fill.
-      await img.decode().then(() => patches.set(l.patch!, img), () => undefined);
+      await pictureOf(l.patch).then((img) => patches.set(l.patch!, img), () => undefined);
     }),
   );
-  drawLayouts(ctx, layouts, patches);
+  drawLayouts(ctx, layouts, patches, () => {
+    if (!colours) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(colours, 0, 0, width, height);
+    ctx.restore();
+  });
   return canvas;
 }
 
 /** Renders the page into an image file (full quality). */
-export async function renderPage(page: Page, target: string, mode: ExportMode = 'translated', type = 'image/jpeg'): Promise<Blob> {
-  const canvas = await renderCanvas(page, target, mode);
+export async function renderPage(page: Page, chapter: Chapter, mode: ExportMode = 'translated', type = 'image/jpeg'): Promise<Blob> {
+  const canvas = await renderCanvas(page, chapter, mode);
   try {
     return await canvasToBlob(canvas, type, 0.92);
   } finally {
@@ -170,7 +188,7 @@ async function buildArchive(
     const budget = maxBytes > 0 ? Math.max(20_000, (remainingBytes * areas[i]) / remainingArea) : Infinity;
     let size = 0;
     try {
-      const canvas = await renderCanvas(page, chapter.targetLang, mode);
+      const canvas = await renderCanvas(page, chapter, mode);
       try {
         const blob = Number.isFinite(budget) ? await encodeWithin(canvas, budget) : await canvasToBlob(canvas, 'image/jpeg', 0.92);
         zip.file(`${name}.jpg`, blob);
@@ -251,7 +269,7 @@ async function exportImages(
   for (const [i, page] of pages.entries()) {
     const name = `${base} - ${String(i + 1).padStart(digits, '0')}.jpg`;
     try {
-      files.push({ blob: await renderPage(page, chapter.targetLang, mode), name });
+      files.push({ blob: await renderPage(page, chapter, mode), name });
     } catch {
       untranslated++;
       try {

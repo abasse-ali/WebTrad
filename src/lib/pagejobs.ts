@@ -5,10 +5,12 @@
  */
 import type { ChapterOf } from './appside';
 import { bitmapPixels, context2d, coverOf, createCanvas, decodeImage, thumbnailOf, type DecodedImage } from './image';
+import type { Erased } from './layout';
 import { looksOn } from './looks';
 import { numberedStrip } from './numbered';
 import { detectPageLanguage, ocrPage, ocrRegion, type PageOcrOptions } from './ocr';
 import type { Box } from './text';
+import { greyPage, tintPage } from './tintpage';
 import type { Bubble } from './types';
 import { cutAtEnd, guardRows, hasLettering, joinCut, rowBusy, showsLetters, visionPage, type VisionOptions } from './vision';
 
@@ -83,6 +85,8 @@ export const pageJobs = {
   numbered: (image: DecodedImage, _signal: AbortSignal, places: Box[]) => numberedStrip(image, places),
   thumbnail: (image: DecodedImage) => thumbnailOf(image),
   cover: (image: DecodedImage, _signal: AbortSignal, width: number) => coverOf(image, width),
+  grey: (image: DecodedImage) => greyPage(image),
+  tint: (image: DecodedImage, signal: AbortSignal, erased: Erased[]) => tintPage(image, signal, erased),
   cutAtEnd: async (image: DecodedImage) => cutAtEnd(image),
   joinCut: (image: DecodedImage, signal: AbortSignal, chapter: ChapterOf, at: number, first: { height: number; bubbles: Bubble[] }, context?: string) => joinCut(image, chapter, signal, at, first, context),
 };

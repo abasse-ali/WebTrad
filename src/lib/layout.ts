@@ -803,21 +803,16 @@ interface Placed {
   narrow: number;
 }
 
-function place(b: Bubble, page: { width: number; height: number }, display: string, lang: string, noSpaces: boolean, capsSource: boolean, letters: Lettered, { spacing, narrow }: Way): Placed {
-  // (Its size is that of the letters of Comic Neue.)
-  const original = Math.max(8, b.fontSize ?? 22) * (b.lettering?.face ? 0.675 / letters.cap : 1);
-  /** The letters of the original were measured: the translation is written in the same size. */
-  const measured = b.lettering?.cap ? b.lettering.cap / letters.cap : undefined;
+/** The size of the original letters, when they were not measured. */
+const sizeOf = (b: Bubble): number => Math.max(8, b.fontSize ?? 22);
 
+/** The room of a text, and what hides its original letters; `original`: their size. */
+function groundOf(b: Bubble, page: { width: number; height: number }, original: number): Pick<Placed, 'area' | 'erase' | 'radius'> {
   let area: Box;
   let erase: Box;
   let radius: number;
   if (b.area) {
     area = b.area;
-    if (spacing.within && !b.rotation) {
-      const w = Math.min(area.w, spacing.within.wide + Math.min(area.w, area.h) * 0.12);
-      area = { ...area, x: between(spacing.within.at - w / 2, area.x, area.x + area.w - w), w };
-    }
     // Rounded corners must not uncover the corners of the original lettering.
     radius = Math.min(8, Math.min(b.w, b.h) * 0.1);
     const pad = Math.max(3, original * 0.15) + radius * 0.45;
@@ -856,6 +851,36 @@ function place(b: Bubble, page: { width: number; height: number }, display: stri
       erase = { x: area.x - pad, y: area.y - pad, w: area.w + pad * 2, h: area.h + pad * 2 };
       radius = original * 0.6;
     }
+  }
+  return { area, erase, radius };
+}
+
+/** The angle of the plain band that hides leaning letters. */
+const turnOf = (b: Bubble): number | undefined => (!b.area && !b.patch && b.rotation && Math.abs(b.rotation) <= 35 ? b.rotation : undefined);
+
+/** What hides the original letters of a text (page pixels): the drawing repaired under them, or a plain band, turned like them. */
+export interface Erased extends Box {
+  patch?: string;
+  fill: string;
+  turn?: number;
+}
+
+/** What hides the original letters of a text; null: they are left on the page. */
+export function erasedOf(b: Bubble, page: { width: number; height: number }): Erased | null {
+  if (!b.translation.trim() || b.hidden || b.asDrawn) return null;
+  return { ...groundOf(b, page, sizeOf(b)).erase, patch: b.patchBox && b.patch, fill: b.fill ?? '#ffffff', turn: turnOf(b) };
+}
+
+function place(b: Bubble, page: { width: number; height: number }, display: string, lang: string, noSpaces: boolean, capsSource: boolean, letters: Lettered, { spacing, narrow }: Way): Placed {
+  // (Its size is that of the letters of Comic Neue.)
+  const original = sizeOf(b) * (b.lettering?.face ? 0.675 / letters.cap : 1);
+  /** The letters of the original were measured: the translation is written in the same size. */
+  const measured = b.lettering?.cap ? b.lettering.cap / letters.cap : undefined;
+  const { erase, radius, ...ground } = groundOf(b, page, original);
+  let { area } = ground;
+  if (b.area && spacing.within && !b.rotation) {
+    const w = Math.min(area.w, spacing.within.wide + Math.min(area.w, area.h) * 0.12);
+    area = { ...area, x: between(spacing.within.at - w / 2, area.x, area.x + area.w - w), w };
   }
   // Vertical source text (manga) leaves a tall, narrow box: widen it a bit.
   if (!b.area && b.vertical && area.w < area.h * 0.6) {
@@ -1196,7 +1221,7 @@ function finish(b: Bubble, p: Placed, letters: Lettered, rtl = false): BubbleLay
     lineX: p.lineX,
     bubbleOutline: p.bubbleOutline,
     softErase: !b.area && !b.patch && !b.shape ? true : undefined,
-    eraseRotation: !b.area && !b.patch && b.rotation && Math.abs(b.rotation) <= 35 ? b.rotation : undefined,
+    eraseRotation: turnOf(b),
     align: b.align ?? 'center',
     patch: b.patch && b.patchBox ? b.patch : undefined,
     outline: Boolean(b.outline),
@@ -1329,7 +1354,7 @@ function drawOutline(c: CanvasRenderingContext2D, fill: string, outline: NonNull
   c.restore();
 }
 
-export function drawLayouts(c: CanvasRenderingContext2D, layouts: BubbleLayout[], patches?: Map<string, CanvasImageSource>): void {
+export function drawLayouts(c: CanvasRenderingContext2D, layouts: BubbleLayout[], patches?: Map<string, CanvasImageSource>, between?: () => void): void {
   for (const l of layouts) {
     const patch = l.patch ? patches?.get(l.patch) : undefined;
     if (patch) c.drawImage(patch, l.erase.x, l.erase.y, l.erase.w, l.erase.h);
@@ -1356,6 +1381,7 @@ export function drawLayouts(c: CanvasRenderingContext2D, layouts: BubbleLayout[]
     c.restore();
     if (l.bubbleOutline) drawOutline(c, l.fill, l.bubbleOutline);
   }
+  between?.();
   for (const l of layouts) {
     if (l.lines.length === 0) continue;
     const s = l.fontSize;

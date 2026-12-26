@@ -327,6 +327,16 @@ function ReaderPage() {
           </select>
         </label>
       </section>
+      <section className="panel">
+        <h2>{t('settings.colour.title')}</h2>
+        <label className="check">
+          <input type="checkbox" checked={s.colour === true} onChange={(e) => updateSettings({ colour: e.target.checked })} />
+          <span>
+            {t('settings.colour')}
+            <small className="block muted">{t('settings.colour.hint')}</small>
+          </span>
+        </label>
+      </section>
       {isNativeApp() && (
         <section className="panel">
           <h2>{t('settings.device')}</h2>
