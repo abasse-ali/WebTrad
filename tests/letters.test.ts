@@ -351,6 +351,124 @@ describe('texts lettered on the drawing, with no bubble', () => {
   });
 });
 
+describe('what goes away with the letters, as the network sees it', () => {
+  type On = (x: number, y: number, c: RGB) => boolean;
+  /** What a network that sees all this would say of the page: the strokes of the letters, and all that is drawn with them. */
+  const shown = (px: Pixels, strokes: On, all: On) => {
+    const map = { letters: new Uint8Array(px.width * px.height), all: new Uint8Array(px.width * px.height) };
+    for (let p = 0; p < map.all.length; p++) {
+      const c: RGB = [px.data[p * 4], px.data[p * 4 + 1], px.data[p * 4 + 2]];
+      const [x, y] = [p % px.width, Math.floor(p / px.width)];
+      if (strokes(x, y, c)) map.letters[p] = 255;
+      if (strokes(x, y, c) || all(x, y, c)) map.all[p] = 255;
+    }
+    return map;
+  };
+  const isWhite: On = (_x, _y, c) => Math.min(...c) > 240;
+  const clean = drawing(420, 220, [70, 110, 150], [150, 170, 180]);
+  const lettered = () => ({ ...clean, data: clean.data.slice() }) as Pixels;
+
+  it('takes a shadow off as far as it goes', () => {
+    const px = lettered();
+    const lines = ['THE KING', 'HAS FALLEN'];
+    letter(px, lines, 210 + 6, 70 + 6, 3, [30, 34, 60]);
+    const truth = letter(px, lines, 210, 70, 3, [255, 255, 255]);
+    const isShadow: On = (_x, _y, c) => c[0] === 30 && c[2] === 60;
+    px.marks = shown(px, isWhite, isShadow);
+    const l = findLetters(px, loose(truth), 'THE KING HAS FALLEN')!;
+    let left = 0;
+    for (let p = 0; p < px.marks.all.length; p++) {
+      const [x, y] = [(p % px.width) - l.area.x, Math.floor(p / px.width) - l.area.y];
+      if (px.marks.all[p] && l.cover[y * l.area.w + x] > 0) left++;
+    }
+    expect(left).toBe(0);
+    expect(traces(px, clean, eraseLetters(px, l)!, truth)).toBeLessThan(0.02);
+  });
+
+  it('leaves a line of the drawing that it takes for a letter', () => {
+    const px = { ...drawing(300, 160, [250, 220, 205], [255, 228, 214]) } as Pixels;
+    const truth = letter(px, ['HUH'], 150, 70, 3, [17, 17, 17]);
+    // A mouth right over the letters, nearly their colour.
+    const isMouth: On = (x, y) => x >= truth.x + 4 && x < truth.x + truth.w - 4 && y >= truth.y - 9 && y < truth.y - 3;
+    for (let y = 0; y < px.height; y++) for (let x = 0; x < px.width; x++) if (isMouth(x, y, [0, 0, 0])) paint(px, x, y, [128, 62, 50]);
+    px.marks = shown(px, (x, y, c) => Math.max(...c) < 40 || isMouth(x, y, c), () => false);
+    const l = findLetters(px, loose(truth), 'HUH')!;
+    let kept = 0;
+    let all = 0;
+    for (let y = 0; y < px.height; y++)
+      for (let x = 0; x < px.width; x++) {
+        if (!isMouth(x, y, [0, 0, 0])) continue;
+        all++;
+        if (l.cover[(y - l.area.y) * l.area.w + x - l.area.x] > 0) kept++;
+      }
+    expect(kept / all).toBeGreaterThan(0.6);
+    expect(traces(px, px, { pixels: px, x: 0, y: 0 }, truth)).toBe(0);
+  });
+
+  it('has as much around a letter it does not see as around the others', () => {
+    const px = lettered();
+    const truth = letter(px, ['THE KING'], 210, 70, 3, [255, 255, 255], [15, 15, 15]);
+    // Nothing seen of the last one.
+    const end = truth.x + truth.w - 17;
+    px.marks = shown(px, (x, y, c) => x < end && isWhite(x, y, c), (x, _y, c) => x < end && Math.max(...c) < 20);
+    const l = findLetters(px, loose(truth), 'THE KING')!;
+    expect(traces(px, clean, eraseLetters(px, l)!, { ...truth, x: end, w: truth.x + truth.w - end })).toBeLessThan(0.03);
+  });
+
+  it('takes the dots it hardly sees off with the letters', () => {
+    const px = lettered();
+    const truth = letter(px, ['YOU...!'], 210, 70, 3, [255, 255, 255], [15, 15, 15]);
+    // Sure of the letters, not of the smallest marks: the three dots, and the one of the "!".
+    const isDot: On = (x, y) => x > truth.x + truth.w - 31 && y > truth.y + 16;
+    px.marks = shown(px, (x, y, c) => isWhite(x, y, c) && !isDot(x, y, c), (x, y, c) => Math.max(...c) < 20 && !isDot(x, y, c));
+    for (let p = 0; p < px.marks.all.length; p++) {
+      const [x, y] = [p % px.width, Math.floor(p / px.width)];
+      if (isDot(x, y, [0, 0, 0]) && px.data[p * 4] > 240) px.marks.all[p] = 25;
+    }
+    expect(traces(px, clean, eraseLetters(px, findLetters(px, loose(truth), 'YOU...!')!)!, truth)).toBeLessThan(0.03);
+  });
+
+  it('takes the rest of an outline that it does not tell from the paper, and nothing of the paper', () => {
+    const px = lettered();
+    // Paper above, right over the letters.
+    for (let y = 0; y < 72; y++) for (let x = 0; x < px.width; x++) paint(px, x, y, [255, 255, 255]);
+    const paper = { ...px, data: px.data.slice() };
+    const truth = letter(px, ['THE KING', 'HAS FALLEN'], 210, 74, 3, [12, 12, 12], [255, 255, 255]);
+    // The outline of the second line is seen, of the first one only half of it.
+    px.marks = shown(px, (_x, _y, c) => Math.max(...c) < 30, (x, y, c) => isWhite(x, y, c) && (y > truth.y + 24 || (y > 78 && x < 210)));
+    const l = findLetters(px, loose(truth), 'THE KING HAS FALLEN')!;
+    expect(traces(px, paper, eraseLetters(px, l)!, { ...truth, y: 78, h: truth.y + truth.h - 78 })).toBeLessThan(0.03);
+    // (Far above the letters.)
+    for (let x = 0; x < l.area.w; x++) if (l.area.y < 60) expect(l.cover[(60 - l.area.y) * l.area.w + x]).toBeGreaterThan(0);
+  });
+
+  it('takes off the shadow of the last dots, all there is to see of them on white paper', () => {
+    const px = { ...drawing(420, 160, [255, 255, 255], [255, 255, 255]) } as Pixels;
+    for (let p = 0; p < px.data.length; p++) px.data[p] = 255;
+    const blank = { ...px, data: px.data.slice() };
+    letter(px, ['WHO IS IT...'], 210 + 3, 60 + 3, 3, [20, 20, 24]);
+    const truth = letter(px, ['WHO IS IT...'], 210, 60, 3, [255, 255, 255]);
+    const dots = truth.x + truth.w - 6 * 3 - 4;
+    const dark: On = (_x, _y, c) => Math.max(...c) < 60;
+    const inLetters: On = (x, y) => x < dots && x >= truth.x && y >= truth.y && y < truth.y + truth.h;
+    // (White on white: it knows of the letters by what is around them.)
+    const strokes = { ...blank, data: blank.data.slice().fill(0) };
+    letter(strokes, ['WHO IS IT...'], 210, 60, 3, [255, 255, 255]);
+    px.marks = shown(px, (x, y) => inLetters(x, y, [0, 0, 0]) && strokes.data[(y * px.width + x) * 4] === 255, dark);
+    const l = findLetters(px, loose(truth), 'WHO IS IT...')!;
+    expect(l).not.toBeNull();
+    expect(traces(px, blank, eraseLetters(px, l)!, { ...truth, w: truth.w + 4, h: truth.h + 4 })).toBeLessThan(0.02);
+  });
+
+  it('goes by the colours around them where it sees nothing', () => {
+    const px = lettered();
+    const truth = letter(px, ['THE KING', 'HAS FALLEN'], 210, 70, 3, [255, 255, 255], [15, 15, 15]);
+    const alone = findLetters(px, loose(truth), 'THE KING HAS FALLEN')!;
+    px.marks = shown(px, () => false, () => false);
+    expect(findLetters(px, loose(truth), 'THE KING HAS FALLEN')!.cover).toEqual(alone.cover);
+  });
+});
+
 describe('the rows of a text in its bubble', () => {
   const paper = () => drawing(800, 400, [255, 255, 255], [255, 255, 255]);
   const ink: RGB = [15, 15, 15];

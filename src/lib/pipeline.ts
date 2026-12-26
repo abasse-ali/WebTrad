@@ -3,8 +3,10 @@ import type { MessageKey } from '../i18n';
 import { getChapter, getPage, getPages, patchChapter, patchPage, resetStalePages, uid } from './db';
 import { bitmapPixels, context2d, createCanvas, decodeImage, pixelsToCanvas, type DecodedImage } from './image';
 import { cleanBubble, cleanPaper, contrastColor, luminance, detectAllBubbles, enclosingBubble, boxSkew, boxSlant, findBareText, findCries, findTextBlocks, fitShift, growToLetters, growToText, innerBox, letterColor, letterHeight, letterHeightByEdges, negative, opposite, paperShape, plainAround, plainPaper, toHex, trimStrokes, maskedCrop, meanLuminance, regionFill, snapToText, type BubbleRegion, type Pixels } from './imageproc';
+import { isOnlyOutline, isWorthReading, matchSeen, textsSeen, tieTexts, type SeenText } from './lettering';
 import { eraseLetters, findLetters, lettersKept, underLetters, type Letters } from './letters';
 import { otherTabIsProcessing, setProcessing } from './keepalive';
+import { mapLetters } from './nets';
 import {
   awayFrom,
   detectPageLanguage,
@@ -13,6 +15,7 @@ import {
   type TextLook,
   finishLanguageDetection,
   ocrPage,
+  readSeen,
   setOcrStatusListener,
   type DetectedText,
 } from './ocr';
@@ -26,7 +29,7 @@ import { imageReader, replaceGone } from './translate/imagereader';
 import { imagesOut } from './translate/outage';
 import { resumeAfterQuota, switchToBackup } from './backup';
 import { TranslateError } from './translate/types';
-import { looksLikeSpeech, isDrawnEffect, isScreenChat, isSeriesTitle, isSoundEffect, isWatermark, withoutWatermark } from './text';
+import { CREDITS, holdsSpokenWord, isLeftText, looksLikeSpeech, isDrawnEffect, isScreenChat, isSeriesTitle, isSoundEffect, isWatermark, withoutWatermark } from './text';
 import { seriesOf } from './series';
 import { charactersFor, rememberSpeakers } from './cast';
 import { alignToBubbles } from './align';
@@ -394,6 +397,9 @@ const PAGE_PARALLEL = 2;
 /** Slices of the page read by the AI at the same time (free tiers allow ~40 requests a minute). */
 const VISION_PARALLEL = 3;
 
+/** How much smaller a page is looked at: a very big one takes too much memory. */
+const pageScale = ({ width, height }: DecodedImage) => Math.min(1, Math.sqrt(12_000_000 / (width * height)));
+
 /** AI vision mode: the page is cut in slices, each read and translated by one request. */
 export async function visionPage(
   bitmap: DecodedImage,
@@ -422,9 +428,11 @@ export async function visionPage(
   // two requests, the second one a strip of blank paper.
   const long = passageScale();
   const { sliceH, overlap } = sliceLayout(W, H, long);
-  const scale = Math.min(1, Math.sqrt(12_000_000 / (W * H)));
+  const scale = pageScale(bitmap);
   const px = bitmapPixels(bitmap, scale);
   const regions = detectAllBubbles(px);
+  // Its letters, looked for on the device while the AI answers.
+  const lettering = mapLetters(px, opts.known?.map((t) => ({ x: (t.box.x - t.box.w) * scale, y: (t.box.y - t.box.h) * scale, w: t.box.w * 3 * scale, h: t.box.h * 3 * scale })), signal);
   // A dark bubble (white letters on black) is found and measured on the
   // negative of the page, where it reads as any other; made when one is met.
   let inverted: Pixels | undefined;
@@ -577,6 +585,12 @@ export async function visionPage(
   const seen: Box[] = [];
   const chat: Box[] = [];
   const untranslated: { text: string; translation: string }[] = [];
+  px.marks = await lettering;
+  // The thick outline of a text, taken for its bubble.
+  if (px.marks) for (let k = regions.length - 1; k >= 0; k--) if (isOnlyOutline(regions[k], px.marks, px.width)) regions.splice(k, 1);
+  // The texts the network sees.
+  const sight = px.marks ? textsSeen(px.marks, px.width, px.height) : undefined;
+  const allTexts = sight?.texts ?? [];
   const placeSlice = (i: number) => {
     const { top, h, rescue } = slices[i];
     const ownTop = rescue || top === 0 ? top : top + overlap / 2;
@@ -603,27 +617,32 @@ export async function visionPage(
     // Far more texts than places with lettering: the model made some up
     // (26 texts for a page of ten, lines that are on no page). Its texts that
     // land on no lettering are then left out, never moved onto a bubble.
-    const doubtful = !opts.read && dialogue.length > (sliceBubbles.length + sliceBlocks.length) * 1.5 + 4;
+    const mine = allTexts.filter((s) => (s.y + s.h / 2) / scale >= top && (s.y + s.h / 2) / scale < top + h);
+    const doubtful = !opts.read && dialogue.length > Math.max(sliceBubbles.length + sliceBlocks.length, mine.length) * 1.5 + 4;
     if (doubtful) logWarn('ocr', `Morceau ${i + 1} : ${dialogue.length} textes pour ${sliceBlocks.length} blocs de lettrage, textes inventés écartés`);
-    // (What the device read is where its letters are.)
-    const mapping = alignToBubbles(opts.read ? [] : dialogue, [...sliceBubbles, ...sliceBlocks], { top, bottom: top + h });
-    if (mapping.a !== 1 || mapping.b !== 0) {
-      logInfo('ocr', `Cadres de l’IA replacés sur les bulles (échelle ${mapping.a.toFixed(2)}, décalage ${Math.round(mapping.b)} px)`, {
+    // Each text tied to one the network sees, when it does: its place is that
+    // one's. (What the device read is where its letters are.)
+    const tie = !opts.read && mine.length > 0 ? tieTexts(results[i].bubbles.map((f) => ({ text: f.text, box: toPx(rawBox(f.box)) })), mine, px.width, { top: top * scale, bottom: (top + h) * scale }) : undefined;
+    const places = new Map<VisionBubble, SeenText>();
+    tie?.at.forEach((s, k) => s && places.set(results[i].bubbles[k], s));
+    const mapping = tie ? { a: tie.a, b: tie.b / scale, matched: places.size } : alignToBubbles(opts.read ? [] : dialogue, [...sliceBubbles, ...sliceBlocks], { top, bottom: top + h });
+    if (mapping.a !== 1 || Math.abs(mapping.b) > 4) {
+      logInfo('ocr', `Cadres de l’IA replacés sur ${tie ? 'les textes' : 'les bulles'} (échelle ${mapping.a.toFixed(2)}, décalage ${Math.round(mapping.b)} px)`, {
         morceau: i + 1,
-        bulles: mapping.matched,
+        trouvés: mapping.matched,
       });
     }
     const toPage = (b: [number, number, number, number]): Box => {
       const r = rawBox(b);
       const c = mapping.a * (r.y + r.h / 2) + mapping.b;
-      return { ...r, y: c - (r.h * mapping.a) / 2, h: r.h * mapping.a };
+      return { ...r, x: r.x + (tie ? tie.right / scale : 0), y: c - (r.h * mapping.a) / 2, h: r.h * mapping.a };
     };
     // Models often place their boxes a little off the letters, the same way
     // for the whole image (shifted, or stretched): measured on every text
     // of the slice and corrected for all of them, bubbles included.
     const ys: { at: number; shift: number }[] = [];
     const xs: { at: number; shift: number }[] = [];
-    for (const f of opts.read ? [] : results[i].bubbles) {
+    for (const f of opts.read || tie ? [] : results[i].bubbles) {
       const b = toPage(f.box);
       if (b.w * scale < 6 || b.h * scale < 4) continue;
       const snapped = snapToText(px, { x: b.x * scale, y: b.y * scale, w: b.w * scale, h: b.h * scale }, { y: 2.5, x: 0.6, minY: h * scale * 0.04 });
@@ -644,7 +663,10 @@ export async function visionPage(
     const typical = ys.length > 0 ? Math.max(...ys.map((p) => Math.abs(shiftY(p.at))), ...xs.map((p) => Math.abs(shiftX(p.at)))) : 0;
     if (typical > 4) logInfo('ocr', `Cadres de l’IA recalés sur le texte (jusqu’à ${Math.round(typical)} px)`, { morceau: i + 1, mesures: ys.length });
     for (const f of results[i].bubbles) {
-      seen.push(rawBox(f.box), toPage(f.box));
+      const place = places.get(f);
+      const centre = place ? toPageBox(place) : toPage(f.box);
+      if (tie) seen.push(centre);
+      else seen.push(rawBox(f.box), centre);
       // A sentence sent back untranslated (the model copied the English): it
       // is translated as text afterwards instead of being taken for a sound
       // effect and left out (a whole page stayed in English).
@@ -653,7 +675,6 @@ export async function visionPage(
       // out): it was dropped silently, stayed in English, and was never
       // proofread nor read again.
       const words = f.text.trim().split(/\s+/).filter((w) => /\p{L}{2,}/u.test(w)).length;
-      const centre = toPage(f.box);
       const inBubble = inRegion(centre.x + centre.w / 2, centre.y + centre.h / 2) !== undefined;
       const notTranslated = !f.translation.trim() || sameText(f.text, f.translation);
       if (notTranslated && !isDrawnEffect(f.text) && !isWatermark(f.text) && (words >= 3 || (words >= 1 && inBubble))) {
@@ -664,9 +685,9 @@ export async function visionPage(
       else if (!f.translation.trim() || sameText(f.text, f.translation)) continue;
       // Nothing to translate in "…?" or "!!": the drawn marks stay as they are.
       if (!/[\p{L}\p{N}]/u.test(f.text)) continue;
-      const box = toPage(f.box);
-      const dy = shiftY(box.y + box.h / 2);
-      const dx = shiftX(box.x + box.w / 2);
+      const box = { ...centre };
+      const dy = place ? 0 : shiftY(box.y + box.h / 2);
+      const dx = place ? 0 : shiftX(box.x + box.w / 2);
       box.y = Math.min(H - box.h, Math.max(0, box.y + dy));
       box.x = Math.min(W - box.w, Math.max(0, box.x + dx));
       // A box wider than the page (it happens) is kept within it.
@@ -715,7 +736,7 @@ export async function visionPage(
       // Website watermarks are not translated, even over a bubble; nor are
       // the credits of the title page ("Artist: Choi TaeYoung" came out as
       // « Artiste : » in another font, the writer's line left in English).
-      if (isWatermark(f.text) || /^\s*(writer|artist|art|story|original(?: story)?|illustrat\w*|translat\w*|editor|proofread\w*)\s*[:：]/i.test(f.text)) continue;
+      if (isWatermark(f.text) || CREDITS.test(f.text)) continue;
       // Chat lines on a drawn screen stay as drawn: too small to letter over.
       if (isScreenChat(f.text)) {
         chat.push(box);
@@ -768,7 +789,45 @@ export async function visionPage(
       }
     return all > 0 && dark / all >= 0.08 && mid / all <= 0.25;
   };
+  // The texts the network sees outside the bubbles found.
+  const drawnTexts = allTexts.filter((s) => !inRegion((s.x + s.w / 2) / scale, (s.y + s.h / 2) / scale));
   const onceOnly = opts.once || opts.known !== undefined || opts.read !== undefined;
+  // Those the model said nothing of are read on the iPhone, which takes a
+  // moment (another image sent to the model took half a minute). One the
+  // model read and placed somewhere else goes to its place.
+  const lang = sourceLanguage(chapter.sourceLang === AUTO ? 'en' : chapter.sourceLang);
+  const onPhone = !onceOnly && px.marks && canReadText() && !lang.vertical ? px.marks : null;
+  if (onPhone && sight) {
+    const at = matchSeen(found.map((t) => ({ box: toPx(t.box), text: t.f.text })), allTexts, px.width);
+    const left = allTexts.filter((s) => {
+      const b = toPageBox(s);
+      if (at.includes(s) || !isWorthReading(s) || s.marks < 3 || b.h > W * 0.4 || seen.some((t) => overlapShare(b, t) > 0.3)) return false;
+      const own = inRegion(b.x + b.w / 2, b.y + b.h / 2);
+      return !own || !found.some((t) => t.region === own);
+    });
+    let more = 0;
+    for (const s of left.sort((a, b) => b.ink - a.ink).slice(0, 10)) {
+      if (signal.aborted) break;
+      const read = await readSeen(px, onPhone, sight, s, [], lang, getSettings().minConfidence);
+      const box = toPageBox(s);
+      const region = inRegion(box.x + box.w / 2, box.y + box.h / 2);
+      if (!read || !isLeftText(read.text, region !== undefined, series)) continue;
+      // (The same words twice on a page are two texts, each at its place.)
+      const lost = found.findIndex((t, i) => !at[i] && similarText(t.f.text, read.text));
+      if (lost >= 0) {
+        if (!found[lost].region) Object.assign(found[lost], { box, region, model: { ...box } });
+        at[lost] = s;
+        continue;
+      }
+      const f: VisionBubble = { box: [(box.y / H) * 1000, (box.x / W) * 1000, ((box.y + box.h) / H) * 1000, ((box.x + box.w) / W) * 1000], text: read.text, translation: '' };
+      found.push({ f, box, region, model: { ...box } });
+      at[found.length - 1] = s;
+      seen.push(box);
+      untranslated.push(f);
+      more++;
+    }
+    if (more > 0) logInfo('ocr', `${more} texte(s) oublié(s) par l’IA, lu(s) par l’iPhone`);
+  }
   const missed = pageBlocks.filter((b) => {
     if (onceOnly || b.h > W * 0.25 || b.w < W * 0.05) return false;
     const cx = b.x + b.w / 2;
@@ -790,7 +849,7 @@ export async function visionPage(
   // model came near: thoughts, a line of narration, a sign it skipped (it is
   // told to leave the drawn sound effects out, and at times leaves more). A
   // whole text only, not a short word that may be such an effect.
-  const bare = onceOnly ? { light: [], big: [] } : findBareText(px);
+  const bare = onceOnly || onPhone ? { light: [], big: [] } : findBareText(px);
   const forgotten = [...bare.light, ...bare.big.filter((b) => !bare.light.some((l) => overlapShare(b, l) > 0.3))]
     .filter((b) => b.marks >= 7 || (b.lines >= 2 && b.marks >= 5))
     .map(toPageBox)
@@ -849,10 +908,18 @@ export async function visionPage(
         return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
       }),
     );
-    const look = (t: Found) => findLetters(px, toPx(t.box), t.f.text, given);
+    // The texts the network sees there: each text read is one of them.
+    const free = found.filter((t) => !t.region);
+    const theirs = new Map<Found, Box>();
+    matchSeen(free.map((t) => ({ box: toPx(t.box), text: t.f.text })), drawnTexts, px.width).forEach((s, i) => s && theirs.set(free[i], s));
+    const look = (t: Found) => {
+      const at = theirs.get(t);
+      const l = at ? findLetters(px, at, t.f.text, given) : null;
+      return l && l.score >= 0.72 ? l : [l, findLetters(px, toPx(t.box), t.f.text, given)].reduce((a, b) => (b && (!a || b.score > a.score) ? b : a), null);
+    };
     const read: { t: Found; l: Letters }[] = [];
-    for (const t of found) {
-      const l = t.region ? null : look(t);
+    for (const t of free) {
+      const l = look(t);
       if (l) read.push({ t, l });
     }
     read.sort((a, b) => b.l.score - a.l.score);
@@ -1622,7 +1689,7 @@ const isStretched = (text: string) => /(\p{L})\1\1/iu.test(text);
 /** A text someone says, thinks or reads, by what the model told of it: not a sound drawn on the artwork. */
 function isSaid(f: { text: string; kind?: Bubble['kind']; sfx?: boolean }): boolean {
   if (f.sfx || isSoundEffect(f.text)) return false;
-  return looksLikeSpeech(f.text) || (f.kind !== undefined && !isStretched(f.text) && !/\p{L}-\p{L}/u.test(f.text));
+  return holdsSpokenWord(f.text) || (f.kind !== undefined && !isStretched(f.text) && !/\p{L}-\p{L}/u.test(f.text));
 }
 
 /**
@@ -1747,8 +1814,9 @@ export function withoutDrawnShouts(bubbles: Bubble[], H: number, said?: Readonly
   const usual = usualFontSize(bubbles.filter((b) => b.area || b.shape), H);
   return bubbles.filter((b) => {
     if (b.area || b.shape || !b.fontSize) return true;
-    // Said by someone (its letters found, not a sound): a shout may be big.
-    if (said?.has(b.id)) return !(usual && b.fontSize > usual * 3);
+    // Said by someone (its letters found, not a sound): a shout may be big,
+    // and one in plain words ("LOOK OUT!") as big as it likes.
+    if (said?.has(b.id)) return !(usual && b.fontSize > usual * (holdsSpokenWord(b.original) ? 8 : 3));
     const words = b.original.replace(/[-‐–—~]+/g, '').trim().split(/\s+/).filter((w) => /\p{L}/u.test(w));
     if (words.length > 2) return true;
     if (isSoundEffect(b.original.replace(/[-‐–—~]+/g, ' '))) return false;
@@ -2488,7 +2556,7 @@ async function processChunk(chunk: Chunk, chapter: Chapter, signal: AbortSignal)
   // takes, for "0 texte(s)".
   let all: Bubble[];
   const vision = visionEnabled();
-  if (!hasLettering(joined)) {
+  if (!hasLettering(joined) && !(await showsLetters(joined, signal))) {
     joined.close();
     const pagesText = first.index === last.index ? `Page ${first.index + 1}` : `Pages ${first.index + 1} à ${last.index + 1}`;
     logInfo('ocr', `${pagesText} : passage sans texte, ${vision ? 'pas envoyé à l’IA' : 'pas lu'}`, { taille: `${W}×${H}`, ms: since(start) });
@@ -2576,6 +2644,21 @@ export function hasLettering(image: DecodedImage): boolean {
     return detectAllBubbles(px).some((r) => maskedCrop(px, r).ink !== null);
   } catch {
     return true;
+  }
+}
+
+/**
+ * Whether the network that finds letters sees a text there: words of an odd
+ * colour or shape on the drawing, which the ways above know nothing of. A
+ * passage they said had no text stayed in English.
+ */
+async function showsLetters(image: DecodedImage, signal: AbortSignal): Promise<boolean> {
+  try {
+    const px = bitmapPixels(image, pageScale(image));
+    const map = await mapLetters(px, undefined, signal);
+    return map !== null && textsSeen(map, px.width, px.height).texts.some((t) => t.marks >= 4);
+  } catch {
+    return false;
   }
 }
 

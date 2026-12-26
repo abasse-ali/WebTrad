@@ -97,6 +97,70 @@ describe('what is behind the letters, drawn again', () => {
     expect(seen).toBe(0);
   });
 
+  it('takes more off a tone than off a soft drawing, when told how much may go', () => {
+    const wider = (hole: Uint8Array, w: number) => hole.map((v, p) => (v || [-1, 1].some((d) => hole[p + d] || hole[p + d * w]) ? 1 : 0));
+    const tone: Paint = (x, y) => (((x % 6) - 2.5) ** 2 + ((y % 6) - 2.5) ** 2 < 5 ? 40 : 245);
+    const sky: Paint = (x, y) => [60 + x * 0.5 + (y % 40 < 6 ? 14 : 0), 90 + y * 0.6, 190];
+    for (const [at, all] of [[tone, true], [sky, false]] as const) {
+      const clean = page(220, 120, at);
+      const hole = word(220, 120, 6);
+      const wide = wider(hole, 220);
+      const px = { ...clean, data: clean.data.slice() };
+      // White letters, with a white outline that was not said to go away.
+      for (let p = 0; p < wide.length; p++) if (wide[p]) for (let k = 0; k < 3; k++) px.data[p * 4 + k] = 255;
+      const out = heal(px, { x: 0, y: 0, w: 220, h: 120 }, hole, wide)!;
+      let left = 0;
+      let n = 0;
+      for (let p = 0; p < wide.length; p++) {
+        if (!wide[p] || hole[p]) continue;
+        n++;
+        if (out.data[p * 4] === 255 && clean.data[p * 4] < 200) left++;
+      }
+      if (all) expect(left / n).toBeLessThan(0.02);
+      else expect(left / n).toBe(1);
+    }
+  });
+
+  it('keeps the border of a panel straight under the letters, whatever is on both sides of it', () => {
+    const inside: Paint = (x, y) => [70 + ((x * 7 + y * 3) % 23), 90 + ((x + y * 5) % 19), 140 + ((x * 3) % 17)];
+    // The paper between two panels, above, below or beside; and where one of
+    // them runs into the other.
+    const level: Paint = (x, y) => (y >= 58 && y < 72 ? 255 : inside(x, y));
+    const upright: Paint = (x, y) => (x >= 98 && x < 110 ? 255 : inside(x, y));
+    const meeting: Paint = (x, y) => (y >= 62 && y < 76 ? 255 : y < 62 && x >= 98 && x < 110 ? 255 : inside(x, y));
+    for (const at of [level, upright, meeting]) {
+      const { out, hole } = left(at);
+      let wrong = 0;
+      let n = 0;
+      for (let p = 0; p < hole.length; p++) {
+        if (!hole[p]) continue;
+        const paper = at(p % 220, Math.floor(p / 220)) === 255;
+        n++;
+        if (paper !== Math.min(out.data[p * 4], out.data[p * 4 + 1]) > 200) wrong++;
+      }
+      expect(wrong / n).toBeLessThan(0.01);
+    }
+  });
+
+  it('knows what is left of a white outline past the border of the paper', () => {
+    const inside: Paint = (x, y) => [30 + ((x * 7 + y * 3) % 23), 90 + ((x + y * 5) % 19), 110 + ((x * 3) % 17)];
+    const at: Paint = (x, y) => (y < 48 ? 255 : inside(x, y));
+    const clean = page(220, 120, at);
+    const hole = word(220, 120);
+    // White all around the letters: right under the paper it was not told from it.
+    const wide = hole.map((_, p) => {
+      for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) if (hole[p + dy * 220 + dx]) return 1;
+      return 0;
+    });
+    const px = { ...clean, data: clean.data.slice() };
+    for (let p = 0; p < wide.length; p++) if (wide[p]) for (let k = 0; k < 3; k++) px.data[p * 4 + k] = hole[p] ? 10 : 255;
+    const known = wide.map((v, p) => (v && (hole[p] || p >= 60 * 220) ? 1 : 0));
+    const out = heal(px, { x: 0, y: 0, w: 220, h: 120 }, known, wide)!;
+    let left = 0;
+    for (let p = 49 * 220; p < 60 * 220; p++) if (wide[p] && !known[p] && out.data[p * 4] > 200) left++;
+    expect(left).toBe(0);
+  });
+
   it('says so when nothing around is known', () => {
     const px = page(30, 20, () => 200);
     expect(heal(px, { x: 0, y: 0, w: 30, h: 20 }, new Uint8Array(600).fill(1))).toBeNull();
