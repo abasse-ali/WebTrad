@@ -124,7 +124,8 @@ export function writtenOut(text: string, lang: string): string {
   let t = rules.length > 0 ? romanNumbers(wholeNumbers(text)) : text;
   for (const [re, said] of rules) t = t.replace(re, said);
   // A stretched cry ("NOOOOOOON"): three letters are enough, voices stumble over more.
-  return t.replace(/(\p{L})\1{3,}/giu, '$1$1$1').replace(/\s+/g, ' ').trim();
+  // (As they are written: "Aaaaah" is "Aaah"; "AAAh" was said letter by letter.)
+  return t.replace(/(\p{L})\1{3,}/giu, (cry) => cry.slice(0, 3)).replace(/\s+/g, ' ').trim();
 }
 
 // --- as it is spoken ---------------------------------------------------------------

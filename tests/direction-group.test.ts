@@ -116,6 +116,20 @@ describe('pages told by their texts to an AI that reads no image', () => {
     expect(out.direction?.missed).toBeUndefined();
   });
 
+  it('an answer cut again and again is asked for the rest of it, as long as some comes', async () => {
+    const p = page('p1', Array.from({ length: 12 }, (_, i) => (i % 2 ? `Oui, ${i}.` : `Rex, ${i} ?`)));
+    const sizes: number[] = [];
+    // Six of twelve, then two at a time.
+    reply = (text, n) => {
+      sizes.push(lines(text, () => ({})).length);
+      return { lines: lines(text, (l, id) => (id > (n === 1 ? 6 : 2) ? undefined : /Rex/.test(l) ? { speaker: 'Mira' } : { speaker: 'Rex' })) };
+    };
+    const out = await ensureDirection(p, chapter);
+    expect(sizes).toEqual([12, 6, 4, 2]);
+    expect(out.bubbles.every((b) => b.speaker)).toBe(true);
+    expect(out.direction?.missed).toBeUndefined();
+  });
+
   it('a long page is told part by part, from the text it is read from', async () => {
     const p = page('p1', Array.from({ length: 26 }, (_, i) => (i % 2 ? `Oui, ${i}.` : `Rex, ${i} ?`)));
     const parts: Page[] = [];
@@ -129,6 +143,28 @@ describe('pages told by their texts to an AI that reads no image', () => {
     expect(Object.keys(out.direction!.lines)).toHaveLength(26);
     expect(out.bubbles.every((b) => b.speaker)).toBe(true);
     expect(out.bubbles.filter((b) => b.speaker === 'Mira')).toHaveLength(13);
+  });
+
+  it('read from the middle, the end and the start of a page are not told in one conversation', async () => {
+    const p = page('p1', Array.from({ length: 16 }, (_, i) => (i % 2 ? `Oui, ${i}.` : `Rex, ${i} ?`)));
+    await ensureDirection(p, chapter, undefined, { soon: true, from: p.bubbles[13].id });
+    const told = asked.map((a) => [...a.text.split('Texts:\n')[1].split('\n\nLines just after')[0].matchAll(/(?:Rex|Oui), (\d+)/g)].map((m) => Number(m[1])));
+    expect(told[0]).toEqual([12, 13, 14, 15]);
+    // The rest from its top, in order.
+    expect(told.slice(1).flat()).toEqual(Array.from({ length: 12 }, (_, i) => i));
+    expect(saved.get('p1')!.bubbles.every((b) => b.speaker)).toBe(true);
+  });
+
+  it('a page only half answered with the one before it waits for its turn', async () => {
+    const pages = [page('p1', ['Rex ?', 'Hein ?']), page('p2', ['Rex, ici.', 'Oui.', 'Rex !', 'Quoi ?', 'Rex !!', 'J’arrive.'])];
+    // The answer stops in the middle, then there is none for the rest.
+    reply = (text, n) => ({ lines: lines(text, (l, id) => ((n === 1 && id > 4) || n === 2 ? undefined : /Rex/.test(l) ? { speaker: 'Mira' } : { speaker: 'Rex' })) });
+    await ensureDirection(pages[0], chapter, undefined, { later: [pages[1]] });
+    expect(saved.get('p1')!.bubbles.map((b) => b.speaker)).toEqual(['Mira', 'Rex']);
+    expect(needsDirection(saved.get('p1')!)).toBe(false);
+    expect(needsDirection(saved.get('p2')!)).toBe(true);
+    await ensureDirection(saved.get('p2')!, chapter);
+    expect(saved.get('p2')!.bubbles.map((b) => b.speaker)).toEqual(['Mira', 'Rex', 'Mira', 'Rex', 'Mira', 'Rex']);
   });
 
   it('what the reader said of a bubble stays, and is told', async () => {
@@ -200,14 +236,18 @@ describe('pages told by their texts to an AI that reads no image', () => {
     const sizes = () => asked.map((a) => lines(a.text, () => ({})).length);
     const ahead = (i: number) => ensureDirection(saved.get(`p${i + 1}`)!, chapter, undefined, { later: pages.slice(i + 1).map((p) => saved.get(p.id)!) });
     await ahead(0);
-    await ahead(4);
-    // All at first, those left out once more; then fewer.
-    expect(sizes()).toEqual([11, 9, 6, 4]);
+    // All at first, then those left out as long as some come; the last ones wait for their turn.
+    expect(sizes()).toEqual([11, 9, 7, 5]);
+    expect([needsDirection(saved.get('p8')!), needsDirection(saved.get('p9')!)]).toEqual([false, true]);
     asked.length = 0;
-    await ahead(12);
-    await ahead(13);
+    // Fewer at once.
+    await ahead(8);
+    expect(sizes()).toEqual([6, 4, 2]);
+    asked.length = 0;
+    await ahead(14);
+    await ahead(15);
     // One page each time, answered in full.
     expect(sizes()).toEqual([1, 1]);
-    expect(saved.get('p14')!.bubbles[0].speaker).toBe('Rex');
+    expect(saved.get('p16')!.bubbles[0].speaker).toBe('Rex');
   });
 });

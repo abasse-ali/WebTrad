@@ -561,7 +561,8 @@ async function directTexts(first: Draft, chapter: Chapter, signal: AbortSignal, 
     const parts =
       drafts.length > 1
         ? [drafts.flatMap((d) => (d === first ? left : d.items).map((b) => ({ d, b })))]
-        : partsOf([...left.slice(from), ...left.slice(0, from)], Math.max(SOON, most)).map((part) => part.map((b) => ({ d: first, b })));
+        : // (Its end and its start are not one conversation: never in one request.)
+          [left.slice(from), left.slice(0, from)].flatMap((some) => partsOf(some, Math.max(SOON, most))).map((part) => part.map((b) => ({ d: first, b })));
     let error: string | undefined;
     for (const [q, part] of parts.entries()) {
       if (part.length === 0) continue;
@@ -572,9 +573,14 @@ async function directTexts(first: Draft, chapter: Chapter, signal: AbortSignal, 
           bearable = part.length > SOON ? SOON : 1;
           logInfo('voix', `L’IA a répondu pour ${part.length - lacking.length} texte(s) sur ${part.length} : ${bearable > 1 ? `${bearable} à la fois` : 'une page à la fois'} maintenant`);
         }
-        // Lines it left out (its answer was cut): asked once more, alone.
-        if (lacking.length > 0 && lacking.length < part.length) lacking = await ask(lacking);
-        if (lacking.length * 2 >= part.length) throw new Error('réponse sans aucune réplique');
+        if (lacking.length === part.length) throw new Error('réponse sans aucune réplique');
+        // Lines it left out (its answer was cut): asked again, alone, as long as it answers for some.
+        for (let more = 0; more < 3 && lacking.length > 0; more++) {
+          const still = await ask(lacking);
+          if (still.length === lacking.length) break;
+          lacking = still;
+        }
+        if (lacking.length > 2 || lacking.length * 2 >= part.length) throw new Error('réponse incomplète');
         // One or two it will not speak of: said by someone, as they are.
         for (const { d, b } of lacking) d.found.set(b.id, {});
       } catch (err) {
@@ -583,9 +589,9 @@ async function directTexts(first: Draft, chapter: Chapter, signal: AbortSignal, 
       }
       if (q < parts.length - 1) await tell(first, around);
     }
-    // The pages told with it, those the AI answered for: the others wait for their turn.
+    // The pages told with it, those the AI answered for wholly: the others wait for their turn.
     for (const d of drafts.slice(1)) {
-      if (d.items.length > 0 && !d.items.some((b) => d.found.has(b.id))) continue;
+      if (!d.items.every((b) => d.found.has(b.id))) continue;
       const done = await save(d, chapter);
       around.onPart?.(done);
     }

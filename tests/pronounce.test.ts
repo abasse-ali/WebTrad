@@ -54,6 +54,7 @@ describe('the short forms of games, said in full', () => {
   it('a stretched cry is shortened', () => {
     expect(fr('NOOOOOOOON !!!')).toBe('Nooon !!!');
     expect(fr('AAAAAH')).toBe('Aaah');
+    expect(fr('Aaaaaaaah ! Nooooon !')).toBe('Aaah ! Nooon !');
   });
 
   it('in English, and other languages left as they are', () => {
