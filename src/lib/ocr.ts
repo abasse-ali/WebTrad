@@ -23,7 +23,7 @@ import {
   type Pixels,
 } from './imageproc';
 import { sourceLanguage, type SourceLanguage } from './languages';
-import { textsSeen, type SeenText } from './lettering';
+import { isOnlyOutline, isWorthReading, textsSeen, type SeenText } from './lettering';
 import { mapLetters, type LetterMap } from './nets';
 import { recogniseNatively, type OcrResult } from './nativeocr';
 import {
@@ -34,6 +34,7 @@ import {
   guessLatinLanguage,
   isLatin,
   isLikelyLettering,
+  isLeftText,
   isMeaningful,
   isNoiseBlock,
   trimStrayTokens,
@@ -627,11 +628,15 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
   const px = bitmapPixels(bitmap, scale);
   const found: DetectedText[] = [];
   const claimed: Box[] = [];
-  // Where its letters are, looked for meanwhile.
+  // Where its letters are.
   const letters = lang.vertical ? null : mapLetters(px, undefined, opts.signal);
 
   // 1. Speech bubbles.
-  const regions = detectAllBubbles(px)
+  const shapes = detectAllBubbles(px);
+  const map = await letters;
+  if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  const regions = shapes
+    .filter((r) => !map || !isOnlyOutline(r, map, px.width))
     .sort((a, b) => b.ink - a.ink)
     .slice(0, 60);
   // Narrow pages (720 px webtoons) have lettering only ~9 px tall, below what
@@ -848,17 +853,17 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
   // 3. Each text the network that finds letters sees outside the bubbles, read
   // on its own. (A whole page read at once: small letters, tilted ones, those
   // of a colour close to the drawing were read wrong, or in pieces.)
-  const map = await letters;
-  if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (map) {
     const seen = textsSeen(map, px.width, px.height);
-    const outside = seen.texts.filter((t) => !claimed.some((c) => contains(c, (t.x + t.w / 2) / scale, (t.y + t.h / 2) / scale)));
+    const outside = seen.texts.filter((t) => isWorthReading(t) && !claimed.some((c) => contains(c, (t.x + t.w / 2) / scale, (t.y + t.h / 2) / scale)));
     for (const t of outside.sort((a, b) => b.ink - a.ink).slice(0, MAX_REREADS)) {
       if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const box = { x: t.x / scale, y: t.y / scale, w: t.w / scale, h: t.h / scale };
       const was = found.filter((f, i) => i >= inBubbles && Math.max(shared(f.box, box), shared(box, f.box)) > 0.35);
+      // (A word or two of a longer text, set apart: that one is right.)
+      if (was.some((f) => shared(box, f.box) > 0.7 && shared(f.box, box) < 0.4)) continue;
       const res = await readSeen(px, map, t, was, lang, opts.minConfidence);
-      if (!res) continue;
+      if (!res || (was.length === 0 && lang.code === 'en' && !isLeftText(res.text, false))) continue;
       for (const f of was) found.splice(found.indexOf(f), 1);
       const fontSize = t.letter / 0.72 / scale;
       const rotation = Math.abs(t.angle) >= 2.5 ? t.angle : undefined;
@@ -950,6 +955,8 @@ export async function readSeen(px: Pixels, map: LetterMap, t: SeenText, was: { t
   const before = was.map((f) => lettersIn(f.text, rules)).join('');
   const readings: { letters: string; res: RecognizedText }[] = [];
   for (const shown of ['page', 'plain', 'letters'] as const) {
+    // (Nothing at all twice over: leaves, windows, a far crowd.)
+    if (shown === 'letters' && !before && readings.length === 0) return null;
     const res = await recognizeBlock(cutOut(px, map, t, shown), lang, false, minConfidence, 1, 0, 0, true);
     if (!res || res.vertical || (plausibility(res.text, rules) < 0.75 && !isLikelyLettering(res.text))) continue;
     const letters = lettersIn(res.text, rules);

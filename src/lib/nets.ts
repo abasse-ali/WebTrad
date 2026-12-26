@@ -247,17 +247,45 @@ async function mapOf(px: Pixels, areas?: Box[], signal?: AbortSignal): Promise<L
     return map && { letters: bigger(map.letters, small.width, small.height, px.width, px.height), all: bigger(map.all, small.width, small.height, px.width, px.height) };
 }
 
+/** How far around the place redrawn the network looks at the drawing. */
+const AROUND = 32;
+
 /**
- * A piece of a page with its `hole` (1: drawn anew) filled with what may have
- * been under the letters. `sure`: how sure it is that each pixel was drawn
- * with letters. Its sides are multiples of `STEP`. Null when the device
- * cannot run the network, or when it fails.
+ * The place `box` of a page with its `hole` (1: drawn anew) filled with what
+ * may have been under the letters. Null when the letters of the page were not
+ * looked for by the network that finds them, or when the device cannot run
+ * this one.
  */
-export async function redraw(piece: Pixels, sure: Uint8Array, hole: Uint8Array): Promise<Pixels | null> {
+export async function redraw(px: Pixels, box: Box, hole: Uint8Array): Promise<Pixels | null> {
+  const sureOf = px.marks?.all;
+  if (!sureOf) return null;
+  const up = (n: number) => Math.ceil(n / STEP) * STEP;
+  const w = up(box.w + AROUND * 2);
+  const h = up(box.h + AROUND * 2);
+  const x0 = Math.max(0, Math.min(px.width - w, box.x - ((w - box.w) >> 1)));
+  const y0 = Math.max(0, Math.min(px.height - h, box.y - ((h - box.h) >> 1)));
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  const sure = new Uint8Array(w * h);
+  const open = new Uint8Array(w * h);
+  for (let y = 0, p = 0; y < h; y++)
+    for (let x = 0; x < w; x++, p++) {
+      // (Past the sides of the page, its last pixels go on.)
+      const from = Math.min(px.height - 1, y0 + y) * px.width + Math.min(px.width - 1, x0 + x);
+      for (let k = 0; k < 4; k++) rgba[p * 4 + k] = px.data[from * 4 + k];
+      sure[p] = sureOf[from];
+      const u = x0 + x - box.x;
+      const v = y0 + y - box.y;
+      if (u >= 0 && v >= 0 && u < box.w && v < box.h) open[p] = hole[v * box.w + u];
+    }
   return using(async () => {
     const r = await runnerFor('hand');
     if (!r) return null;
-    const [data] = await r.run({ rgba: piece.data, sure, hole, w: piece.width, h: piece.height });
-    return { data: data as Uint8ClampedArray, width: piece.width, height: piece.height };
+    const [data] = await r.run({ rgba, sure, hole: open, w, h });
+    const out = new Uint8ClampedArray(box.w * box.h * 4);
+    for (let y = 0; y < box.h; y++) {
+      const from = ((box.y - y0 + y) * w + box.x - x0) * 4;
+      out.set(data.subarray(from, from + box.w * 4), y * box.w * 4);
+    }
+    return { data: out, width: box.w, height: box.h };
   });
 }

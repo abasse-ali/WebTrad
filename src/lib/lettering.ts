@@ -229,13 +229,36 @@ export function textsSeen(map: LetterMap, W: number, H: number): Seen {
   return { texts: out.sort((a, b) => a.y - b.y || a.x - b.x), ids, width: W, height: H };
 }
 
+/** Whether a text seen is worth reading on its own: not a dot, a comma or a speck of the drawing. */
+export const isWorthReading = (t: SeenText): boolean => (t.marks >= 3 ? t.letter >= 7 : t.marks === 2 && t.letter >= 11 && t.w >= t.letter * 1.1);
+
 /**
- * Which text seen on the page each text read is, from where its box was said
- * to be, how many letters it has and how tall they would be in that box: a
- * reader says well what is written, and only roughly where.
+ * Whether a shape taken for a bubble is only the thick outline drawn around
+ * the letters of a text: nearly all of it was drawn with them.
  */
-export function matchSeen(read: readonly { box: Box; text: string }[], seen: readonly SeenText[], W: number): (SeenText | undefined)[] {
-  const pairs: { i: number; j: number; score: number }[] = [];
+export function isOnlyOutline(r: Box & { spans: Int32Array }, map: LetterMap, W: number): boolean {
+  let n = 0;
+  let drawn = 0;
+  for (let y = 0; y < r.h; y++) {
+    const from = r.spans[y * 2];
+    if (from < 0) continue;
+    for (let x = from, p = (r.y + y) * W + from; x <= r.spans[y * 2 + 1]; x++, p++) {
+      n++;
+      if (map.all[p] > 90) drawn++;
+    }
+  }
+  return n > 0 && drawn / n > 0.85;
+}
+
+/** A text read, and roughly where. */
+interface ReadText {
+  box: Box;
+  text: string;
+}
+
+/** How well each text read would be each text seen, wherever they are: as many letters, as wide. */
+function likeness(read: readonly ReadText[], seen: readonly SeenText[]): Float64Array {
+  const out = new Float64Array(read.length * seen.length);
   for (const [i, r] of read.entries()) {
     const signs = [...r.text.replace(/[^\p{L}\p{N}]/gu, '')].length;
     if (signs < 2) continue;
@@ -244,20 +267,103 @@ export function matchSeen(read: readonly { box: Box; text: string }[], seen: rea
       const most = Math.max(s.marks, Math.round(s.long / (s.letter * 0.82)));
       const few = Math.max(1, Math.min(s.marks, most) * 0.8);
       const fits = signs < few ? signs / few : signs > most * 1.15 ? (most * 1.15) / signs : 1;
-      const dx = Math.max(0, Math.abs(s.x + s.w / 2 - r.box.x - r.box.w / 2) - Math.min(s.w, r.box.w) * 0.15) / W;
-      const dy = Math.max(0, Math.abs(s.y + s.h / 2 - r.box.y - r.box.h / 2) - Math.min(s.h, r.box.h) * 0.15) / W;
-      const near = Math.exp(-((dx * dx) / 0.018 + (dy * dy) / 0.012));
-      const wide = Math.min(s.w, r.box.w) / Math.max(s.w, r.box.w);
-      const score = fits * fits * near * (0.6 + 0.4 * wide);
-      if (score > 0.3) pairs.push({ i, j, score });
+      out[i * seen.length + j] = fits * fits * (0.6 + 0.4 * (Math.min(s.w, r.box.w) / Math.max(s.w, r.box.w)));
     }
   }
-  const out = new Array<SeenText | undefined>(read.length).fill(undefined);
-  const taken = new Set<number>();
-  for (const p of pairs.sort((a, b) => b.score - a.score)) {
-    if (out[p.i] || taken.has(p.j)) continue;
-    out[p.i] = seen[p.j];
-    taken.add(p.j);
-  }
   return out;
+}
+
+/** The boxes read moved down by `y → a·y + b` and right by `right`, each tied to the text seen it is most likely, and how sure it all is. */
+function tied(read: readonly ReadText[], seen: readonly SeenText[], like: Float64Array, W: number, a = 1, b = 0, right = 0): { at: number[]; sure: number } {
+  const pairs: { i: number; j: number; score: number }[] = [];
+  for (const [i, { box }] of read.entries())
+    for (const [j, s] of seen.entries()) {
+      const alike = like[i * seen.length + j];
+      if (alike <= 0.3) continue;
+      const dx = Math.max(0, Math.abs(s.x + s.w / 2 - box.x - box.w / 2 - right) - Math.min(s.w, box.w) * 0.15) / W;
+      const dy = Math.max(0, Math.abs(s.y + s.h / 2 - a * (box.y + box.h / 2) - b) - Math.min(s.h, box.h) * 0.15) / W;
+      const score = alike * Math.exp(-((dx * dx) / 0.018 + (dy * dy) / 0.012));
+      if (score > 0.3) pairs.push({ i, j, score });
+    }
+  const at = new Array<number>(read.length).fill(-1);
+  const taken = new Set<number>();
+  let sure = 0;
+  for (const p of pairs.sort((p, q) => q.score - p.score)) {
+    if (at[p.i] >= 0 || taken.has(p.j)) continue;
+    at[p.i] = p.j;
+    taken.add(p.j);
+    sure += p.score;
+  }
+  return { at, sure };
+}
+
+/**
+ * Which text seen on the page each text read is, from where its box was said
+ * to be, how many letters it has and how wide that box is: a reader says well
+ * what is written, and only roughly where.
+ */
+export function matchSeen(read: readonly ReadText[], seen: readonly SeenText[], W: number): (SeenText | undefined)[] {
+  return tied(read, seen, likeness(read, seen), W).at.map((j) => (j < 0 ? undefined : seen[j]));
+}
+
+/** Where the boxes of a model go: `y → a·y + b`, `right` pixels to the right, and the text seen each of its texts is. */
+export interface Tied {
+  a: number;
+  b: number;
+  right: number;
+  at: (SeenText | undefined)[];
+}
+
+/**
+ * The same for the texts a model read on one image. All its boxes may be off
+ * the same way: shifted, or squeezed and stretched (it takes a tall image for
+ * a shorter one). The way that ties its texts best to those seen, if it does
+ * so clearly better than the boxes as they are.
+ */
+export function tieTexts(read: readonly ReadText[], seen: readonly SeenText[], W: number, bounds: { top: number; bottom: number }): Tied {
+  const like = likeness(read, seen);
+  const asGiven = tied(read, seen, like, W);
+  let best = { a: 1, b: 0, right: 0, ...asGiven };
+  const cy = (b: Box) => b.y + b.h / 2;
+  const cx = (b: Box) => b.x + b.w / 2;
+  // Every text likely to be one of the longest texts read, not too far to its side.
+  const likely = read
+    .map((r, i) => ({ r, i }))
+    .sort((p, q) => q.r.text.length - p.r.text.length)
+    .slice(0, 12)
+    .flatMap(({ r, i }) =>
+      seen
+        .map((s, j) => ({ i, j, r, s, alike: like[i * seen.length + j] }))
+        .filter((p) => p.alike > 0.6 && Math.abs(cx(p.s) - cx(r.box)) < W * 0.2)
+        .sort((p, q) => q.alike - p.alike)
+        .slice(0, 4),
+    );
+  const margin = (bounds.bottom - bounds.top) * 0.03;
+  const consider = (a: number, b: number) => {
+    if (!(a >= 0.5 && a <= 2) || read.some((r) => a * cy(r.box) + b < bounds.top - margin || a * cy(r.box) + b > bounds.bottom + margin)) return;
+    const t = tied(read, seen, like, W, a, b);
+    if (t.sure > best.sure + 1e-6) best = { a, b, right: 0, ...t };
+  };
+  if (asGiven.sure < read.length * 0.9)
+    for (const [k, p] of likely.entries()) {
+      consider(1, cy(p.s) - cy(p.r.box));
+      for (const q of likely.slice(k + 1)) {
+        const from = cy(p.r.box) - cy(q.r.box);
+        if (p.i === q.i || p.j === q.j || Math.abs(from) < W * 0.1) continue;
+        const a = (cy(p.s) - cy(q.s)) / from;
+        consider(a, cy(p.s) - a * cy(p.r.box));
+      }
+    }
+  const tiedBy = (t: { at: number[] }) => t.at.filter((j) => j >= 0).length;
+  // A coincidence of two texts is no proof.
+  if (tiedBy(best) < Math.max(3, tiedBy(asGiven) + 1) || best.sure < asGiven.sure + 0.8) best = { a: 1, b: 0, right: 0, ...asGiven };
+  // What is left of a shift, the same for all of them.
+  const off = best.at.flatMap((j, i) => (j < 0 ? [] : [{ x: cx(seen[j]) - cx(read[i].box), y: cy(seen[j]) - best.a * cy(read[i].box) - best.b }]));
+  if (off.length >= 2) {
+    const right = middle(off.map((o) => o.x));
+    const b = best.b + middle(off.map((o) => o.y));
+    const t = tied(read, seen, like, W, best.a, b, right);
+    if (t.sure >= best.sure) best = { a: best.a, b, right, ...t };
+  }
+  return { a: best.a, b: best.b, right: best.right, at: best.at.map((j) => (j < 0 ? undefined : seen[j])) };
 }

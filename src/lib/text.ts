@@ -697,6 +697,23 @@ export function isSoundEffect(text: string): boolean {
   return /^\p{L}+$/u.test(joined) && isKnown(joined);
 }
 
+/** The credits of a title page ("Artist: …"). */
+export const CREDITS = /^\s*(writer|artist|art|story|original(?: story)?|illustrat\w*|translat\w*|editor|proofread\w*)\s*[:：]/i;
+
+/**
+ * Whether an English text found on a page that nothing else tells of (the AI
+ * left it out, or the page read as a whole did not hold it) is one to
+ * translate: said, thought, told or written there, not a noise drawn on the
+ * artwork ("Schil", read for "SCHH!") nor a site's name.
+ */
+export function isLeftText(text: string, inBubble: boolean, series = ''): boolean {
+  if (isSoundEffect(text) || isWatermark(text) || isScreenChat(text) || CREDITS.test(text)) return false;
+  if (inBubble) return /\p{L}.*\p{L}/u.test(text);
+  if (isSeriesTitle(text, series)) return false;
+  if (holdsSpokenWord(text)) return true;
+  return !isDrawnEffect(text) && text.split(/\s+/).filter((w) => /\p{L}{2}/u.test(w)).length >= 3;
+}
+
 /** Symbols that lettering uses (hearts, notes, stars): kept in a translation. */
 const LETTERING_SYMBOLS = /[♡♥❤♪♫☆★]/u;
 

@@ -23,6 +23,7 @@ const key = (t) => t.toUpperCase().replace(/[^A-Z0-9]/g, '');
 const sum = { said: 0, saidOk: 0, saidOff: 0, left: 0, back: 0, wrong: 0, extra: 0, blank: 0, ms: 0 };
 const all = [];
 for (const [n, name] of names.entries()) {
+  if (process.env.ONLY && !process.env.ONLY.split(",").includes(name)) continue;
   const texts = JSON.parse(await readFile(`${dir}/${name}.json`, 'utf8'));
   const res = await page.evaluate(async ([name, texts, n, noise, share]) => {
     const [pipeline, settings, layout] = await Promise.all([import('/src/lib/pipeline.ts'), import('/src/lib/settings.ts'), import('/src/lib/layout.ts')]);
