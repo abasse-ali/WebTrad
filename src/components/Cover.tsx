@@ -8,6 +8,11 @@ export function Cover({ src, name, lazy }: { src?: string; name: string; lazy?: 
   );
 }
 
+/** A character's label shown as a name: a description of theirs too starts with a capital ("Homme masqué"). */
+export function asName(label: string): string {
+  return label.replace(/^\p{L}/u, (c) => c.toLocaleUpperCase());
+}
+
 /** The first letter of a name, in capitals. */
 export function initial(name: string): string {
   return [...name.trim()][0]?.toLocaleUpperCase() ?? '?';

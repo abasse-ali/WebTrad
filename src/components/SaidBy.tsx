@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useT } from '../i18n';
 import { NARRATOR, castOf, genderOfLabel, isNarrator, rememberSpeakers, roleOf } from '../lib/cast';
 import type { Bubble, Chapter } from '../lib/types';
+import { asName } from './Cover';
 
 /** What the reader says of a bubble: who says it. */
 export type SaidTo = Pick<Bubble, 'speaker' | 'gender' | 'kind' | 'told' | 'chorus'>;
@@ -57,10 +58,10 @@ export function SaidBy({ chapter, bubble, onChange }: { chapter: Chapter } & Sai
         }}
       >
         <option value={NARRATOR}>{t('reader.voice.narrator')}</option>
-        {!known && <option value={role.key}>{role.label}</option>}
+        {!known && <option value={role.key}>{asName(role.label ?? role.key)}</option>}
         {members.map((m) => (
           <option key={m.key} value={m.key}>
-            {m.label}
+            {asName(m.label)}
           </option>
         ))}
         {role.key === '?' && <option value="?">{t('reader.voice.someone')}</option>}

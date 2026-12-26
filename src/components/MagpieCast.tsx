@@ -5,7 +5,7 @@ import { NARRATOR, magpieSample, magpieSpeakerOf } from '../lib/dub';
 import { SPEAKER_GENDER, speakersFor, type MagpieVoices } from '../lib/magpie';
 import { decode, playEffect, unlockStage } from '../lib/stage';
 import type { Chapter } from '../lib/types';
-import { initial } from './Cover';
+import { asName, initial } from './Cover';
 import { Icon } from './Icon';
 import { SaidLine, type SaidNow } from './SaidBy';
 import { Sheet } from './Sheet';
@@ -83,7 +83,7 @@ export function MagpieCast({ chapter, said, onClose, onPause }: { chapter: Chapt
               {m.key === NARRATOR ? <Icon name="book" size={18} /> : initial(m.label)}
             </span>
             <span className="cast-name" title={m.label}>
-              {m.key === NARRATOR ? t('reader.voice.narrator') : m.label}
+              {m.key === NARRATOR ? t('reader.voice.narrator') : asName(m.label)}
             </span>
             {m.key !== NARRATOR ? (
               <button

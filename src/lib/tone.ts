@@ -36,6 +36,42 @@ export function freshPitch(member: Pick<CastMember, 'age' | 'voiceDesc'>, taken:
   return Math.round((base + step) * 1000) / 1000;
 }
 
+/** The words of a description of a voice, as French readers are shown them. */
+const SOUNDS_FR: [said: RegExp, fr: string][] = [
+  [/\b(?:calm|composed|steady|measured|serene|quiet)\b/i, 'calme'],
+  [/\b(?:warm|kind|fatherly|motherly|friendly)\b/i, 'chaleureuse'],
+  [/\b(?:soft|gentle|delicate)\b/i, 'douce'],
+  [/\b(?:cold|cool|icy|distant)\b/i, 'froide'],
+  [/\b(?:rough|gravelly|gruff|husky|hoarse|raspy)\b/i, 'rauque'],
+  [/\b(?:deep|low|booming|bass)\b/i, 'grave'],
+  [/\b(?:energetic|lively|loud|cheerful|playful|hot-blooded)\b/i, 'énergique'],
+  [/\b(?:clear|bright|high|high-pitched)\b/i, 'claire'],
+  [/\b(?:tired|weary|sleepy)\b/i, 'fatiguée'],
+  [/\bexpressive\b/i, 'expressive'],
+];
+
+/** Who speaks at an age, in French: a man, a woman, or not known. */
+const WHO_FR: [age: RegExp, male: string, female: string, unknown: string][] = [
+  [/^(?:child|kid|baby|enfant)/i, 'garçon', 'petite fille', 'enfant'],
+  [/^(?:teen|ado)/i, 'adolescent', 'adolescente', 'ado'],
+  [/^(?:young|jeune)/i, 'jeune homme', 'jeune femme', 'jeune adulte'],
+  [/^(?:old|elder|senior|vieu|vieille|âgé)/i, 'homme âgé', 'femme âgée', 'personne âgée'],
+  [/^/, 'homme', 'femme', ''],
+];
+
+/**
+ * How a character sounds, as the reader is shown it. The description voices
+ * are matched with is in English: French readers get the age, the gender and
+ * the one or two words that say most ("jeune homme, voix calme et grave").
+ */
+export function soundsLike(m: Pick<CastMember, 'age' | 'gender' | 'voiceDesc'>, lang: 'fr' | 'en'): string | undefined {
+  if (lang === 'en' || !m.voiceDesc) return m.voiceDesc;
+  const [, male, female, unknown] = WHO_FR.find(([age]) => age.test(m.age ?? ''))!;
+  const who = m.gender === 'male' ? male : m.gender === 'female' ? female : unknown;
+  const how = SOUNDS_FR.filter(([said]) => said.test(m.voiceDesc!)).slice(0, 2).map(([, fr]) => fr);
+  return [who, how.length > 0 ? `voix ${how.join(' et ')}` : ''].filter(Boolean).join(', ') || undefined;
+}
+
 /** How the voice of a line's speaker is, against the voice they share. */
 export function toneOf(title: string, b: Said): Tone {
   if (getSettings().voiceTones === false) return PLAIN;

@@ -47,7 +47,7 @@ import {
   voicesFor,
   type VoiceInfo,
 } from '../lib/voices';
-import { initial } from './Cover';
+import { asName, initial } from './Cover';
 import { Icon } from './Icon';
 import { Range } from './Range';
 import { SaidLine, type SaidNow } from './SaidBy';
@@ -981,7 +981,7 @@ export function ReadAloud({ chapter, pages, fromStart = false, onClose }: { chap
             : t('reader.voice.narrator')
     : null;
   // A bubble with several tails: everyone saying it.
-  const who = now && one ? [one, ...(now.bubble.chorus ?? []).map(nameOf)].join(' & ') : one;
+  const who = now && one ? [one, ...(now.bubble.chorus ?? []).map(nameOf)].map(asName).join(' & ') : one;
 
   const label = who ?? t('reader.voice.on');
 
@@ -1187,7 +1187,7 @@ function CastDialog({
               {initial(m.label)}
             </span>
             <span className="cast-name" title={m.label}>
-              {m.label}
+              {asName(m.label)}
             </span>
             <button
               className="chip"

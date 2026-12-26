@@ -1373,9 +1373,15 @@ function tight(s: string): string {
   return s.replace(/ (?=[:;!?»%](?:\s|$|[.,)]))/g, '\u00a0').replace(/« /g, '«\u00a0');
 }
 
+/** What "de" loses its e before, in names and descriptions ("Voix d’Irène", "Voix d’homme masqué"; but "de Huroi"). */
+const ELIDES = /^(?:[aeiouàâéèêëîïôùûü]|h(?:omme|abitante?|ôte|ôtesse|umaine?|éroïne|erboriste)(?![a-zà-ü]))/i;
+
 export function translate(lang: 'fr' | 'en', key: MessageKey, vars?: Record<string, string | number>): string {
   let s: string = dictionaries[lang][key] ?? fr[key] ?? key;
-  if (lang === 'fr') s = tight(s);
+  if (lang === 'fr') {
+    s = tight(s);
+    if (vars) s = s.replace(/\bde \{(\w+)\}/g, (all, k: string) => (ELIDES.test(String(vars[k] ?? '')) ? `d’{${k}}` : all));
+  }
   // "{n|page|pages}": the first for one (in French, none too), the second for more.
   s = s.replace(/\{(\w+)\|([^|{}]*)\|([^{}]*)\}/g, (_, k: string, one: string, many: string) => {
     const n = Number(vars?.[k]);

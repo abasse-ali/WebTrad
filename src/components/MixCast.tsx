@@ -8,9 +8,10 @@ import { googleVoiceOf, groupOf, nativeSpeakers, naturalVoices } from '../lib/mi
 import { getSettings, updateSettings } from '../lib/settings';
 import { ownReference, setVoiceReference, sheetReference } from '../lib/sheets';
 import { decode, playEffect, unlockStage } from '../lib/stage';
+import { soundsLike } from '../lib/tone';
 import type { Chapter } from '../lib/types';
 import { loadVoices, speak, stopSpeaking, voicesFor, type VoiceInfo } from '../lib/voices';
-import { initial } from './Cover';
+import { asName, initial } from './Cover';
 import { VoicePicker } from './ElevenCast';
 import { Icon } from './Icon';
 import { SaidLine, type SaidNow } from './SaidBy';
@@ -199,13 +200,13 @@ export function MixCast({ chapter, said, onClose, onPause }: { chapter: Chapter;
                       >
                         <option value="">
                           {t('mix.hero.auto')}
-                          {hero && !members.some((m) => m.hero) ? ` (${members.find((m) => m.key === hero)?.label ?? hero.replace(/^./u, (c) => c.toLocaleUpperCase())})` : ''}
+                          {hero && !members.some((m) => m.hero) ? ` (${members.find((m) => m.key === hero)?.label ?? asName(hero)})` : ''}
                         </option>
                         {members
                           .filter((m) => m.key !== NARRATOR)
                           .map((m) => (
                             <option key={m.key} value={m.key}>
-                              {m.label}
+                              {asName(m.label)}
                             </option>
                           ))}
                       </select>
@@ -272,8 +273,8 @@ export function MixCast({ chapter, said, onClose, onPause }: { chapter: Chapter;
                   {m.key === NARRATOR ? <Icon name="book" size={18} /> : initial(m.label)}
                 </span>
                 <span className="cast-name" title={m.label}>
-                  {nameOf(m)}
-                  {m.voiceDesc && <small className="muted cast-desc">{m.voiceDesc}</small>}
+                  {asName(nameOf(m))}
+                  {m.voiceDesc && <small className="muted cast-desc">{soundsLike(m, getSettings().uiLang)}</small>}
                 </span>
                 {m.key !== NARRATOR ? (
                   <button
@@ -324,7 +325,7 @@ export function MixCast({ chapter, said, onClose, onPause }: { chapter: Chapter;
       </Sheet>
 
       {picking && !elevenOpen && (
-        <Sheet title={t('eleven.pick.title', { name: nameOf(picking) })} subtitle={picking.voiceDesc} onClose={() => setPicking(null)}>
+        <Sheet title={t('eleven.pick.title', { name: nameOf(picking) })} subtitle={soundsLike(picking, getSettings().uiLang)} onClose={() => setPicking(null)}>
             {picking.key !== NARRATOR && members.length > 2 && (
               <div className="field">
                 <span>{t('mix.same')}</span>
@@ -335,7 +336,7 @@ export function MixCast({ chapter, said, onClose, onPause }: { chapter: Chapter;
                       .filter((m) => m.key !== NARRATOR && m.key !== picking.key)
                       .map((m) => (
                         <option key={m.key} value={m.key}>
-                          {m.label}
+                          {asName(m.label)}
                         </option>
                       ))}
                   </select>
