@@ -327,30 +327,36 @@ async function patchPageOnce(id: string, patch: Partial<Page>): Promise<Page | u
 export const INTERRUPTED = 'INTERRUPTED';
 
 /**
- * Pages left in "ocr" / "translating" belong to a job that died with its
- * tab (reload, phone locked, browser killed in the background): nothing is
- * working on them any more. Puts them back in the queue and returns the
- * chapters that were interrupted.
- *
  * A page that was in flight at two deaths in a row is probably what kills
  * the tab (image too heavy for the device): it is set aside as an error so
  * resuming the chapter cannot loop on it.
  */
-export async function resetStalePages(): Promise<string[]> {
+function putBack(page: StoredPage): StoredPage | undefined {
+  if (page.status !== 'ocr' && page.status !== 'translating') return undefined;
+  const stalled = (page.stalled ?? 0) + 1;
+  const rev = (page.rev ?? 0) + 1;
+  return stalled >= 2 ? { ...page, status: 'error', error: INTERRUPTED, stalled: 0, rev } : { ...page, status: 'pending', stalled, rev };
+}
+
+/**
+ * Pages left in "ocr" / "translating" belong to a job that died with its
+ * tab (reload, phone locked, browser killed in the background): nothing is
+ * working on them any more. Puts them back in the queue and returns the
+ * chapters that were interrupted. `among`: the chapters to look at, all of
+ * them (images included) when it is not known which were being worked on.
+ */
+export async function resetStalePages(among?: string[]): Promise<string[]> {
   const database = await db();
   const tx = database.transaction('pages', 'readwrite');
   const interrupted = new Set<string>();
-  for (let cursor = await tx.store.openCursor(); cursor; cursor = await cursor.continue()) {
-    const page = cursor.value;
-    if (page.status !== 'ocr' && page.status !== 'translating') continue;
-    const stalled = (page.stalled ?? 0) + 1;
-    const next: StoredPage =
-      stalled >= 2
-        ? { ...page, status: 'error', error: INTERRUPTED, stalled: 0, rev: (page.rev ?? 0) + 1 }
-        : { ...page, status: 'pending', stalled, rev: (page.rev ?? 0) + 1 };
-    await cursor.update(next);
-    interrupted.add(page.chapterId);
-  }
+  const { store } = tx;
+  for (const range of among ?? [undefined])
+    for (let cursor = await (range === undefined ? store.openCursor() : store.index('chapterId').openCursor(range)); cursor; cursor = await cursor.continue()) {
+      const next = putBack(cursor.value);
+      if (!next) continue;
+      await cursor.update(next);
+      interrupted.add(next.chapterId);
+    }
   await tx.done;
   interrupted.forEach((id) => (standing.delete(id), emit(id)));
   return [...interrupted];

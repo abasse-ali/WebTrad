@@ -21,6 +21,7 @@ import { replaceGone } from './translate/imagereader';
 import { CONTENT_REFUSED, forgetProofModel, isDailyQuota, isImagesOut, isModelGone, lastRateLimitAt, llmEngine, noteSilent, proofModelFor, proofreadTexts, type VisionBubble } from './translate/llm';
 import { TranslateError } from './translate/types';
 import type { Around, Bubble, Chapter, Page, ProviderId } from './types';
+import { noteUnderWay, underWay } from './underway';
 import { stoppable } from './wait';
 
 // --- job state store ----------------------------------------------------------
@@ -747,7 +748,10 @@ export function resumeInterrupted(): Promise<void> {
     try {
       // Another tab is working: its in-flight pages are not leftovers.
       if (await otherTabIsProcessing()) return;
-      for (const id of await resetStalePages()) {
+      const noted = underWay();
+      const interrupted = await resetStalePages(noted ?? undefined);
+      noteUnderWay(noted ?? [], false);
+      for (const id of interrupted) {
         await refreshStats(id);
         // Only what was still queued: pages in error (the one that may have
         // killed the tab included) wait for the reader to retry them by hand.
@@ -1172,6 +1176,7 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
   setJob(chapterId, { running: true, queued: true, done: 0, failed: 0, total: 0, phase: 'idle', message: undefined, pageIndex: null, device: false, report: undefined });
   const run = ocrQueue.then(async () => {
     setJob(chapterId, { queued: false });
+    noteUnderWay([chapterId], true);
     const chapter = await getChapter(chapterId);
     if (!chapter) {
       // Deleted while it waited its turn.
@@ -1506,6 +1511,9 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
     setJob(chapterId, { running: false, phase: 'idle', message: (err as Error).name === 'AbortError' ? undefined : (err as Error).message });
   });
   runs.set(chapterId, settled);
-  void settled.then(() => runs.get(chapterId) === settled && runs.delete(chapterId));
+  void settled.then(() => {
+    noteUnderWay([chapterId], false);
+    if (runs.get(chapterId) === settled) runs.delete(chapterId);
+  });
   return settled;
 }

@@ -28,8 +28,16 @@ async function read(): Promise<void> {
   listeners.forEach((l) => l());
 }
 
-/** One reading at a time: an older one never lands on a newer one. */
-const readNext = () => (reading = (reading ?? Promise.resolve()).then(read).catch(() => void (changed = null)));
+/** One reading at a time: an older one never lands on a newer one. One that fails is done again a little later. */
+let failed = 0;
+const readNext = (): Promise<void> =>
+  (reading = (reading ?? Promise.resolve())
+    .then(read)
+    .then(() => void (failed = 0))
+    .catch(() => {
+      changed = null;
+      if (++failed < 5) setTimeout(readNext, 400 * failed);
+    }));
 
 function follow(): void {
   if (reading) return;
