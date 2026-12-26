@@ -23,7 +23,7 @@ import {
   type Pixels,
 } from './imageproc';
 import { sourceLanguage, type SourceLanguage } from './languages';
-import { isOnlyOutline, isWorthReading, textsSeen, type SeenText } from './lettering';
+import { isOnlyOutline, isWorthReading, textsSeen, type Seen, type SeenText } from './lettering';
 import { mapLetters, type LetterMap } from './nets';
 import { recogniseNatively, type OcrResult } from './nativeocr';
 import {
@@ -862,7 +862,7 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
       const was = found.filter((f, i) => i >= inBubbles && Math.max(shared(f.box, box), shared(box, f.box)) > 0.35);
       // (A word or two of a longer text, set apart: that one is right.)
       if (was.some((f) => shared(box, f.box) > 0.7 && shared(f.box, box) < 0.4)) continue;
-      const res = await readSeen(px, map, t, was, lang, opts.minConfidence);
+      const res = await readSeen(px, map, seen, t, was, lang, opts.minConfidence);
       if (!res || (was.length === 0 && lang.code === 'en' && !isLeftText(res.text, false))) continue;
       for (const f of was) found.splice(found.indexOf(f), 1);
       const fontSize = t.letter / 0.72 / scale;
@@ -905,18 +905,83 @@ const withoutTwins = (found: DetectedText[]): DetectedText[] => dedupeBlocks(fou
 /** How a text is shown to the reader: as it is on the page, on a plain ground, or its letters alone, black on white. */
 type Shown = 'page' | 'plain' | 'letters';
 
-/** A text the network sees, cut out of the page for the reader: large enough, its lines level. */
-function cutOut(px: Pixels, map: LetterMap, t: SeenText, shown: Shown): HTMLCanvasElement {
+/**
+ * Where a text is cut out of the page: a little around it, and no further than
+ * the letters of another one ("FIRE!!!" was read as part of the "CATAPULTS!"
+ * in the bubble beside it).
+ */
+export function roomOf(t: SeenText, seen: Seen): Box {
   const pad = Math.max(10, Math.round(t.letter * 0.8));
-  const x0 = Math.max(0, t.x - pad);
-  const y0 = Math.max(0, t.y - pad);
-  const w = Math.min(px.width, t.x + t.w + pad) - x0;
-  const h = Math.min(px.height, t.y + t.h + pad) - y0;
+  let x0 = Math.max(0, t.x - pad);
+  let y0 = Math.max(0, t.y - pad);
+  let x1 = Math.min(seen.width, t.x + t.w + pad);
+  let y1 = Math.min(seen.height, t.y + t.h + pad);
+  const own = new Set(t.which);
+  const others = new Map<number, { x0: number; y0: number; x1: number; y1: number }>();
+  for (let y = y0; y < y1; y++)
+    for (let x = x0; x < x1; x++) {
+      const id = seen.ids[y * seen.width + x];
+      if (!id || own.has(id)) continue;
+      const o = others.get(id);
+      if (!o) others.set(id, { x0: x, y0: y, x1: x + 1, y1: y + 1 });
+      else {
+        o.x0 = Math.min(o.x0, x);
+        o.x1 = Math.max(o.x1, x + 1);
+        o.y1 = y + 1;
+      }
+    }
+  for (const o of others.values()) {
+    // (A comma, a speck: no matter.)
+    if (o.x1 - o.x0 < t.letter * 0.3 && o.y1 - o.y0 < t.letter * 0.3) continue;
+    if (o.x1 <= x0 || o.x0 >= x1 || o.y1 <= y0 || o.y0 >= y1) continue;
+    const cuts = [
+      { lost: x1 - o.x0, ok: o.x0 >= t.x + t.w, cut: () => (x1 = o.x0) },
+      { lost: o.x1 - x0, ok: o.x1 <= t.x, cut: () => (x0 = o.x1) },
+      { lost: y1 - o.y0, ok: o.y0 >= t.y + t.h, cut: () => (y1 = o.y0) },
+      { lost: o.y1 - y0, ok: o.y1 <= t.y, cut: () => (y0 = o.y1) },
+    ].filter((c) => c.ok);
+    if (cuts.length > 0) cuts.reduce((a, b) => (b.lost < a.lost ? b : a)).cut();
+  }
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+/** The pixels of a part of the page that are closer to the letters of `t` than to those of other texts. */
+function ownPart(t: SeenText, seen: Seen, { x: x0, y: y0, w, h }: Box): Uint8Array {
+  const own = new Set(t.which);
+  const whose = new Uint8Array(w * h);
+  let edge: number[] = [];
+  for (let y = 0, p = 0; y < h; y++)
+    for (let x = 0; x < w; x++, p++) {
+      const id = seen.ids[(y0 + y) * seen.width + x0 + x];
+      if (!id) continue;
+      whose[p] = own.has(id) ? 1 : 2;
+      edge.push(p);
+    }
+  for (let far = 0; far < t.letter && edge.length > 0; far++) {
+    const next: number[] = [];
+    for (const p of edge) {
+      const x = p % w;
+      for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) {
+        if (q < 0 || q >= whose.length || whose[q]) continue;
+        whose[q] = whose[p];
+        next.push(q);
+      }
+    }
+    edge = next;
+  }
+  return whose.map((v) => (v === 1 ? 1 : 0));
+}
+
+/** A text the network sees, cut out of the page for the reader: large enough, its lines level. */
+function cutOut(px: Pixels, map: LetterMap, seen: Seen, t: SeenText, shown: Shown): HTMLCanvasElement {
+  const room = roomOf(t, seen);
+  const { x: x0, y: y0, w, h } = room;
+  const mine = shown === 'page' ? undefined : ownPart(t, seen, room);
   const data = new Uint8ClampedArray(w * h * 4);
   for (let y = 0; y < h; y++) data.set(px.data.subarray(((y0 + y) * px.width + x0) * 4, ((y0 + y) * px.width + x0 + w) * 4), y * w * 4);
   const lum = (p: number) => data[p * 4] * 0.299 + data[p * 4 + 1] * 0.587 + data[p * 4 + 2] * 0.114;
   const paint = (p: number, v: number) => (data[p * 4] = data[p * 4 + 1] = data[p * 4 + 2] = v);
-  if (shown === 'letters') for (let p = 0; p < w * h; p++) paint(p, 255 - map.letters[(y0 + Math.floor(p / w)) * px.width + x0 + (p % w)]);
+  if (shown === 'letters') for (let p = 0; p < w * h; p++) paint(p, mine![p] ? 255 - map.letters[(y0 + Math.floor(p / w)) * px.width + x0 + (p % w)] : 255);
   if (shown === 'plain') {
     // What is drawn with the letters stays, on a ground far from their colour.
     const on = new Uint8Array(w * h);
@@ -925,6 +990,7 @@ function cutOut(px: Pixels, map: LetterMap, t: SeenText, shown: Shown): HTMLCanv
     for (let y = 0; y < h; y++)
       for (let x = 0; x < w; x++) {
         const p = (y0 + y) * px.width + x0 + x;
+        if (!mine![y * w + x]) continue;
         if (map.letters[p] > 160) {
           sum += lum(y * w + x);
           n++;
@@ -950,20 +1016,22 @@ const lettersIn = (text: string, rules: LangRules) => [...text.normalize('NFKC')
  * reading in ten had a letter wrong, and seldom the same one twice. Null when
  * what was read there is to be kept, or when nothing sure is.
  */
-export async function readSeen(px: Pixels, map: LetterMap, t: SeenText, was: { text: string; confidence: number }[], lang: SourceLanguage, minConfidence: number): Promise<RecognizedText | null> {
+export async function readSeen(px: Pixels, map: LetterMap, seen: Seen, t: SeenText, was: { text: string; confidence: number }[], lang: SourceLanguage, minConfidence: number): Promise<RecognizedText | null> {
   const rules = rulesFor(lang);
   const before = was.map((f) => lettersIn(f.text, rules)).join('');
   const readings: { letters: string; res: RecognizedText }[] = [];
   for (const shown of ['page', 'plain', 'letters'] as const) {
     // (Nothing at all twice over: leaves, windows, a far crowd.)
     if (shown === 'letters' && !before && readings.length === 0) return null;
-    const res = await recognizeBlock(cutOut(px, map, t, shown), lang, false, minConfidence, 1, 0, 0, true);
+    const res = await recognizeBlock(cutOut(px, map, seen, t, shown), lang, false, minConfidence, 1, 0, 0, true);
     if (!res || res.vertical || (plausibility(res.text, rules) < 0.75 && !isLikelyLettering(res.text))) continue;
     const letters = lettersIn(res.text, rules);
     if (letters.length < 2) continue;
     if (before && letters === before) return was.length === 1 ? null : res;
     const same = readings.find((r) => r.letters === letters);
-    if (same) return same.res;
+    // (Twice a small part of the text, while the page read whole gave as many
+    // signs as there are marks: that one is right.)
+    if (same) return before && asMany(was.map((f) => f.text).join(''), t) > 0.7 && asMany(res.text, t) < 0.5 ? null : same.res;
     readings.push({ letters, res });
   }
   if (readings.length === 0) return null;
@@ -977,6 +1045,12 @@ export async function readSeen(px: Pixels, map: LetterMap, t: SeenText, was: { t
   const { res, letters } = readings[best];
   const sure = readings.length > 1 ? readings.some((r) => r !== readings[best] && lettersApart(r.letters, letters) <= letters.length * 0.35) : res.confidence >= 88 && letters.length >= 6;
   return sure && res.confidence >= SURE_ALONE ? res : null;
+}
+
+/** How close the number of signs of a reading is to the number of marks the text is made of (1: the same). */
+function asMany(text: string, t: SeenText): number {
+  const signs = [...text.replace(/\s/g, '')].length;
+  return Math.min(signs, t.marks) / Math.max(signs, t.marks, 1);
 }
 
 /** How many letters to change, add or take off to go from one word to another. */

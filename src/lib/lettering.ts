@@ -136,6 +136,23 @@ function rowOf(marks: Mark[]): Row {
 /** Where the foot of a row is at `x`. */
 const footAt = (r: Row, x: number) => r.foot + r.slope * x;
 
+/**
+ * A row without what is no letter of it: the jagged edge of a shouted bubble,
+ * a fold, a blade of grass beside a word is wider than the letters, lower, and
+ * does not stand on their line. (A dash is much lower.)
+ */
+function withoutStrays(row: Row): Row {
+  if (row.marks.length < 4) return row;
+  const stray = (m: Mark) =>
+    m.w > row.letter * 1.5 && m.h > row.letter * 0.35 && m.h < row.letter * 0.85 && Math.abs(footAt(row, m.x + m.w / 2) + (Math.abs(row.slope) * m.w) / 2 - m.y - m.h) > row.letter * 0.3;
+  const strays = row.marks.filter(stray).length;
+  return strays === 0 || strays > row.marks.length / 3 ? row : rowOf(row.marks.filter((m) => !stray(m)));
+}
+
+/** Whether a mark alone on its line is no word of the text whose letters `r` are, drawn apart from one another: wide and low, it is a part of the drawing too. */
+const isStrayLine = (line: Row, r: Row): boolean =>
+  line.marks.length === 1 && r.marks.length >= 4 && line.w > r.tall * 1.5 && line.h < r.tall * 0.85 && r.marks.filter((m) => m.w <= m.h * 1.3).length >= r.marks.length * 0.75;
+
 /** The texts the network sees on a page. */
 export function textsSeen(map: LetterMap, W: number, H: number): Seen {
   const { marks: all, ids } = marksIn(map.letters, W, H, SURE);
@@ -161,7 +178,7 @@ export function textsSeen(map: LetterMap, W: number, H: number): Seen {
         join(i, j);
       }
     }
-  }).map((g) => rowOf(g.map((i) => tall[i])));
+  }).map((g) => withoutStrays(rowOf(g.map((i) => tall[i]))));
   // Pieces of one row: words set wide apart, the "!" after "YOU…".
   const rows = groups(pieces.length, (join) => {
     for (let i = 0; i < pieces.length; i++)
@@ -186,7 +203,7 @@ export function textsSeen(map: LetterMap, W: number, H: number): Seen {
         const [a, b] = [rows[i], rows[j]];
         const big = Math.max(a.tall, b.tall);
         const low = Math.min(a.tall, b.tall);
-        if (low < big * 0.62) continue;
+        if (low < big * 0.62 || isStrayLine(a, b) || isStrayLine(b, a)) continue;
         const long = a.w >= b.w ? a : b;
         const short = long === a ? b : a;
         const x = short.x + short.w / 2;
@@ -256,18 +273,23 @@ interface ReadText {
   text: string;
 }
 
-/** How well each text read would be each text seen, wherever they are: as many letters, as wide. */
+/** How well each text read would be each text seen, wherever they are: as many letters, as wide, as tall. */
 function likeness(read: readonly ReadText[], seen: readonly SeenText[]): Float64Array {
   const out = new Float64Array(read.length * seen.length);
   for (const [i, r] of read.entries()) {
     const signs = [...r.text.replace(/[^\p{L}\p{N}]/gu, '')].length;
     if (signs < 2) continue;
+    // Capitals about this tall fill such a box.
+    const letter = 0.85 * Math.sqrt((r.box.w * r.box.h) / Math.max(2, r.text.trim().length));
     for (const [j, s] of seen.entries()) {
-      // As many letters as its marks, or more: some are drawn touching.
-      const most = Math.max(s.marks, Math.round(s.long / (s.letter * 0.82)));
-      const few = Math.max(1, Math.min(s.marks, most) * 0.8);
-      const fits = signs < few ? signs / few : signs > most * 1.15 ? (most * 1.15) / signs : 1;
-      out[i * seen.length + j] = fits * fits * (0.6 + 0.4 * (Math.min(s.w, r.box.w) / Math.max(s.w, r.box.w)));
+      // As many letters as its marks, or as go in its lines: some are drawn
+      // touching, and specks of the drawing are taken for some.
+      const room = s.long / (s.letter * 0.82);
+      const most = Math.max(s.marks, room) * 1.15;
+      const few = Math.max(1, Math.min(s.marks, room) * 0.8);
+      const fits = signs < few ? signs / few : signs > most ? most / signs : 1;
+      const tall = Math.min(1, (2 * Math.min(letter, s.letter)) / Math.max(letter, s.letter));
+      out[i * seen.length + j] = fits * fits * (0.6 + 0.4 * (Math.min(s.w, r.box.w) / Math.max(s.w, r.box.w))) * (0.5 + 0.5 * tall);
     }
   }
   return out;

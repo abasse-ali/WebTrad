@@ -9,7 +9,6 @@
  * its colours and its tilt) relies on the letters found, not on the box.
  */
 import { heal } from './heal';
-import { redraw } from './nets';
 import type { BubbleRegion, Pixels } from './imageproc';
 import type { Box } from './text';
 
@@ -1425,47 +1424,11 @@ export function lettersKept(px: Pixels, l: Letters, given: { pixels: Pixels; x: 
  * was taken for a bubble there is the light part of a shaded one, a dark
  * cape, and does go on under them.)
  */
-export function eraseLetters(px: Pixels, l: Letters, around: Around = {}): Erased | null {
-  const o = openUnder(l, around);
-  if (!o) return null;
-  return closed(px, o, (o.all ? heal(px, o.box, o.all) : null) ?? heal(px, o.box, o.hole));
-}
-
-/**
- * The same, the drawing under the letters drawn anew by the network that
- * learnt it (nets.ts): what it goes over is no plain ground, nor a pattern
- * that bits of it put back dot for dot.
- */
-export async function redrawLetters(px: Pixels, l: Letters, around: Around = {}): Promise<Erased | null> {
-  const way = (globalThis as { __way?: string }).__way ?? 'net';
-  const o = openUnder(l, way === 'heal' ? around : { ...around, more: (around.more ?? 0) + ((globalThis as { __more?: number }).__more ?? 1) });
-  if (!o) return null;
-  if (way === 'heal') return closed(px, o, (o.all ? heal(px, o.box, o.all) : null) ?? heal(px, o.box, o.hole));
-  return closed(px, o, (await redraw(px, o.box, o.all ?? o.hole)) ?? heal(px, o.box, o.hole));
-}
-
-/** How far around them letters are taken off, the other letters there, and the bubbles, which are kept. */
-interface Around {
-  more?: number;
-  others?: Letters[];
-  bubbles?: BubbleRegion[];
-}
-/** A piece of the page with letters taken off, and where it goes. */
-export interface Erased {
-  pixels: Pixels;
-  x: number;
-  y: number;
-}
-/** What is to be drawn anew under letters: the place looked at, the hole they leave in it, the same with what is not to be copied from, the bubbles, and the part given back. */
-interface Opened {
-  box: Box;
-  hole: Uint8Array;
-  all: Uint8Array | null;
-  kept: Uint8Array;
-  own: { x0: number; y0: number; x1: number; y1: number };
-}
-
-function openUnder(l: Letters, { more = 0, others = [], bubbles = [] }: Around): Opened | null {
+export function eraseLetters(
+  px: Pixels,
+  l: Letters,
+  { more = 0, others = [], bubbles = [] }: { more?: number; others?: Letters[]; bubbles?: BubbleRegion[] } = {},
+): { pixels: Pixels; x: number; y: number } | null {
   const { area, cover } = l;
   let x0 = area.w, y0 = area.h, x1 = -1, y1 = -1;
   for (let y = 0; y < area.h; y++)
@@ -1529,21 +1492,18 @@ function openUnder(l: Letters, { more = 0, others = [], bubbles = [] }: Around):
       }
     }
   }
-  return { box, hole, all: more1 > 0 ? all : null, kept, own: { x0: own.x0 - x0, y0: own.y0 - y0, x1: own.x1 - x0, y1: own.y1 - y0 } };
-}
-
-/** The part of a piece drawn anew that is given back: the letters' own, the bubbles as they are. */
-function closed(px: Pixels, { box, kept, own }: Opened, pixels: Pixels | null): Erased | null {
+  const pixels = (more1 > 0 ? heal(px, box, all) : null) ?? heal(px, box, hole);
   if (!pixels) return null;
+  // Its own part of it, the bubbles as they are.
   const out = { w: own.x1 - own.x0 + 1, h: own.y1 - own.y0 + 1 };
   const data = new Uint8ClampedArray(out.w * out.h * 4);
   for (let y = 0; y < out.h; y++)
     for (let x = 0; x < out.w; x++) {
-      const p = (own.y0 + y) * box.w + own.x0 + x;
+      const p = (own.y0 - y0 + y) * w + own.x0 - x0 + x;
       const from = kept[p] ? px.data : pixels.data;
-      const i = kept[p] ? ((box.y + own.y0 + y) * px.width + box.x + own.x0 + x) * 4 : p * 4;
+      const i = kept[p] ? ((area.y + own.y0 + y) * px.width + area.x + own.x0 + x) * 4 : p * 4;
       for (let k = 0; k < 3; k++) data[(y * out.w + x) * 4 + k] = from[i + k];
       data[(y * out.w + x) * 4 + 3] = 255;
     }
-  return { pixels: { data, width: out.w, height: out.h }, x: box.x + own.x0, y: box.y + own.y0 };
+  return { pixels: { data, width: out.w, height: out.h }, x: area.x + own.x0, y: area.y + own.y0 };
 }

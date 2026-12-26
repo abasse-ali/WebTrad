@@ -4,7 +4,7 @@ import { getChapter, getPage, getPages, patchChapter, patchPage, resetStalePages
 import { bitmapPixels, context2d, createCanvas, decodeImage, pixelsToCanvas, type DecodedImage } from './image';
 import { cleanBubble, cleanPaper, contrastColor, luminance, detectAllBubbles, enclosingBubble, boxSkew, boxSlant, findBareText, findCries, findTextBlocks, fitShift, growToLetters, growToText, innerBox, letterColor, letterHeight, letterHeightByEdges, negative, opposite, paperShape, plainAround, plainPaper, toHex, trimStrokes, maskedCrop, meanLuminance, regionFill, snapToText, type BubbleRegion, type Pixels } from './imageproc';
 import { isOnlyOutline, isWorthReading, matchSeen, textsSeen, tieTexts, type SeenText } from './lettering';
-import { findLetters, lettersKept, redrawLetters, underLetters, type Letters } from './letters';
+import { eraseLetters, findLetters, lettersKept, underLetters, type Letters } from './letters';
 import { otherTabIsProcessing, setProcessing } from './keepalive';
 import { mapLetters } from './nets';
 import {
@@ -589,7 +589,8 @@ export async function visionPage(
   // The thick outline of a text, taken for its bubble.
   if (px.marks) for (let k = regions.length - 1; k >= 0; k--) if (isOnlyOutline(regions[k], px.marks, px.width)) regions.splice(k, 1);
   // The texts the network sees.
-  const allTexts = px.marks ? textsSeen(px.marks, px.width, px.height).texts : [];
+  const sight = px.marks ? textsSeen(px.marks, px.width, px.height) : undefined;
+  const allTexts = sight?.texts ?? [];
   const placeSlice = (i: number) => {
     const { top, h, rescue } = slices[i];
     const ownTop = rescue || top === 0 ? top : top + overlap / 2;
@@ -796,7 +797,7 @@ export async function visionPage(
   // model read and placed somewhere else goes to its place.
   const lang = sourceLanguage(chapter.sourceLang === AUTO ? 'en' : chapter.sourceLang);
   const onPhone = !onceOnly && px.marks && canReadText() && !lang.vertical ? px.marks : null;
-  if (onPhone) {
+  if (onPhone && sight) {
     const at = matchSeen(found.map((t) => ({ box: toPx(t.box), text: t.f.text })), allTexts, px.width);
     const left = allTexts.filter((s) => {
       const b = toPageBox(s);
@@ -807,7 +808,7 @@ export async function visionPage(
     let more = 0;
     for (const s of left.sort((a, b) => b.ink - a.ink).slice(0, 10)) {
       if (signal.aborted) break;
-      const read = await readSeen(px, onPhone, s, [], lang, getSettings().minConfidence);
+      const read = await readSeen(px, onPhone, sight, s, [], lang, getSettings().minConfidence);
       const box = toPageBox(s);
       const region = inRegion(box.x + box.w / 2, box.y + box.h / 2);
       if (!read || !isLeftText(read.text, region !== undefined, series)) continue;
@@ -1459,16 +1460,16 @@ export async function visionPage(
       // drawing taken for a bubble: only the letters are taken off, and what
       // is around them goes on under them.
       const under = own && own.score >= 0.7 ? underLetters(px, own, region, siblings.map(toPx)) : null;
-      const byLetters = async () => {
-        const look = await lookOfLetters(px, own!, scale, { others: lettered, bubbles: [] });
+      const byLetters = () => {
+        const look = lookOfLetters(px, own!, scale, { others: lettered, bubbles: [] });
         if (look.patch) art = look;
       };
-      if (under && (under.drawn > 0.05 || under.shaded > 14)) await byLetters();
+      if (under && (under.drawn > 0.05 || under.shaded > 14)) byLetters();
       if (!art) {
         try {
           const cleaned = cleanBubble(px, region, { x: ink.x - pad, y: ink.y - pad, w: ink.w + pad * 2, h: ink.h + pad * 2 }, fill, fontSize * scale * 1.8);
           // Letters joined to a line drawn across the bubble are kept with it.
-          if (under && lettersKept(px, own!, cleaned) > 0.06) await byLetters();
+          if (under && lettersKept(px, own!, cleaned) > 0.06) byLetters();
           if (!art) {
             patch = pixelsToCanvas(cleaned.pixels).toDataURL('image/jpeg', 0.92);
             patchBox = { x: cleaned.x / scale, y: cleaned.y / scale, w: cleaned.pixels.width / scale, h: cleaned.pixels.height / scale };
@@ -1590,7 +1591,7 @@ export async function visionPage(
     }
     // The style of the letters (white letters outlined in black on a grey
     // wall…) is read as on any artwork: on paper it came out plain black.
-    const look = art ? await lookOfLetters(px, art, scale, paperFill ? null : { others: lettered, bubbles: [...regions, ...shaped] }) : lookOfText(px, box, scale, fontSize, Boolean(area), rotation);
+    const look = art ? lookOfLetters(px, art, scale, paperFill ? null : { others: lettered, bubbles: [...regions, ...shaped] }) : lookOfText(px, box, scale, fontSize, Boolean(area), rotation);
     if (paperFill) {
       // Erased like the inside of a bubble: the letters and their soft
       // edges take the paper's colour, a bubble's outline crossing the box stays.
@@ -1719,7 +1720,7 @@ export function alignOfLines(lines: Box[]): 'left' | 'right' | undefined {
  * Letters with no outline of their own get one where the drawing under the
  * translation is nearly of their colour.
  */
-async function lookOfLetters(px: Pixels, l: Letters, scale: number, erase: { others: Letters[]; bubbles: BubbleRegion[] } | null): Promise<TextLook> {
+function lookOfLetters(px: Pixels, l: Letters, scale: number, erase: { others: Letters[]; bubbles: BubbleRegion[] } | null): TextLook {
   const color = letterColor(l.color);
   const look: TextLook = { fill: '#808080', outline: false, color };
   if (l.outline) {
@@ -1730,14 +1731,14 @@ async function lookOfLetters(px: Pixels, l: Letters, scale: number, erase: { oth
     if (l.outline.glow) look.glow = Math.round(Math.max(0.15, Math.min(0.6, (l.outline.glow / l.height) * 0.7)) * 100) / 100;
   }
   if (!erase) return look;
-  let best = await redrawLetters(px, l, erase);
+  let best = eraseLetters(px, l, erase);
   if (!best) return look;
   // Bits of the letters still there (a wide glow, a second outline): a little
   // further around them, if that takes them off.
   const left = (e: NonNullable<typeof best>) => lettersLeft(px, e.pixels, { x: e.x, y: e.y, w: e.pixels.width, h: e.pixels.height }, l.box, l.height * 1.4);
   const first = left(best);
   if (first > 0.35) {
-    const more = await redrawLetters(px, l, { ...erase, more: Math.max(2, Math.round(l.height * 0.12)) });
+    const more = eraseLetters(px, l, { ...erase, more: Math.max(2, Math.round(l.height * 0.12)) });
     if (more && left(more) < first * 0.65) best = more;
   }
   const { pixels, x, y } = best;
