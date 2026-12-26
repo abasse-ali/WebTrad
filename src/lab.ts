@@ -1,7 +1,8 @@
 /** Essai : pose une bibliothèque, puis se promène dans les écrans pendant que l'iPhone simulé est filmé. */
 import { createChapter } from './lib/importers';
 import { getPages, listChapters, patchChapter, patchPage } from './lib/db';
-import { updateSettings } from './lib/settings';
+import { startChapter } from './lib/pipeline';
+import { getSettings, updateSettings } from './lib/settings';
 
 const say = (...a: unknown[]) => console.log('LAB ' + a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '));
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -71,13 +72,19 @@ async function scroll(speed: number, ms: number): Promise<void> {
 
 async function run(): Promise<void> {
   document.body.append(mark);
-  if (!localStorage.getItem('lab.pret')) {
+  if (!localStorage.getItem('lab.pret') && !location.search.includes('traduction')) {
     say('graine');
     await seed();
     localStorage.setItem('lab.pret', '1');
     say('graine posée, relance');
     location.hash = '#/';
     location.reload();
+    return;
+  }
+  if (location.search.includes('traduction')) {
+    await wait(1500);
+    await translating();
+    say('fini');
     return;
   }
   await wait(4000);
@@ -121,8 +128,49 @@ async function run(): Promise<void> {
   next('retour série');
   location.hash = '#/series/' + encodeURIComponent('s:la grande saga');
   await wait(2200);
+  next('traduction');
+  await translating();
   next('fin');
   say('fini');
+}
+
+/** A chapter translated while it is being read: the AI is a fake one that takes no image, the texts are read by the iPhone. */
+async function translating(): Promise<void> {
+  updateSettings({ ocrEngine: 'vision', provider: 'llm', llm: { ...getSettings().llm, preset: 'nvidia', baseUrl: 'https://integrate.api.nvidia.com/v1', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b', apiKey: 'x' } });
+  let texts = 0, images = 0;
+  (globalThis as { labAI?: unknown }).labAI = async (url: string, body: { messages: { content: unknown }[] }) => {
+    if (url.endsWith('/models')) return { status: 200, text: JSON.stringify({ data: [{ id: 'nvidia/nemotron-3.5-super-vl-120b-a12b' }] }) };
+    await wait(700);
+    const said = JSON.stringify(body.messages);
+    if (/data:image/.test(said)) return images++, { status: 503, text: '{"error":{"message":"content safety screening is temporarily unavailable"}}' };
+    texts++;
+    const payload = body.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).find((c) => /^\s*\{/.test(c) && /"bubbles"/.test(c));
+    const answer = payload ? { translations: (JSON.parse(payload).bubbles as { id: string; text: string }[]).map((b) => ({ id: b.id, text: b.text })) } : { translations: [], fixes: [] };
+    return { status: 200, text: JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }) };
+  };
+  const blobs: Blob[] = [];
+  for (let k = 1; k <= 6; k++) blobs.push(await (await fetch(`./lab/lu-${k}.jpg`)).blob());
+  const ch = await createChapter({ title: 'Page à Page - Chapitre 1', images: blobs.map((blob, i) => ({ name: `${String(i + 1).padStart(3, '0')}.jpg`, blob })), sourceLang: 'en', targetLang: 'fr', layout: 'webtoon' });
+  location.hash = `#/read/${ch.id}`;
+  await wait(2500);
+  const from = performance.now();
+  let done = false;
+  const job = startChapter(ch.id).catch((e) => say('échec du chapitre', String(e))).then(() => (done = true));
+  await gaps('écran pendant la traduction', async () => {
+    for (let k = 0; !done && k < 60; k++) {
+      await scroll(k % 2 ? -500 : 500, 1500);
+      await wait(100);
+    }
+  });
+  await job;
+  say('traduit en', Math.round(performance.now() - from), 'ms', { texts, images });
+  for (const p of await getPages(ch.id)) say('page', p.index + 1, p.status, p.error ?? '', (p.bubbles ?? []).map((b) => `${b.original} [${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.w)},${Math.round(b.h)} t${Math.round(b.fontSize ?? 0)}${b.patch ? ' effacé' : ''}]`));
+  const lines = ['webtrad.log.v1', 'webtrad.log.tail'].flatMap((k) => JSON.parse(localStorage.getItem(k) ?? '[]') as { level: string; msg: string }[]);
+  for (const l of lines.filter((l) => l.level !== 'info' || /fil|lettres|Fin de/.test(l.msg)).slice(-14)) say('journal', l.level, l.msg.slice(0, 220));
+  for (let k = 0; k < 6; k++) {
+    document.querySelector(`#page-${k}`)?.scrollIntoView();
+    await wait(900);
+  }
 }
 window.addEventListener('error', (e) => say('erreur', e.message));
 window.addEventListener('unhandledrejection', (e) => say('rejet', String(e.reason)));
