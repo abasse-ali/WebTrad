@@ -25,6 +25,7 @@ import {
 import { sourceLanguage, type SourceLanguage } from './languages';
 import { bangsAtEnd, isOnlyOutline, isWorthReading, textsSeen, type Seen, type SeenText } from './lettering';
 import { mapLetters, type LetterMap } from './nets';
+import { canReadText } from './native';
 import { recogniseNatively, type OcrResult } from './nativeocr';
 import {
   classifyScript,
@@ -628,8 +629,9 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
   const px = bitmapPixels(bitmap, scale);
   const found: DetectedText[] = [];
   const claimed: Box[] = [];
-  // Where its letters are.
-  const letters = lang.vertical ? null : mapLetters(px, undefined, opts.signal);
+  // Where its letters are, for the reader of the iPhone: shown each text on its
+  // own it reads it right, when the one of the browser does better as before.
+  const letters = lang.vertical || !canReadText() ? null : mapLetters(px, undefined, opts.signal);
 
   // 1. Speech bubbles.
   const shapes = detectAllBubbles(px);
@@ -856,6 +858,7 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
   if (map) {
     const seen = textsSeen(map, px.width, px.height);
     const outside = seen.texts.filter((t) => isWorthReading(t) && !claimed.some((c) => contains(c, (t.x + t.w / 2) / scale, (t.y + t.h / 2) / scale)));
+    let nothing = 0;
     for (const t of outside.sort((a, b) => b.ink - a.ink).slice(0, MAX_REREADS)) {
       if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const box = { x: t.x / scale, y: t.y / scale, w: t.w / scale, h: t.h / scale };
@@ -863,6 +866,9 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
       // (A word or two of a longer text, set apart: that one is right.)
       if (was.some((f) => shared(box, f.box) > 0.7 && shared(f.box, box) < 0.4)) continue;
       const res = await readSeen(px, map, seen, t, was, lang, opts.minConfidence);
+      // (Leaves, stones: nothing to read among the largest of what looked like
+      // letters, and none anywhere on the page.)
+      if (!res && ++nothing >= 8 && found.length === 0) break;
       if (!res || (was.length === 0 && lang.code === 'en' && !isLeftText(res.text, false))) continue;
       for (const f of was) found.splice(found.indexOf(f), 1);
       const fontSize = t.letter / 0.72 / scale;

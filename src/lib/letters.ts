@@ -1089,10 +1089,10 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
   const boxes = lines.map((l) => l.box);
   const middleOf = (l: Line, x: number) => l.box.y + l.box.h / 2 + l.slope * (x - (l.box.x + l.box.w / 2));
   let missing = asked.n - lines.reduce((a, l) => a + l.count, 0);
-  if (missing > 0 && (!outline || height < 14)) {
+  if (missing > 0 && (px.marks || !outline || height < 14)) {
     // Letters missing at the ends of the lines or among them: where the drawing
-    // is nearly of their colour they were taken together with it. Told apart
-    // with a finer eye, or a coarser one.
+    // is nearly of their colour they were taken together with it, or the
+    // network saw nothing there. Told apart with a finer eye, or a coarser one.
     const box = { x: asked.box.x - area.x, y: asked.box.y - area.y, w: asked.box.w, h: asked.box.h };
     const eyes: ((i: number, p: number) => boolean)[] = [36, 60, 100, 150, 210].map((within) => (i) => apart(px.data, i, color) < within);
     if (asked.n >= 8) {
@@ -1145,10 +1145,21 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
   // Dots, commas, accents, quotes, hyphens: the small marks on the lines, right
   // above them and after them, that have around them what the letters have
   // (their outline, or a clear edge), and are not specks of the drawing.
+  // (The network is the least sure of the smallest ones: all it sees at all
+  // that is of the colour of the letters.)
+  let pool = { marks: marks.filter((m) => !chosen.has(m.id)), ids };
+  if (px.marks) {
+    const on = new Uint8Array(w * h);
+    const seen = px.marks.all;
+    for (let y = 1, p = w; y < h - 1; y++)
+      for (let x = 0, at = (area.y + y) * px.width + area.x; x < w; x++, p++, at++)
+        if (!mask[p] && (ids[p] || (seen[at] > 10 && apart(px.data, at * 4, color) < 110 && !mask[p - 1] && !mask[p + 1] && !mask[p - w] && !mask[p + w]))) on[p] = 1;
+    pool = marksOf(on, w, h);
+  }
   const edged = (m: Mark, off: number) => {
     let n = 0;
     let good = 0;
-    const own = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && ids[y * w + x] === m.id;
+    const own = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && pool.ids[y * w + x] === m.id;
     for (let y = Math.max(0, m.y - off); y < Math.min(h, m.y + m.h + off); y++)
       for (let x = Math.max(0, m.x - off); x < Math.min(w, m.x + m.w + off); x++) {
         if (own(x, y) || !(own(x - off, y) || own(x + off, y) || own(x, y - off) || own(x, y + off))) continue;
@@ -1160,7 +1171,7 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
   };
   // A dot of three pixels is mostly soft edge: its outline is a pixel further.
   const like = (m: Mark) => edged(m, 2) || (outline !== undefined && outline.width >= 2 && edged(m, 3));
-  const small = marks.filter((m) => !chosen.has(m.id) && !m.cut && m.n >= 2 && m.w <= height * 1.4 && m.h <= height * 1.5).sort((a, b) => a.x - b.x);
+  const small = pool.marks.filter((m) => !m.cut && m.n >= 2 && m.w <= height * 1.4 && m.h <= height * 1.5).sort((a, b) => a.x - b.x);
   const added = new Map<number, Mark>();
   for (const l of lines) {
     const end = l.box.x + l.box.w;
@@ -1184,7 +1195,7 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
   // taken off with the letters. The signs are then looked for where they go.
   if (added.size > asked.signs * 2 + asked.n * 0.5 + 6) added.clear();
   boxes.push(...added.values());
-  take(ids, new Set(added.keys()));
+  take(pool.ids, new Set(added.keys()));
   // Small letters are mostly soft edge: what is nearer to their colour than to
   // what is around, right beside them, is of them too.
   if (height < 16) complete(px, area, mask, lines.map((l) => ({ x: l.box.x - 2, y: l.box.y - 2, w: l.box.w + 4, h: l.box.h + 4 })), color, outline?.color ?? near, Math.max(1, Math.round(height * (outline ? 0.8 : 0.3))));
@@ -1216,7 +1227,9 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
       let end = side > 0 ? Math.max(l.box.x + l.box.w, ...own.map((b) => (b.x < l.box.x + l.box.w + height * 2 ? b.x + b.w : 0))) : Math.min(l.box.x, ...own.map((b) => (b.x + b.w > l.box.x - height * 2 ? b.x : w)));
       const wide = height * (0.5 + Math.min(5, asked.run) * 0.45);
       const at = base(end);
-      const window = { x: side > 0 ? end : end - wide, y: at - height * 1.45, w: wide, h: height * 1.9 };
+      // (In small letters most of them are lower than its brackets, its capitals.)
+      const up = asked.caps ? 1 : 1.4;
+      const window = { x: side > 0 ? end : end - wide, y: at - height * 1.45 * up, w: wide, h: height * (1.45 * up + 0.45 * up) };
       const found = expected > 0 && asked.run > 0 ? softMarks(px, area, window, mask, color, outline?.color).sort((a, b) => (side > 0 ? a.x - b.x : b.x + b.w - a.x - a.w)) : [];
       let taken = 0;
       for (const m of found) {
@@ -1227,7 +1240,7 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
         if (gap > height * 0.65) break;
         const low = m.y + m.h - at;
         const point = dot(m) && low > -height * 0.22 && low < height * 0.35;
-        const tall = m.h >= height * 0.6 && m.h <= height * 1.6 && m.w <= height * (outline ? 1.3 : 0.6) && low > -height * 0.35 && low < height * 0.45;
+        const tall = m.h >= height * 0.6 && m.h <= height * 1.6 * up && m.w <= height * (outline ? 1.3 : 0.6) && low > -height * 0.35 && low < height * 0.45 * up;
         const quote = dot(m, 0.5) && low <= -height * 0.5;
         // Dots so close that they make one mark ("...", their shadow between them).
         const dots = asked.run >= 2 && m.w > m.h * 1.6 && m.w <= m.h * 2.4 * asked.run && m.h <= Math.max(3, height * 0.3) && low > -height * 0.22 && low < height * 0.35;
@@ -1348,6 +1361,8 @@ function seenAround(px: Pixels, seen: LetterMap, area: Box, own: Uint8Array, hei
   const least = new Uint8Array(marks.length + 1).fill(255);
   const deep = new Uint8Array(marks.length + 1);
   const like = new Int32Array(marks.length + 1);
+  const same = new Int32Array(marks.length + 1);
+  const sum = new Float64Array(marks.length + 1);
   // (A thin stroke is mostly soft edge: between their colour and what is around.)
   const way = [0, 1, 2].map((k) => rim[k] - color[k]);
   const long = Math.max(1, way.reduce((a, v) => a + v * v, 0));
@@ -1361,7 +1376,10 @@ function seenAround(px: Pixels, seen: LetterMap, area: Box, own: Uint8Array, hei
       if (!id) continue;
       least[id] = Math.min(least[id], own[p]);
       deep[id] = Math.max(deep[id], own[p]);
-      if (isLike(((area.y + y) * px.width + area.x + x) * 4)) like[id]++;
+      const i = ((area.y + y) * px.width + area.x + x) * 4;
+      sum[id] += strokes[p];
+      if (isLike(i)) like[id]++;
+      if (apart(px.data, i, color) < 110) same[id]++;
     }
   const mask = new Uint8Array(w * h);
   const drawn = new Uint8Array(w * h);
@@ -1380,9 +1398,10 @@ function seenAround(px: Pixels, seen: LetterMap, area: Box, own: Uint8Array, hei
   for (let more = true; more; ) {
     more = false;
     for (const m of marks) {
-      if (kind[m.id] || like[m.id] < m.n * 0.5 || m.h > height * 2.3) continue;
+      if (kind[m.id] || like[m.id] < m.n * 0.5 || same[m.id] < m.n * 0.1 || m.h > height * 2.3) continue;
       const row = rowOf(m);
-      if (!row && !(isSmall(m) && least[m.id] <= height * 0.7)) continue;
+      // (Off their lines, only what it is as sure of as of letters.)
+      if (!row && !(isSmall(m) && least[m.id] <= height * 0.7 && sum[m.id] > m.n * 190)) continue;
       kind[m.id] = 1;
       if (!row) continue;
       const end = Math.max(row.box.x + row.box.w, m.x + m.w);
@@ -1391,7 +1410,7 @@ function seenAround(px: Pixels, seen: LetterMap, area: Box, own: Uint8Array, hei
       more = true;
     }
   }
-  for (const m of marks) if (!kind[m.id] && ((deep[m.id] > 2 && m.n > 5 && like[m.id] < m.n * 0.25) || (deep[m.id] > 4 && !rowOf(m) && !isSmall(m)))) kind[m.id] = 2;
+  for (const m of marks) if (!kind[m.id] && ((deep[m.id] > 2 && m.n > 5 && (like[m.id] < m.n * 0.25 || same[m.id] < m.n * 0.1)) || (deep[m.id] > 4 && !rowOf(m) && !isSmall(m)))) kind[m.id] = 2;
   for (let p = 0; p < mask.length; p++) {
     if (own[p] === 0 || kind[ids[p]] === 1) mask[p] = 1;
     else if (kind[ids[p]] === 2) drawn[p] = 1;
@@ -1419,8 +1438,15 @@ function seenAround(px: Pixels, seen: LetterMap, area: Box, own: Uint8Array, hei
   while (end < most && share(end + 1) >= 0.2) end++;
   if (end >= most * 0.9) return null;
   end = Math.max(2, end + 1);
+  // (A letter read that it does not see has as much around it as the others.)
+  const read = marksOf(own.map((d) => (d ? 0 : 1)), w, h);
+  const found = new Int32Array(read.marks.length + 1);
+  for (let p = 0; p < own.length; p++) if (read.ids[p] && sure[p] > LETTERING) found[read.ids[p]]++;
+  const unseen = new Set(read.marks.filter((m) => found[m.id] < m.n * 0.4).map((m) => m.id));
+  const blind = unseen.size ? distances(Uint8Array.from(read.ids, (id) => (unseen.has(id) ? 1 : 0)), w, h) : null;
   for (let p = 0; p < on.length; p++) {
-    if (far[p] > end) on[p] = 0;
+    if (blind && blind[p] < end) on[p] = 1;
+    else if (far[p] > end) on[p] = 0;
     else if (far[p] <= whole) on[p] = 1;
   }
   // (Joined to the letters: not a sound drawn close by.)
@@ -1525,11 +1551,11 @@ export function eraseLetters(
   l: Letters,
   { more = 0, others = [], bubbles = [] }: { more?: number; others?: Letters[]; bubbles?: BubbleRegion[] } = {},
 ): { pixels: Pixels; x: number; y: number } | null {
-  const { area, cover } = l;
+  const { area, cover, far, reach } = l;
   let x0 = area.w, y0 = area.h, x1 = -1, y1 = -1;
   for (let y = 0; y < area.h; y++)
     for (let x = 0; x < area.w; x++) {
-      if (cover[y * area.w + x] > more) continue;
+      if (cover[y * area.w + x] > more && far[y * area.w + x] > reach + more) continue;
       if (x < x0) x0 = x;
       if (x > x1) x1 = x;
       if (y < y0) y0 = y;
@@ -1549,15 +1575,18 @@ export function eraseLetters(
   const hole = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (cover[(y0 + y) * area.w + x0 + x] <= more) hole[y * w + x] = 1;
   const box = { x: area.x + x0, y: area.y + y0, w, h };
-  const all = hole.slice();
-  let more1 = 0;
+  const wide = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (far[(y0 + y) * area.w + x0 + x] <= reach + more) wide[y * w + x] = 1;
+  // What else is no drawing to take bits from: the other texts, the bubbles.
+  const beside = new Uint8Array(w * h);
+  let some = false;
   for (const o of others) {
     if (o === l) continue;
     for (let y = Math.max(box.y, o.area.y); y < Math.min(box.y + h, o.area.y + o.area.h); y++)
       for (let x = Math.max(box.x, o.area.x); x < Math.min(box.x + w, o.area.x + o.area.w); x++) {
         if (o.cover[(y - o.area.y) * o.area.w + x - o.area.x] > 0) continue;
-        all[(y - box.y) * w + x - box.x] = 1;
-        more1++;
+        beside[(y - box.y) * w + x - box.x] = 1;
+        some = true;
       }
   }
   const kept = new Uint8Array(w * h);
@@ -1583,12 +1612,12 @@ export function eraseLetters(
       for (let x = Math.max(box.x, a - 2); x <= Math.min(box.x + w - 1, r.spans[(y - r.y) * 2 + 1] + 2); x++) {
         const p = (y - box.y) * w + x - box.x;
         if (!hole[p]) kept[p] = 1;
-        all[p] = 1;
-        more1++;
+        beside[p] = 1;
+        some = true;
       }
     }
   }
-  const pixels = (more1 > 0 ? heal(px, box, all) : null) ?? heal(px, box, hole);
+  const pixels = (some ? heal(px, box, hole.map((v, p) => v || beside[p]), wide) : null) ?? heal(px, box, hole, wide);
   if (!pixels) return null;
   // Its own part of it, the bubbles as they are.
   const out = { w: own.x1 - own.x0 + 1, h: own.y1 - own.y0 + 1 };

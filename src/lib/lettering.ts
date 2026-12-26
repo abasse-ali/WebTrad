@@ -38,6 +38,8 @@ const SURE = 128;
 interface Mark extends Box {
   id: number;
   n: number;
+  /** How sure the network is of it, on average (of 255). */
+  sure: number;
 }
 
 interface Row extends Box {
@@ -58,7 +60,7 @@ function marksIn(map: Uint8Array, W: number, H: number, sure: number): { marks: 
   for (let s = 0; s < ids.length; s++) {
     if (ids[s] || map[s] <= sure) continue;
     const id = marks.length + 1;
-    let x0 = W, y0 = H, x1 = 0, y1 = 0, n = 0;
+    let x0 = W, y0 = H, x1 = 0, y1 = 0, n = 0, sum = 0;
     ids[s] = id;
     stack.push(s);
     while (stack.length > 0) {
@@ -66,6 +68,7 @@ function marksIn(map: Uint8Array, W: number, H: number, sure: number): { marks: 
       const x = p % W;
       const y = (p - x) / W;
       n++;
+      sum += map[p];
       if (x < x0) x0 = x;
       if (x > x1) x1 = x;
       if (y < y0) y0 = y;
@@ -78,7 +81,7 @@ function marksIn(map: Uint8Array, W: number, H: number, sure: number): { marks: 
           stack.push(q);
         }
     }
-    marks.push({ id, x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, n });
+    marks.push({ id, x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, n, sure: sum / n });
   }
   return { marks, ids };
 }
@@ -151,9 +154,18 @@ function withoutStrays(row: Row): Row {
   return strays.length === 0 ? row : strays.length === odd.length ? line : rowOf(row.marks.filter((m) => !strays.includes(m)));
 }
 
-/** Whether a mark alone on its line is no word of the text whose letters `r` are, drawn apart from one another: wide and low, it is a part of the drawing too. */
+/** How sure the network is of a row. */
+const sureOf = (r: Row): number => r.marks.reduce((a, m) => a + m.sure * m.n, 0) / Math.max(1, r.marks.reduce((a, m) => a + m.n, 0));
+
+/**
+ * Whether a mark alone on its line is no word of the text whose letters `r`
+ * are: wide and low when those are drawn apart from one another, or one the
+ * network is far less sure of, it is a part of the drawing.
+ */
 const isStrayLine = (line: Row, r: Row): boolean =>
-  line.marks.length === 1 && r.marks.length >= 4 && line.w > r.tall * 1.5 && line.h < r.tall * 0.85 && r.marks.filter((m) => m.w <= m.h * 1.3).length >= r.marks.length * 0.75;
+  r.marks.length >= 4 &&
+  ((line.marks.length === 1 && line.w > r.tall * 1.5 && line.h < r.tall * 0.85 && r.marks.filter((m) => m.w <= m.h * 1.3).length >= r.marks.length * 0.75) ||
+    (line.marks.length <= 2 && sureOf(line) < 190 && sureOf(r) > 212));
 
 /** The texts the network sees on a page. */
 export function textsSeen(map: LetterMap, W: number, H: number): Seen {
