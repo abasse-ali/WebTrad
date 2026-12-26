@@ -1,8 +1,7 @@
 import { uid } from './db';
-import { context2d, createCanvas, type DecodedImage } from './image';
 import { logInfo, logWarn } from './log';
-import { ocrRegion } from './ocr';
-import { decodePage, shiftBubble, storySoFar, translateBubbles, visionEnabled, visionPage } from './pipeline';
+import { cutRows, ocrRegion, openPage, visionPage, type Picture } from './pagework';
+import { shiftBubble, storySoFar, translateBubbles, visionEnabled } from './pipeline';
 import { getSettings } from './settings';
 import type { Box } from './text';
 import { translateTexts } from './translate';
@@ -31,21 +30,20 @@ export function bandAround(W: number, H: number, box: Box): { top: number; heigh
   return { top, height: Math.min(H, Math.ceil(box.y + box.h + pad)) - top };
 }
 
-async function onBand<T>(image: DecodedImage, box: Box, job: (band: DecodedImage, top: number) => Promise<T>): Promise<T> {
+async function onBand<T>(image: Picture, box: Box, job: (band: Picture, top: number) => Promise<T>): Promise<T> {
   const { top, height } = bandAround(image.width, image.height, box);
-  const canvas = createCanvas(image.width, height);
-  context2d(canvas).drawImage(image.source, 0, top, image.width, height, 0, 0, image.width, height);
+  const band = await cutRows(image, top, height);
   try {
-    return await job({ source: canvas, width: image.width, height, close: () => undefined }, top);
+    return await job(band, top);
   } finally {
-    canvas.width = canvas.height = 0;
+    band.close();
   }
 }
 
 const NEVER = new AbortController().signal;
 
 /** A text put on its letters at `box`: they are taken off, and their look read from them. Null when nothing is lettered there. */
-async function putOn(image: DecodedImage, b: Bubble, box: Box, chapter: Chapter, others: Bubble[]): Promise<Bubble | null> {
+async function putOn(image: Picture, b: Bubble, box: Box, chapter: Chapter, others: Bubble[]): Promise<Bubble | null> {
   if (!b.original.trim()) return null;
   return onBand(image, box, async (band, top) => {
     const f: VisionBubble = { box: [0, 0, 0, 0], text: b.original, translation: b.translation, speaker: b.speaker, gender: b.gender, kind: b.kind };
@@ -59,7 +57,7 @@ async function putOn(image: DecodedImage, b: Bubble, box: Box, chapter: Chapter,
 
 /** The same text put on the letters under `box` (where the reader moved it). Null when there is no lettering there. */
 export async function placeText(page: Page, b: Bubble, box: Box, chapter: Chapter): Promise<Bubble | null> {
-  const image = await decodePage(page);
+  const image = await openPage(page);
   try {
     return await putOn(image, b, box, chapter, page.bubbles);
   } finally {
@@ -73,7 +71,7 @@ export async function placeText(page: Page, b: Bubble, box: Box, chapter: Chapte
  * nothing there, by the phone. None when there is no text.
  */
 export async function readBox(page: Page, box: Box, chapter: Chapter, signal: AbortSignal = NEVER): Promise<Bubble[]> {
-  const image = await decodePage(page);
+  const image = await openPage(page);
   try {
     if (visionEnabled()) {
       try {

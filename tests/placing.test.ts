@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Pixels } from '../src/lib/imageproc';
 import { awayFrom, openBetween } from '../src/lib/ocr';
-import { cutInTwo, ownPart } from '../src/lib/pipeline';
+import { cutInTwo, ownPart } from '../src/lib/vision';
 
 describe('one text given for two bubbles', () => {
   it('is cut at the end of a sentence near the share, else where the sentence pauses', () => {

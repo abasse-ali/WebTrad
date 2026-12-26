@@ -13,7 +13,11 @@ function fromBitmap(b: ImageBitmap): DecodedImage {
   return { source: b, width: b.width, height: b.height, close: () => b.close() };
 }
 
+/** On the thread of the pages (pages.worker.ts) there is no document: canvases are off the screen. */
+const OFF_SCREEN = typeof document === 'undefined' && typeof OffscreenCanvas === 'function';
+
 async function viaElement(blob: Blob): Promise<DecodedImage> {
+  if (OFF_SCREEN) throw new Error('image not decoded off the screen');
   const url = URL.createObjectURL(blob);
   const img = new Image();
   img.decoding = 'async';
@@ -63,11 +67,37 @@ export async function decodeImage(blob: Blob): Promise<DecodedImage> {
   return viaElement(blob);
 }
 
+/** (Off the screen, a canvas of another kind that draws the same way: what it does not have, `jpegOf` and `toSend` do.) */
 export function createCanvas(width: number, height: number): HTMLCanvasElement {
+  const w = Math.max(1, Math.round(width));
+  const h = Math.max(1, Math.round(height));
+  if (OFF_SCREEN) return new OffscreenCanvas(w, h) as unknown as HTMLCanvasElement;
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(width));
-  canvas.height = Math.max(1, Math.round(height));
+  canvas.width = w;
+  canvas.height = h;
   return canvas;
+}
+
+function dataUrl(blob: Blob): Promise<string> {
+  return new Promise((done, failed) => {
+    const reader = new FileReader();
+    reader.onload = () => done(String(reader.result));
+    reader.onerror = () => failed(reader.error ?? new Error('Image encoding failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+const offScreen = (canvas: HTMLCanvasElement) => canvas as unknown as OffscreenCanvas;
+
+/** The canvas as a JPEG written as text (a data URL). */
+export async function jpegOf(canvas: HTMLCanvasElement, quality: number): Promise<string> {
+  if (!OFF_SCREEN) return canvas.toDataURL('image/jpeg', quality);
+  return dataUrl(await offScreen(canvas).convertToBlob({ type: 'image/jpeg', quality }));
+}
+
+/** The canvas in a form that goes from one thread to the other. */
+export async function toSend(canvas: HTMLCanvasElement): Promise<HTMLCanvasElement | Blob> {
+  return OFF_SCREEN ? offScreen(canvas).convertToBlob() : canvas;
 }
 
 export function context2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
@@ -103,31 +133,27 @@ export function canvasToBlob(canvas: HTMLCanvasElement, type = 'image/jpeg', qua
 }
 
 /** Small cover for the library: top part of the first page. */
-export async function makeThumbnail(blob: Blob, width = 240): Promise<string> {
-  const bitmap = await decodeImage(blob);
-  const scale = width / bitmap.width;
-  const height = Math.min(bitmap.height * scale, width * 1.4);
+export async function thumbnailOf(image: DecodedImage, width = 240): Promise<string> {
+  const scale = width / image.width;
+  const height = Math.min(image.height * scale, width * 1.4);
   const canvas = createCanvas(width, height);
   const ctx = context2d(canvas);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap.source, 0, 0, bitmap.width, height / scale, 0, 0, width, height);
-  bitmap.close();
-  return canvas.toDataURL('image/jpeg', 0.75);
+  ctx.drawImage(image.source, 0, 0, image.width, height / scale, 0, 0, width, height);
+  return jpegOf(canvas, 0.75);
 }
 
 /** Library artwork: the image cropped to a 3:4 card, centred, from the top. */
-export async function makeCover(blob: Blob, width = 300): Promise<string> {
-  const bitmap = await decodeImage(blob);
+export async function coverOf(image: DecodedImage, width = 300): Promise<string> {
   const height = Math.round(width * (4 / 3));
-  const scale = Math.max(width / bitmap.width, height / bitmap.height);
+  const scale = Math.max(width / image.width, height / image.height);
   const sw = width / scale;
   const sh = height / scale;
   const canvas = createCanvas(width, height);
   const ctx = context2d(canvas);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap.source, (bitmap.width - sw) / 2, 0, sw, sh, 0, 0, width, height);
-  bitmap.close();
-  return canvas.toDataURL('image/jpeg', 0.82);
+  ctx.drawImage(image.source, (image.width - sw) / 2, 0, sw, sh, 0, 0, width, height);
+  return jpegOf(canvas, 0.82);
 }
 
 export async function imageSize(blob: Blob): Promise<{ width: number; height: number }> {

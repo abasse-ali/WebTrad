@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useT, type MessageKey } from '../i18n';
-import { useChapters } from '../hooks';
+import { useOnLeave } from '../hooks';
 import { deleteChapter } from '../lib/db';
 import { forgetResult, lookForNew, newChapter, useFresh } from '../lib/fresh';
 import { cancelChapter, useJobs, type JobState } from '../lib/pipeline';
-import { clearPosition, getLastRead, loadPosition, type ReadingPosition } from '../lib/progress';
+import { clearPosition, getLastRead, loadPosition, usePositionChanges, type ReadingPosition } from '../lib/progress';
 import { groupBySeries, neighbours, seriesOf, type SeriesGroup } from '../lib/series';
 import { useSettings } from '../lib/settings';
+import { useChapters } from '../lib/shelf';
 import type { Chapter } from '../lib/types';
 import { HelpSheet, type AddTab } from './AddSheet';
 import { BACKUP_LINK } from './BackupPanel';
@@ -70,6 +71,9 @@ export function chapterState(
   return { tone: '', key: 'library.status.new' as const, vars: {} };
 }
 
+/** The covers that come with the screen; the others, further down, as they are scrolled to. */
+const FIRST_COVERS = 10;
+
 /** The ways to bring a first chapter in. */
 const STARTS: { id: AddTab; icon: IconName; title: MessageKey; text: MessageKey }[] = [
   { id: 'url', icon: 'link', title: 'start.link', text: 'start.link.text' },
@@ -88,6 +92,11 @@ export function Library({ onAdd }: { onAdd: (tab: AddTab) => void }) {
   const [coverFor, setCoverFor] = useState<{ chapters: Chapter[]; name: string } | null>(null);
   const [actionsFor, setActionsFor] = useState<SeriesGroup<Chapter> | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  useOnLeave(() => {
+    setCoverFor(null);
+    setActionsFor(null);
+    setHelpOpen(false);
+  });
   const hasChapters = (chapters?.length ?? 0) > 0;
   const fresh = useFresh();
   useEffect(() => {
@@ -97,7 +106,8 @@ export function Library({ onAdd }: { onAdd: (tab: AddTab) => void }) {
   }, [hasChapters]);
 
   // Reading positions live in localStorage (see lib/progress): read once per list.
-  const positions = useMemo(() => new Map((chapters ?? []).map((c) => [c.id, loadPosition(c.id)])), [chapters]);
+  const moves = usePositionChanges();
+  const positions = useMemo(() => new Map((chapters ?? []).map((c) => [c.id, loadPosition(c.id)])), [chapters, moves]);
 
   const groups = useMemo(() => {
     const q = query.trim().toLocaleLowerCase();
@@ -249,8 +259,8 @@ export function Library({ onAdd }: { onAdd: (tab: AddTab) => void }) {
 
       {groups.length === 0 && <p className="muted center">{t('library.noMatch', { query: query.trim() })}</p>}
       <ul className="covers">
-        {groups.map((g) => (
-          <SeriesTile key={g.key} group={g} jobs={jobs} positions={positions} onMore={() => setActionsFor(g)} />
+        {groups.map((g, i) => (
+          <SeriesTile key={g.key} group={g} jobs={jobs} positions={positions} far={i >= FIRST_COVERS} onMore={() => setActionsFor(g)} />
         ))}
       </ul>
 
@@ -293,11 +303,13 @@ function SeriesTile({
   group,
   jobs,
   positions,
+  far,
   onMore,
 }: {
   group: SeriesGroup<Chapter>;
   jobs: ReadonlyMap<string, JobState>;
   positions: ReadonlyMap<string, ReadingPosition | null>;
+  far: boolean;
   onMore: () => void;
 }) {
   const t = useT();
@@ -318,7 +330,7 @@ function SeriesTile({
     <li className="cover-item">
       <a href={seriesHref(group)} className="cover-link">
         <span className="cover-art" data-series={group.key}>
-          <Cover src={seriesCover(items)} name={name} lazy />
+          <Cover src={seriesCover(items)} name={name} far={far} />
           <span className="cover-tags">
             {newChapter(items) && <span className="tag new">{t('fresh.badge')}</span>}
             {busy ? (

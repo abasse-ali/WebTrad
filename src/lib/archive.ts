@@ -349,6 +349,7 @@ async function restoreChapter(entries: Map<string, ZipEntry>, folder: string): P
   const names = [...entries.keys()].filter((p) => p.startsWith(`${folder}/`) && p.endsWith('.json') && p !== `${folder}/chapter.json`).sort();
   if (names.length === 0) throw new Error('no pages');
   const ids: string[] = [];
+  const sizes: number[] = [];
   let batch: Page[] = [];
   for (const name of names) {
     const { type, ...page } = await parse<SavedPage>(entries, name);
@@ -358,13 +359,14 @@ async function restoreChapter(entries: Map<string, ZipEntry>, folder: string): P
     const status = page.status === 'ocr' || page.status === 'translating' ? 'pending' : page.status;
     batch.push({ ...page, status, chapterId: chapter.id, blob: new Blob([(await image.read()) as BlobPart], { type }) });
     ids.push(page.id);
+    sizes.push(page.width, page.height);
     if (batch.length === 8 || ids.length === names.length) {
       await savePages(batch);
       batch = [];
     }
   }
   // The chapter last: one cut short is not in the library, and comes back whole the next time.
-  await saveChapter({ ...chapter, pageIds: ids });
+  await saveChapter({ ...chapter, pageIds: ids, sizes });
   if (position && !loadPosition(chapter.id)) savePosition(chapter.id, position);
 }
 

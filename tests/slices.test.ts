@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sliceLayout } from '../src/lib/pipeline';
+import { sliceLayout } from '../src/lib/vision';
 
 describe('sliceLayout', () => {
   it('reads a page a little taller than one slice in one request', () => {

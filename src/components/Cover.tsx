@@ -1,6 +1,9 @@
-/** The picture of a manga, or the first letter of its name. */
-export function Cover({ src, name, lazy }: { src?: string; name: string; lazy?: boolean }) {
-  if (src) return <img src={src} alt="" loading={lazy ? 'lazy' : undefined} />;
+import { coverUrl } from '../lib/covers';
+
+/** The picture of a manga, or the first letter of its name. `far`: well below what is on screen. */
+export function Cover({ src, name, far }: { src?: string; name: string; far?: boolean }) {
+  // On screen, it comes with the screen itself: never a moment after.
+  if (src) return <img src={coverUrl(src)} alt="" decoding={far ? 'async' : 'sync'} loading={far ? 'lazy' : undefined} />;
   return (
     <span className="cover-blank" aria-hidden="true">
       {initial(name)}

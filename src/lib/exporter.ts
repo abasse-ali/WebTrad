@@ -1,19 +1,11 @@
 import JSZip from 'jszip';
+import { fontsReady } from './fonts';
 import { canvasToBlob, context2d, createCanvas, decodeImage } from './image';
 import { drawLayouts, layoutBubble, type BubbleLayout } from './layout';
 import { isNativeApp, shareFile, shareFiles } from './native';
 import { logInfo, since } from './log';
 import { getSettings } from './settings';
 import type { Chapter, Page } from './types';
-
-export async function fontsReady(): Promise<void> {
-  if (typeof document === 'undefined' || !document.fonts) return;
-  try {
-    await Promise.all([document.fonts.load('700 20px "Comic Neue"'), document.fonts.ready]);
-  } catch {
-    /* fonts are a nicety, never block on them */
-  }
-}
 
 export function pageLayouts(page: Page, target: string): BubbleLayout[] {
   const s = getSettings();

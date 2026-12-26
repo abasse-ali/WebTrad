@@ -225,3 +225,13 @@ function subscribe(listener: () => void): () => void {
 export function useSettings(): Settings {
   return useSyncExternalStore(subscribe, getSettings, getSettings);
 }
+
+/**
+ * How many times taller than usual the passages read by the AI are (the
+ * "Passages longs" setting): twice, and a chapter takes half the requests,
+ * the letters sent as big as before in an image twice as tall. NVIDIA takes
+ * 4 requests a minute, whatever their size.
+ */
+export function passageScale(): number {
+  return current.longPassages ? 2 : 1;
+}

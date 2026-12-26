@@ -32,7 +32,7 @@ describe('planChunks', () => {
 
 describe('withRetries and requests left unanswered', () => {
   it('sends an unanswered image once more at most, and not at all for pages read together', async () => {
-    const { withRetries } = await import('../src/lib/pipeline');
+    const { withRetries } = await import('../src/lib/retry');
     const { TranslateError } = await import('../src/lib/translate/types');
     let calls = 0;
     const hang = async () => {

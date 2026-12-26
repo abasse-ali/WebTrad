@@ -1,6 +1,6 @@
 import { contrastColor } from './imageproc';
 import { targetLanguage } from './languages';
-import type { Bubble, FontId, LetterCase } from './types';
+import type { Bubble, FontId, LetterCase, Page } from './types';
 import type { Box } from './text';
 
 export const FONTS: Record<FontId, { family: string; weight: number }> = {
@@ -68,6 +68,41 @@ function ctx(): CanvasRenderingContext2D {
 }
 
 type Measure = (s: string) => number;
+
+/** Size at which the letters are measured. */
+const MEASURED_AT = 100;
+/** Widths of the texts already measured, by font. */
+const widths = new Map<string, Map<string, number>>();
+let measuredFont = '';
+
+/**
+ * The width of texts in a font, at any size: measured at one size only. Some
+ * thirty sizes are tried for each text, and asking the canvas for every one
+ * of them held the screen when a page came. (The letters of the system are
+ * not the same at every size: they are measured at the one asked for.)
+ */
+export function widthIn(font: { family: string; weight: number }, size: number): Measure {
+  const at = font.family.startsWith('system-ui') ? Math.round(size * 4) / 4 : MEASURED_AT;
+  const name = `${font.weight} ${at}px ${font.family}`;
+  let found = widths.get(name);
+  if (!found) {
+    if (widths.size > 200) widths.clear();
+    widths.set(name, (found = new Map()));
+  }
+  const known = found;
+  const k = size / at;
+  return (s) => {
+    let w = known.get(s);
+    if (w === undefined) {
+      const c = ctx();
+      if (measuredFont !== name) c.font = measuredFont = name;
+      w = c.measureText(s).width;
+      if (known.size > 20_000) known.clear();
+      known.set(s, w);
+    }
+    return w * k;
+  };
+}
 
 const CLOSING = /^[!?:;»)\]}…,.%]+$/u;
 const OPENING = /^[«(\[{¿¡]+$/u;
@@ -595,9 +630,44 @@ export function fitToShape(
 }
 
 const cache = new Map<string, BubbleLayout | null>();
+/** Those already asked for, by the text itself: found without looking at what it is made of. */
+let known = new WeakMap<Bubble, { as: string; layout: BubbleLayout | null }>();
 
 /** Computes where and how big the translation of a bubble is drawn. */
 export function layoutBubble(b: Bubble, page: { width: number; height: number }, opts: LayoutOptions): BubbleLayout | null {
+  const as = `${page.width} ${page.height} ${opts.font} ${opts.letterCase} ${opts.target}`;
+  const found = known.get(b);
+  if (found?.as === as) return found.layout;
+  const layout = layOut(b, page, opts);
+  known.set(b, { as, layout });
+  return layout;
+}
+
+/** Time given at once to the texts laid out ahead, and the quiet needed before it: the finger on the screen comes first. */
+const SLICE = 6;
+const QUIET = 160;
+
+/** Lays out the texts of these pages while nothing moves, in the order they will be read from page `from`. Returns what stops it. */
+export function layAhead(pages: Page[], from: number, opts: LayoutOptions): () => void {
+  const todo = [...pages.slice(from), ...pages.slice(0, from).reverse()].flatMap((page) => page.bubbles.map((b) => ({ b, page })));
+  let next = 0;
+  let moved = 0;
+  const onScroll = () => void (moved = performance.now());
+  const work = () => {
+    const start = performance.now();
+    if (start - moved < QUIET) return void (timer = setTimeout(work, QUIET));
+    while (next < todo.length && performance.now() - start < SLICE) layoutBubble(todo[next].b, todo[next++].page, opts);
+    if (next < todo.length) timer = setTimeout(work, 12);
+  };
+  let timer = setTimeout(work, 250);
+  window.addEventListener('scroll', onScroll, { passive: true });
+  return () => {
+    clearTimeout(timer);
+    window.removeEventListener('scroll', onScroll);
+  };
+}
+
+function layOut(b: Bubble, page: { width: number; height: number }, opts: LayoutOptions): BubbleLayout | null {
   const text = b.translation.trim();
   if (!text || b.hidden || b.asDrawn) return null;
   // Only OCR measures the line box itself; AI boxes include the line spacing.
@@ -671,12 +741,11 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
   let padding = Math.max(1, Math.min(area.w, area.h) * 0.06);
   const inner = { w: area.w - padding * 2, h: area.h - padding * 2 };
 
-  const c = ctx();
   const measureAt = (size: number): Measure => {
-    c.font = `${font.weight} ${size}px ${font.family}`;
+    const width = widthIn(font, size);
     // (The top of leaning letters goes further than their feet.)
     const lean = Math.abs(b.slant ?? 0) * size * 0.7;
-    return (s) => c.measureText(s).width + lean;
+    return (s) => width(s) + lean;
   };
   const scale = b.fontScale ?? 1;
   // Latin letters look smaller than CJK ones at the same pixel size.
@@ -1003,6 +1072,9 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
 
 export function clearLayoutCache(): void {
   cache.clear();
+  widths.clear();
+  measuredFont = '';
+  known = new WeakMap();
 }
 
 function roundRect(c: CanvasRenderingContext2D, b: Box, r: number) {

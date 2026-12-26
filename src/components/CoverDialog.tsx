@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useT } from '../i18n';
 import { setSeriesCover } from '../lib/cover';
-import { makeCover } from '../lib/image';
+import { makeCover } from '../lib/pagework';
 import { coverFromHtml, downloadCover, fetchAny } from '../lib/importers';
 import { logInfo, logWarn } from '../lib/log';
 import { coverWithBrowser, isNativeApp } from '../lib/native';

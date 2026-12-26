@@ -2,7 +2,8 @@ import JSZip from 'jszip';
 import { saveChapter, savePages, uid } from './db';
 import { seriesCoverOf, shareSeriesCover } from './cover';
 import { downloadPages, type Candidate, type ImportedImage, type MissingPage } from './download';
-import { imageSize, makeCover, makeThumbnail } from './image';
+import { imageSize } from './image';
+import { makeCover, makeThumbnail } from './pagework';
 import { logInfo, logWarn, since } from './log';
 import { fetchAny, fetchRendered } from './net';
 import { isPageRun, notAPage, pickChapterImages, urlsInScripts } from './pick';
@@ -384,6 +385,7 @@ export async function createChapter(input: {
     sourceLang: input.sourceLang,
     targetLang: input.targetLang,
     pageIds: pages.map((p) => p.id),
+    sizes: pages.flatMap((p) => [p.width, p.height]),
     cover: await makeThumbnail(pages[0].blob).catch(() => undefined),
     // The series artwork: from the site, else the one already chosen for its other chapters.
     seriesCover: input.coverBlob ? await makeCover(input.coverBlob, 480).catch(() => undefined) : undefined,

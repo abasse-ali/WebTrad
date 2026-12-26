@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { planChunks, sliceLayout } from '../src/lib/pipeline';
+import { planChunks } from '../src/lib/pipeline';
+import { sliceLayout } from '../src/lib/vision';
 import { quotaBackAt, resumeAfterQuota, switchToBackup } from '../src/lib/backup';
 import { getSettings, updateSettings } from '../src/lib/settings';
 import { isDailyQuota, noteQuotaSpent, fatalReason } from '../src/lib/translate/llm';
