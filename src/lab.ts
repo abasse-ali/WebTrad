@@ -72,13 +72,19 @@ async function scroll(speed: number, ms: number): Promise<void> {
 
 async function run(): Promise<void> {
   document.body.append(mark);
-  if (!localStorage.getItem('lab.pret')) {
+  if (!localStorage.getItem('lab.pret') && !location.search.includes('traduction')) {
     say('graine');
     await seed();
     localStorage.setItem('lab.pret', '1');
     say('graine posée, relance');
     location.hash = '#/';
     location.reload();
+    return;
+  }
+  if (location.search.includes('traduction')) {
+    await wait(1500);
+    await translating();
+    say('fini');
     return;
   }
   await wait(4000);
@@ -158,7 +164,7 @@ async function translating(): Promise<void> {
   });
   await job;
   say('traduit en', Math.round(performance.now() - from), 'ms', { texts, images });
-  for (const p of await getPages(ch.id)) say('page', p.index + 1, p.status, p.error ?? '', (p.bubbles ?? []).map((b) => `${b.original} [${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.w)},${Math.round(b.h)} t${Math.round(b.fontSize)}${b.patch ? ' effacé' : ''}]`));
+  for (const p of await getPages(ch.id)) say('page', p.index + 1, p.status, p.error ?? '', (p.bubbles ?? []).map((b) => `${b.original} [${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.w)},${Math.round(b.h)} t${Math.round(b.fontSize ?? 0)}${b.patch ? ' effacé' : ''}]`));
   const lines = ['webtrad.log.v1', 'webtrad.log.tail'].flatMap((k) => JSON.parse(localStorage.getItem(k) ?? '[]') as { level: string; msg: string }[]);
   for (const l of lines.filter((l) => l.level !== 'info' || /fil|lettres|Fin de/.test(l.msg)).slice(-14)) say('journal', l.level, l.msg.slice(0, 220));
   for (let k = 0; k < 6; k++) {
