@@ -14,9 +14,11 @@ import {
 } from '../lib/eleven';
 import { getSettings } from '../lib/settings';
 import { decode, playEffect, unlockStage } from '../lib/stage';
+import { soundsLike } from '../lib/tone';
 import type { Chapter } from '../lib/types';
-import { initial } from './Cover';
+import { asName, initial } from './Cover';
 import { Icon } from './Icon';
+import { SaidLine, type SaidNow } from './SaidBy';
 import { Sheet } from './Sheet';
 
 type Member = CastMember & { key: string };
@@ -34,7 +36,7 @@ function hearUrl(url: string): void {
  * a voice of the account, of ElevenLabs' library, or one made from a
  * description, and heard at once.
  */
-export function ElevenCast({ chapter, onClose, onPause }: { chapter: Chapter; onClose: () => void; onPause: () => void }) {
+export function ElevenCast({ chapter, said, onClose, onPause }: { chapter: Chapter; said?: SaidNow; onClose: () => void; onPause: () => void }) {
   const t = useT();
   const [cast, setCast] = useState<Member[]>(() => castOf(chapter.title));
   const [credits, setCredits] = useState<Credits | undefined>();
@@ -88,6 +90,16 @@ export function ElevenCast({ chapter, onClose, onPause }: { chapter: Chapter; on
           </button>
         }
       >
+        {said && (
+          <SaidLine
+            chapter={chapter}
+            bubble={said.bubble}
+            onChange={(to) => {
+              said.onChange(to);
+              refresh();
+            }}
+          />
+        )}
         <ul className="cast-list eleven-cast">
           {members.map((m) => (
             <li key={m.key}>
@@ -95,8 +107,8 @@ export function ElevenCast({ chapter, onClose, onPause }: { chapter: Chapter; on
                 {m.key === NARRATOR ? <Icon name="book" size={18} /> : initial(m.label)}
               </span>
               <span className="cast-name" title={m.label}>
-                {m.key === NARRATOR ? t('reader.voice.narrator') : m.label}
-                {m.voiceDesc && <small className="muted cast-desc">{m.voiceDesc}</small>}
+                {m.key === NARRATOR ? t('reader.voice.narrator') : asName(m.label)}
+                {m.voiceDesc && <small className="muted cast-desc">{soundsLike(m, getSettings().uiLang)}</small>}
               </span>
               {m.key !== NARRATOR ? (
                 <button
@@ -104,7 +116,7 @@ export function ElevenCast({ chapter, onClose, onPause }: { chapter: Chapter; on
                   title={t('reader.voice.cast.gender')}
                   onClick={() => {
                     const next = m.gender === 'female' ? 'male' : m.gender === 'male' ? undefined : 'female';
-                    updateMember(chapter.title, m.key, { gender: next, eleven: m.eleven?.chosen ? m.eleven : undefined }, m.label);
+                    updateMember(chapter.title, m.key, { gender: next, told: next !== undefined, eleven: m.eleven?.chosen ? m.eleven : undefined }, m.label);
                     refresh();
                   }}
                 >

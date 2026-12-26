@@ -6,6 +6,7 @@
  * woman and one for every man (voiceRoles), each chosen by ear.
  */
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { actingOf } from './acting';
 import { getSettings } from './settings';
 import { pause } from './wait';
 
@@ -124,12 +125,9 @@ export function voiceId(voice: string, lang: string): string {
   return `${googleLocale(lang)}-Chirp3-HD-${voice}`;
 }
 
-/** How fast a line is said, from how it is acted (Chirp 3: HD acts from the words; the pace follows the tags). */
+/** How fast a line is said, from how it is acted (Chirp 3: HD acts from the words; the pace follows the tone). */
 export function paceOf(tags: string | undefined, rate: number): number {
-  let pace = rate;
-  if (tags && /shouting|angry|excited|panicked|scared|frantic/.test(tags)) pace *= 1.08;
-  else if (tags && /sad|whispers|softly|tired|crying|hesitant|pained/.test(tags)) pace *= 0.92;
-  return Math.round(Math.min(1.6, Math.max(0.7, pace)) * 100) / 100;
+  return Math.round(Math.min(1.6, Math.max(0.7, rate * actingOf({ tags }).pace)) * 100) / 100;
 }
 
 /** Characters Google gives free each month with Chirp 3: HD voices (beyond them, $30 a million). */

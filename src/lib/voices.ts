@@ -4,8 +4,9 @@
  * share a voice; narration has a calm voice of its own. The voice given to a
  * character is kept in the series' cast (cast.ts).
  */
+import type { Acting } from './acting';
 import { NARRATOR, castOf, roleOf, updateMember } from './cast';
-import { spelledOut, withSays, writtenOut } from './pronounce';
+import { asSpoken, calmCapitals, heldSays, spelledOut, withSays, writtenOut } from './pronounce';
 import { withoutSites } from './text';
 import type { Bubble } from './types';
 
@@ -150,11 +151,22 @@ export function voiceForSpeaker(title: string, key: string, gender: Gender | und
 
 /**
  * The tone of one line: a shout a little faster and higher, a question a
- * little higher, trailing dots slower, a thought softer.
+ * little higher, trailing dots slower, a thought softer. With the tone the
+ * AI found (`acting`), that one is followed instead: these voices do not act
+ * by themselves, it is given a little stronger.
  */
-export function prosody(text: string, kind: Bubble['kind'], pick: Pick): Pick {
+export function prosody(text: string, kind: Bubble['kind'], pick: Pick, acting?: Acting): Pick {
   let { pitch, rate, volume } = pick;
   const t = text.trim();
+  if (acting) {
+    if (/\?\s*$/.test(t)) pitch *= 1.03;
+    return {
+      voice: pick.voice,
+      pitch: Math.min(2, Math.max(0.5, pitch * acting.pitch ** 1.6)),
+      rate: Math.min(1.6, Math.max(0.6, rate * acting.pace)),
+      volume: Math.min(1, volume * acting.gain),
+    };
+  }
   if (/!\s*[!?]*\s*$/.test(t) || /!{2,}/.test(t)) {
     rate *= 1.08;
     pitch *= 1.05;
@@ -174,12 +186,17 @@ export function prosody(text: string, kind: Bubble['kind'], pick: Pick): Pick {
  * ("<LANCE FRÉNÉTIQUE>", said "inférieur à" otherwise) and of the game's
  * windows ("[NIV. 250]", taken for an acting note by ElevenLabs), a footnote's star,
  * a tilde, a site's address lettered over the bubble. The short forms of
- * games are written out in `lang`, and the words of the reader's list for the
- * series of `title` are said as they asked (pronounce.ts). Hearts, stars,
- * notes and arrows go too: they were said by their name ("cœur noir").
+ * games, the stutters and the cries are written as they are said in `lang`,
+ * and the names of the series of `title` too, the reader's own list first
+ * (pronounce.ts). Hearts, stars, notes and arrows go too: they were said by
+ * their name ("cœur noir").
  */
 export function spokenText(text: string, lang = '', title?: string): string {
-  let t = withoutSites(text)
+  const plain = withoutSites(text);
+  const said = plain.replace(/[^\p{L}]/gu, '');
+  const capitals = said.length > 1 && said === said.toLocaleUpperCase();
+  const own = heldSays(plain, title);
+  let t = own.text
     .replace(/[*~※•·‣▪]/g, '')
     .replace(/(?!°)[\p{So}\p{Sk}\u2190-\u21ff\ufe0f\u200d]/gu, ' ')
     .replace(/[\]】}|]\s*(?=[\p{L}\p{N}])/gu, ', ')
@@ -187,16 +204,15 @@ export function spokenText(text: string, lang = '', title?: string): string {
     .replace(/(?:\s*,)+/g, ',')
     .replace(/\s+/g, ' ')
     .trim();
-  const letters = t.replace(/[^\p{L}]/gu, '');
-  const capitals = letters.length > 1 && letters === letters.toLocaleUpperCase();
   if (lang) t = writtenOut(t, lang);
   if (capitals) {
     t = t.toLocaleLowerCase().replace(/(^|[.!?…]\s+)(\p{L})/gu, (_, a: string, b: string) => a + b.toLocaleUpperCase());
     // "i" alone is "I" in English.
     t = t.replace(/\bi\b/g, 'I');
     t = spelledOut(t);
-  }
-  return withSays(t, title);
+  } else if (lang) t = calmCapitals(t);
+  if (lang) t = asSpoken(t, lang);
+  return own.back(withSays(t, title, lang)).trim();
 }
 
 /**

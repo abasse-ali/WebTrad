@@ -947,7 +947,14 @@ export function speakerOf(item: { speaker?: unknown; gender?: unknown; kind?: un
   };
 }
 
-const SPEAKER_RULES = `- "speaker": who says it, so that it can be read aloud with that character's voice. The character's name when the story gives it, else a short description of how they look that you would give again on every page ("masked man", "pink-haired nurse", "red-haired girl in a hoodie"). When a list of characters is given, reuse its labels exactly for the same people. Follow the tail of the bubble to the character. "narrator" for narration boxes, "sign" for written text in the scenery.
+/** In which language someone the story does not name is described: the reader's, who sees it while the voice reads. */
+export function describedIn(lang: string | undefined): string {
+  const code = (lang ?? 'en').split('-')[0];
+  if (code === 'en') return '("masked man", "pink-haired nurse", "red-haired girl in a hoodie")';
+  return code === 'fr' ? 'in French ("homme masqué", "infirmière aux cheveux roses", "fille rousse à capuche")' : `in ${englishName(lang!)} (as "masked man" or "pink-haired nurse" is in English)`;
+}
+
+const speakerRules = (lang?: string) => `- "speaker": who says it, so that it can be read aloud with that character's voice. The character's name when the story gives it, else a short description of how they look that you would give again on every page, ${describedIn(lang)}. When a list of characters is given, reuse its labels exactly for the same people. Follow the tail of the bubble to the character. "narrator" for narration boxes, "sign" for written text in the scenery.
 - "gender": "male", "female" or "unknown", the speaker's, from the drawing and the way they speak.
 - "kind": "dialogue", "thought" (thought bubbles, inner voice), "narration", "sign", or "sfx" for a sound effect drawn on the artwork (DU-DOOM, BRUSH, DUN…) if you list one by mistake: it is never translated.`;
 
@@ -986,7 +993,7 @@ export function chorusOf(item: { speaker?: unknown; together?: unknown }): strin
 /** One character known under two labels (a description, then their name): one voice. */
 export const SAME_AS_RULE = `- "same_as": when the speaker is a character of the list known there by another label (a description given before the story named them: "priest in green" now called "Pascal"), that label exactly; else "".`;
 
-function visionPrompt(order: 'yxyx' | 'xyxy'): string {
+function visionPrompt(order: 'yxyx' | 'xyxy', target: string): string {
   const box = order === 'xyxy' ? '[xmin, ymin, xmax, ymax]' : '[ymin, xmin, ymax, xmax]';
   const key = order === 'xyxy' ? 'bbox_2d' : 'box_2d';
   return `You are an expert manga, manhwa, manhua, webtoon and comics translator with perfect OCR skills.
@@ -1008,7 +1015,7 @@ How to translate, like a professional scanlation team:
 - Only text in the target language: no notes, no romanisation, no alternatives, no emoji or flags, no line breaks inside a translation.
 - Every word in the target language and spelled right: translate slang and kids' words too (cooties → microbes), and read each translation again for typos before answering.
 For each text also say who speaks it:
-${SPEAKER_RULES}
+${speakerRules(target)}
 Also give the language of the original text as an ISO 639-1 code ("ko", "ja", "zh-Hans", "zh-Hant", "en"…).
 Only list text that is really drawn in this image: never add, guess or continue lines (the story so far is context only), and never repeat an item.
 Answer with JSON only: {"source_language":"<code>","bubbles":[{"${key}":${box.replace(/ /g, '')},"kind":"dialogue|thought|narration|sign","speaker":"...","gender":"male|female|unknown","text":"...","translation":"..."}]} in reading order. List each piece of text once, one item per block of lettering: never split the lines of one block into several items, and never merge two separate blocks (two bubbles drawn touching or joined are two items). Return {"bubbles":[]} if there is no text.`;
@@ -1073,7 +1080,7 @@ export async function visionTranslate(
   const answer = await chat(
     llm,
     [
-      { role: 'system', content: visionPrompt(order) },
+      { role: 'system', content: visionPrompt(order, target) },
       {
         role: 'user',
         content: [
@@ -1145,12 +1152,12 @@ export async function visionTranslate(
 export async function identifySpeakers(
   imageDataUrl: string,
   texts: { id: number; text: string }[],
-  context: { characters?: string; before?: string },
+  context: { characters?: string; before?: string; lang?: string },
   signal?: AbortSignal,
   llm: LlmSettings = getSettings().llm,
 ): Promise<Map<number, Pick<VisionBubble, 'speaker' | 'gender' | 'kind' | 'sfx'> & { sameAs?: string; chorus?: string[] }>> {
   const prompt = `You help read a manga, manhwa or webtoon page aloud with one voice per character. In the image, each text has a red number next to it. For every number, say who speaks it:
-${SPEAKER_RULES}
+${speakerRules(context.lang)}
 ${VOICE_RULES}
 ${SAME_AS_RULE}
 Answer with JSON only: {"items":[{"id":<number>,"speaker":"...","together":[],"same_as":"","gender":"male|female|unknown","kind":"dialogue|thought|narration|sign|sfx"}]}, one entry per number.`;

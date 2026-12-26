@@ -188,7 +188,17 @@ function drawArrow(c: CanvasRenderingContext2D, t: Tail, label: string, r: numbe
 
 /** The last lines of the page before, with who said them: who is talking as the page begins. */
 export function linesBefore(prev: Page | undefined, layout?: Chapter['layout']): string | undefined {
-  const items = prev ? readable(prev.bubbles, layout).slice(-6) : [];
+  return linesSaid(prev ? readable(prev.bubbles, layout).slice(-6) : []);
+}
+
+/** Keeps what the reader says of a bubble (who says it): on its page as it is now. */
+export async function tellWho(page: Page, id: string, to: Partial<Bubble>): Promise<void> {
+  const fresh = (await getPage(page.id)) ?? page;
+  await patchPage(page.id, { bubbles: fresh.bubbles.map((b) => (b.id === id ? { ...b, ...to } : b)) });
+}
+
+/** Lines with who said them, as they are told to the AI. */
+export function linesSaid(items: Bubble[]): string | undefined {
   if (items.length === 0) return undefined;
   return items
     .map((b) => {
@@ -207,7 +217,7 @@ async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | 
     if (signal?.aborted) throw aborted();
     const texts = strip.items.map((b, i) => ({ id: i + 1, text: b.original || b.translation }));
     try {
-      const answer = await identifySpeakers(strip.image, texts, { characters: charactersFor(chapter.title), before }, signal, await imageReader(signal));
+      const answer = await identifySpeakers(strip.image, texts, { characters: charactersFor(chapter.title), before, lang: chapter.targetLang }, signal, await imageReader(signal));
       strip.items.forEach((b, i) => found.set(b.id, answer.get(i + 1) ?? {}));
     } catch (err) {
       if ((err as Error).name === 'AbortError') throw err;
@@ -219,7 +229,7 @@ async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | 
   const fresh = (await getPage(page.id)) ?? page;
   const bubbles = fresh.bubbles.map((b) => {
     const f = found.get(b.id);
-    if (!f) return b;
+    if (!f || b.told) return b;
     // "dialogue" marks a bubble as asked even when the AI could not tell.
     const out: Bubble = { ...b, speaker: f.speaker ?? b.speaker, gender: f.gender ?? b.gender, kind: f.kind ?? 'dialogue', chorus: f.chorus ?? b.chorus };
     // A sound effect read from the artwork: not read out.

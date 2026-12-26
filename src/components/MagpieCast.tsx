@@ -5,14 +5,15 @@ import { NARRATOR, magpieSample, magpieSpeakerOf } from '../lib/dub';
 import { SPEAKER_GENDER, speakersFor, type MagpieVoices } from '../lib/magpie';
 import { decode, playEffect, unlockStage } from '../lib/stage';
 import type { Chapter } from '../lib/types';
-import { initial } from './Cover';
+import { asName, initial } from './Cover';
 import { Icon } from './Icon';
+import { SaidLine, type SaidNow } from './SaidBy';
 import { Sheet } from './Sheet';
 
 type Member = CastMember & { key: string };
 
 /** The characters of the series and their NVIDIA voices: each can be given another one, and heard. */
-export function MagpieCast({ chapter, onClose, onPause }: { chapter: Chapter; onClose: () => void; onPause: () => void }) {
+export function MagpieCast({ chapter, said, onClose, onPause }: { chapter: Chapter; said?: SaidNow; onClose: () => void; onPause: () => void }) {
   const t = useT();
   const [cast, setCast] = useState<Member[]>(() => castOf(chapter.title));
   const [speakers, setSpeakers] = useState<MagpieVoices>({});
@@ -65,6 +66,16 @@ export function MagpieCast({ chapter, onClose, onPause }: { chapter: Chapter; on
         </button>
       }
     >
+      {said && (
+        <SaidLine
+          chapter={chapter}
+          bubble={said.bubble}
+          onChange={(to) => {
+            said.onChange(to);
+            refresh();
+          }}
+        />
+      )}
       <ul className="cast-list">
         {members.map((m) => (
           <li key={m.key}>
@@ -72,7 +83,7 @@ export function MagpieCast({ chapter, onClose, onPause }: { chapter: Chapter; on
               {m.key === NARRATOR ? <Icon name="book" size={18} /> : initial(m.label)}
             </span>
             <span className="cast-name" title={m.label}>
-              {m.key === NARRATOR ? t('reader.voice.narrator') : m.label}
+              {m.key === NARRATOR ? t('reader.voice.narrator') : asName(m.label)}
             </span>
             {m.key !== NARRATOR ? (
               <button
@@ -80,7 +91,7 @@ export function MagpieCast({ chapter, onClose, onPause }: { chapter: Chapter; on
                 title={t('reader.voice.cast.gender')}
                 onClick={() => {
                   const next = m.gender === 'female' ? 'male' : m.gender === 'male' ? undefined : 'female';
-                  updateMember(chapter.title, m.key, { gender: next, magpie: m.magpie?.chosen ? m.magpie : undefined }, m.label);
+                  updateMember(chapter.title, m.key, { gender: next, told: next !== undefined, magpie: m.magpie?.chosen ? m.magpie : undefined }, m.label);
                   refresh();
                 }}
               >

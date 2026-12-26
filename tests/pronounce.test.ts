@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { saysOf, setSays, writtenOut } from '../src/lib/pronounce';
+import { autoSaysOf, plausibleSay, rememberSays, roman, saysOf, setSays, writtenOut } from '../src/lib/pronounce';
 import { spokenText } from '../src/lib/voices';
 
 const store = new Map<string, string>();
@@ -54,6 +54,7 @@ describe('the short forms of games, said in full', () => {
   it('a stretched cry is shortened', () => {
     expect(fr('NOOOOOOOON !!!')).toBe('Nooon !!!');
     expect(fr('AAAAAH')).toBe('Aaah');
+    expect(fr('Aaaaaaaah ! Nooooon !')).toBe('Aaah ! Nooon !');
   });
 
   it('in English, and other languages left as they are', () => {
@@ -92,5 +93,100 @@ describe('the reader’s own list', () => {
     setSays(chapter12, [{ word: 'S.A.', as: 'essa' }]);
     expect(spokenText('La S.A. attaque', 'fr', chapter12)).toBe('La essa attaque');
     expect(spokenText('La SxAx attaque', 'fr', chapter12)).toBe('La SxAx attaque');
+  });
+});
+
+describe('spoken as people speak', () => {
+  it('stutters: the start of the word, not the name of a letter', () => {
+    expect(fr('M-MAIS QU’EST-CE QUE…')).toBe('Me-mais qu’est-ce que…');
+    expect(fr('J-j-je ne sais pas !')).toBe('Je-je-je ne sais pas !');
+    expect(fr('QU-QUOI ?!')).toBe('Que-quoi ?!');
+    expect(fr('C-c’est toi ?')).toBe('Se-c’est toi ?');
+    expect(fr('G-Grid !')).toBe('Gue-Grid !');
+    expect(fr('T… tu mens !')).toBe('Te-tu mens !');
+    expect(fr('A… attends !')).toBe('A-attends !');
+  });
+
+  it('words with a hyphen and sentences left open are no stutter', () => {
+    for (const line of ['Peut-être que non', 'A-t-il fini ?', 'Y a-t-il quelqu’un ?', 'Un t-shirt', 'C’est-à-dire', 'Vas-y !', 'Non-non', 'Je… je ne sais pas…']) expect(fr(line)).toBe(line);
+    expect(fr('Il y a… attends, quoi ?')).toBe('Il y a… attends, quoi ?');
+  });
+
+  it('cries and noises as a French voice says them', () => {
+    expect(fr('TCH !')).toBe('Tche !');
+    expect(fr('Hmph.')).toBe('Hum.');
+    expect(fr('Huh ? Uh… Ouch !')).toBe('Hein ? Euh… Aïe !');
+    expect(fr('SHHH !')).toBe('Chut !');
+    // Words that look like them.
+    expect(fr('Un hub, une hutte')).toBe('Un hub, une hutte');
+  });
+
+  it('ranks, letter by letter', () => {
+    expect(fr('UN DONJON DE RANG S !')).toBe('Un donjon de rang S !');
+    expect(fr('Un chasseur de rang SSS')).toBe('Un chasseur de rang S S S');
+    expect(fr('Objet de rang SS+')).toBe('Objet de rang S S plus');
+    expect(fr('La classe a gagné')).toBe('La classe a gagné');
+  });
+
+  it('numbers set in groups, Roman ones, money and units', () => {
+    expect(fr('1 000 000 PIÈCES')).toBe('1000000 pièces');
+    expect(fr('10.000 PV')).toBe('10000 points de vie');
+    expect(fr('3,5 mètres')).toBe('3,5 mètres');
+    expect(fr('En 2025, 300 soldats')).toBe('En 2025, 300 soldats');
+    expect(fr('CHAPITRE IV')).toBe('Chapitre 4');
+    expect(fr('Louis XIV')).toBe('Louis 14');
+    expect(fr('10 000 ₩ en 30s')).toBe('10000 wons en 30 secondes');
+    expect(roman('XIV')).toBe(14);
+    expect(roman('IIX')).toBe(0);
+    expect(roman('MIX')).toBe(0);
+  });
+
+  it('Korean and Japanese ways to call someone', () => {
+    expect(fr('Grid-nim !')).toBe('Grid-nime !');
+    expect(fr('Hyung !')).toBe('Yong !');
+    expect(fr('Naruto-kun')).toBe('Naruto-koune');
+    expect(fr('Tanaka-san, le san')).toBe('Tanaka-sanne, le san');
+  });
+
+  it('a word in capitals for weight is said as a word, a short form is not', () => {
+    expect(fr('C’est MON épée')).toBe('C’est mon épée');
+    expect(fr('Il est TELLEMENT fort')).toBe('Il est tellement fort');
+    expect(fr('Le PNJ dit NON')).toBe('Le PNJ dit non');
+    expect(fr('La CIA')).toBe('La CIA');
+  });
+
+  it('letters no French voice can read are left out', () => {
+    expect(fr('쿵 Attention !')).toBe('Attention !');
+    expect(fr('「Grid」')).toBe('Grid');
+    // A Japanese voice reads them.
+    expect(spokenText('はい', 'ja')).toBe('はい');
+  });
+});
+
+describe('names said as they should be, found by themselves', () => {
+  const title = 'Le Forgeron - Chapitre 3';
+
+  it('another spelling of the name, not a translation nor another name', () => {
+    const good = [['Youngwoo', 'Yong-ou'], ['Jinwoo', 'Djine-ou'], ['Yura', 'Youra'], ['Cha Hae-In', 'Tcha Hè-ine'], ['Geum', 'Gueume'], ['Xuan', 'Chouane'], ['Qin', 'Tchine'], ['Ryu', 'Riou'], ['Chugong', 'Tchougong']];
+    for (const [name, as] of good) expect(plausibleSay(name, as), name).toBe(true);
+    const bad = [['Grid', 'Grille'], ['Youngwoo', 'Monsieur Kim'], ['Beru', 'Le roi des fourmis'], ['Baek Yoonho', 'Baek Yoonho'], ['boss', 'bosse'], ['Sung', 'Chant']];
+    for (const [name, as] of bad) expect(plausibleSay(name, as), name).toBe(false);
+  });
+
+  it('those of the texts are kept for the series, in that language; the reader’s own go first', () => {
+    expect(rememberSays(title, 'fr', { Jinwoo: 'Djine-ou', Yura: 'Youra', Beru: 'Bérou', Igris: 'Le chevalier' }, ['JINWOO, où est Yura ?'])).toBe(2);
+    expect(autoSaysOf(title, 'fr').map((s) => s.word)).toEqual(['Jinwoo', 'Yura']);
+    expect(spokenText('JINWOO !', 'fr', 'Le Forgeron - Chapitre 9')).toBe('Djine-ou !');
+    expect(spokenText('Jinwoo!', 'en', title)).toBe('Jinwoo!');
+    setSays(title, [{ word: 'Jinwoo', as: 'Jinne-wou' }]);
+    expect(spokenText('Jinwoo et Yura', 'fr', title)).toBe('Jinne-wou et Youra');
+    // Known already: not twice.
+    expect(rememberSays(title, 'fr', { Yura: 'Youra' }, ['Yura'])).toBe(0);
+  });
+
+  it('anything else in the answer changes nothing', () => {
+    expect(rememberSays(title, 'fr', 'non', ['Yura'])).toBe(0);
+    expect(rememberSays(title, 'fr', [{ Yura: 'Youra' }], ['Yura'])).toBe(0);
+    expect(rememberSays(title, 'fr', { Yura: 3 }, ['Yura'])).toBe(0);
   });
 });

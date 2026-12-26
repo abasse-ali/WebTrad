@@ -39,13 +39,15 @@ export class Lane {
         turn,
         start: () => {
           signal?.removeEventListener('abort', drop);
+          // (Its place is given back as it was taken, whatever its turn becomes meanwhile.)
+          const side = Boolean(turn.side);
           this.running++;
-          if (turn.side) this.sides++;
+          if (side) this.sides++;
           void (async () => job())()
             .then(resolve, reject)
             .finally(() => {
               this.running--;
-              if (turn.side) this.sides--;
+              if (side) this.sides--;
               this.next();
             });
         },

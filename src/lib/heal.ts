@@ -6,7 +6,7 @@
  * pieces of the drawing as big as the hole where the right answer is known:
  * the one that did better there is trusted here, place by place.
  */
-import { fillAlongLines, fillPlain, fillWithBits, type Piece } from './fill';
+import { fillAlongLines, fillPlain, fillWithBits, joinStrokes, type Piece } from './fill';
 import type { Pixels } from './imageproc';
 import type { Box } from './text';
 
@@ -27,6 +27,9 @@ function half(l: Piece): Piece {
     }
   return { w, h, rgb, hole };
 }
+
+/** The bits of a tone, of hatching, put back this right (see `betterWay`): nothing is joined by hand there. */
+const REGULAR = 4.5;
 
 /** How many pixels the hole has to be eaten from its sides to be gone. */
 function depthOf({ w, h, hole }: Piece): number {
@@ -199,8 +202,11 @@ function plainParts({ w, h, rgb, hole }: Piece): Uint8Array | null {
   return some ? out : null;
 }
 
-/** For each place of the piece half as big, whether carrying the lines did better than copying bits (1) or not (0). */
-function betterWay(bits: Piece, lines: Piece): Float32Array {
+/**
+ * For each place of the piece half as big: whether carrying the lines did
+ * better than copying bits (1) or not (0), and how wrong the bits were.
+ */
+function betterWay(bits: Piece, lines: Piece): { way: Float32Array; wrong: Float32Array } {
   const { w, h, hole } = bits;
   const shift = Math.max(4, depthOf(bits) * 2 + 2);
   const wrong = [new Float32Array(w * h), new Float32Array(w * h)];
@@ -238,7 +244,11 @@ function betterWay(bits: Piece, lines: Piece): Float32Array {
   const [a, b] = wrong.map((v) => around(v, w, h, NEAR));
   const n = around(tried, w, h, NEAR);
   const all = wrong.map((v) => v.reduce((s, x) => s + x, 0));
-  return a.map((v, p) => ((n[p] > 0.02 ? b[p] < v : all[1] < all[0]) ? 1 : 0));
+  const count = tried.reduce((s, x) => s + x, 0);
+  return {
+    way: a.map((v, p) => ((n[p] > 0.02 ? b[p] < v : all[1] < all[0]) ? 1 : 0)),
+    wrong: a.map((v, p) => (n[p] > 0.02 ? v / n[p] : count > 0 ? all[0] / count : 99)),
+  };
 }
 
 /**
@@ -278,15 +288,35 @@ export function heal(px: Pixels, box: Box, hole: Uint8Array): Pixels | null {
     }
   }
   if (rest) {
-    const lines: Piece = { w, h, rgb: rgb.slice(), hole };
-    if (!fillWithBits(bits) || !fillAlongLines(lines)) return null;
+    // Both ways tried on the piece half as big.
     const small = half(bits);
-    const share = around(betterWay(small, half(lines)), small.w, small.h, 2);
-    for (let p = 0; p < hole.length; p++) {
-      if (!hole[p]) continue;
-      const c = p % w;
-      const f = share[Math.min(small.h - 1, ((p - c) / w) >> 1) * small.w + Math.min(small.w - 1, c >> 1)];
-      for (let k = p * 3; k < p * 3 + 3; k++) rgb[k] += (lines.rgb[k] - rgb[k]) * f;
+    const smallLines: Piece = { ...small, rgb: small.rgb.slice() };
+    if (!fillWithBits(small) || !fillAlongLines(smallLines, 0.65)) return null;
+    const { way, wrong } = betterWay(small, smallLines);
+    const at = (p: number) => Math.min(small.h - 1, Math.floor(p / w) >> 1) * small.w + Math.min(small.w - 1, (p % w) >> 1);
+    // The strokes that come out on both sides of the letters first, where
+    // the drawing is not one that bits of it put back dot for dot.
+    const was = rgb.slice();
+    const drawn = joinStrokes(bits);
+    if (drawn) {
+      hole = hole.map((v, p) => {
+        if (!v || !drawn[p]) return v;
+        if (wrong[at(p)] > REGULAR) return 0;
+        for (let k = p * 3; k < p * 3 + 3; k++) rgb[k] = was[k];
+        return 1;
+      });
+      bits.hole = hole;
+      rest = hole.includes(1);
+    }
+    if (rest) {
+      const lines: Piece = { w, h, rgb: rgb.slice(), hole };
+      if (!fillWithBits(bits) || !fillAlongLines(lines)) return null;
+      const share = around(way, small.w, small.h, 2);
+      for (let p = 0; p < hole.length; p++) {
+        if (!hole[p]) continue;
+        const f = share[at(p)];
+        for (let k = p * 3; k < p * 3 + 3; k++) rgb[k] += (lines.rgb[k] - rgb[k]) * f;
+      }
     }
   }
   const out = new Uint8ClampedArray(w * h * 4);

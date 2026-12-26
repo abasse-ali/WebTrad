@@ -235,6 +235,16 @@ const fr = {
   'voice.options.say.word': 'Mot',
   'voice.options.say.as': 'Se dit',
   'voice.options.say.remove': 'Supprimer ce mot',
+  'voice.options.say.found': 'Trouvées par l’app ({n})',
+  'voice.options.say.correct': 'Corriger',
+  'voice.said.by': 'Dit par',
+  'voice.said.bubble': 'Dit par (lecture à voix haute)',
+  'voice.said.hint': 'Pas la bonne voix ? Choisis qui parle : la bulle est redite à la reprise, et ton choix est gardé.',
+  'voice.said.man': 'Un homme',
+  'voice.said.woman': 'Une femme',
+  'voice.said.other': 'Un autre personnage…',
+  'voice.said.name': 'Son nom',
+  'voice.said.add': 'Ajouter',
   'voice.options.tap': 'Touche une bulle pendant la lecture : la voix reprend à partir d’elle.',
   'reader.voice.none': 'Aucune voix de synthèse sur cet appareil',
   'reader.voice.sample': 'Bonjour, je suis {name}.',
@@ -358,7 +368,13 @@ const fr = {
   'mix.pick.noDevice': 'Aucune voix naturelle de l’appareil dans cette langue.',
   'mix.roles': 'Voix de la lecture (Google)',
   'mix.everyone': 'Les personnages',
-  'mix.roles.hint': 'Le narrateur garde sa voix. Le héros a la sienne ; toutes les femmes en partagent une, tous les hommes une autre. Un personnage à qui tu donnes une voix avec « Changer » garde la sienne.',
+  'mix.roles.hint': 'Le narrateur garde sa voix. Le héros a la sienne ; toutes les femmes (et les enfants) en partagent une, tous les hommes une autre. Un personnage à qui tu donnes une voix avec « Changer » garde la sienne.',
+  'mix.tones': 'Nuancer chaque personnage',
+  'mix.tones.hint': 'Même voix, mais un peu plus aiguë ou plus grave selon le personnage et son âge, pour les reconnaître.',
+  'mix.same': 'C’est en fait…',
+  'mix.same.none': 'Choisir un personnage',
+  'mix.same.do': 'Réunir',
+  'mix.same.hint': 'Deux noms pour une seule personne ? Réunis-les : ils parlent avec une seule voix.',
   'mix.roles.noKey': 'Pour que le héros, les femmes et les hommes aient des voix humaines, ajoute une clé Google Cloud dans Réglages › Lecture à voix haute.',
   'mix.role.hero': 'Héros',
   'mix.role.women': 'Femmes',
@@ -905,6 +921,16 @@ const en: Record<MessageKey, string> = {
   'voice.options.say.word': 'Word',
   'voice.options.say.as': 'Said as',
   'voice.options.say.remove': 'Remove this word',
+  'voice.options.say.found': 'Found by the app ({n})',
+  'voice.options.say.correct': 'Correct',
+  'voice.said.by': 'Said by',
+  'voice.said.bubble': 'Said by (reading aloud)',
+  'voice.said.hint': 'Not the right voice? Choose who speaks: the bubble is said again when the voice goes on, and your choice is kept.',
+  'voice.said.man': 'A man',
+  'voice.said.woman': 'A woman',
+  'voice.said.other': 'Another character…',
+  'voice.said.name': 'Their name',
+  'voice.said.add': 'Add',
   'voice.options.tap': 'Tap a bubble while reading: the voice goes on from it.',
   'reader.voice.none': 'No speech voices on this device',
   'reader.voice.sample': 'Hello, I am {name}.',
@@ -1028,7 +1054,13 @@ const en: Record<MessageKey, string> = {
   'mix.pick.noDevice': 'No natural voice of the device in this language.',
   'mix.roles': 'Reading voices (Google)',
   'mix.everyone': 'The characters',
-  'mix.roles.hint': 'The narrator keeps their voice. The hero has their own; all the women share one, all the men another. A character you give a voice with “Change” keeps theirs.',
+  'mix.roles.hint': 'The narrator keeps their voice. The hero has their own; all the women (and the children) share one, all the men another. A character you give a voice with “Change” keeps theirs.',
+  'mix.tones': 'Shade each character',
+  'mix.tones.hint': 'The same voice, a little higher or lower for each character and their age, to tell them apart.',
+  'mix.same': 'They are in fact…',
+  'mix.same.none': 'Choose a character',
+  'mix.same.do': 'Join',
+  'mix.same.hint': 'Two names for one person? Join them: they speak with one voice.',
   'mix.roles.noKey': 'For human voices for the hero, the women and the men, add a Google Cloud key in Settings › Read aloud.',
   'mix.role.hero': 'Hero',
   'mix.role.women': 'Women',
@@ -1341,9 +1373,15 @@ function tight(s: string): string {
   return s.replace(/ (?=[:;!?»%](?:\s|$|[.,)]))/g, '\u00a0').replace(/« /g, '«\u00a0');
 }
 
+/** What "de" loses its e before, in names and descriptions ("Voix d’Irène", "Voix d’homme masqué"; but "de Huroi"). */
+const ELIDES = /^(?:[aeiouàâéèêëîïôùûü]|h(?:omme|abitante?|ôte|ôtesse|umaine?|éroïne|erboriste)(?![a-zà-ü]))/i;
+
 export function translate(lang: 'fr' | 'en', key: MessageKey, vars?: Record<string, string | number>): string {
   let s: string = dictionaries[lang][key] ?? fr[key] ?? key;
-  if (lang === 'fr') s = tight(s);
+  if (lang === 'fr') {
+    s = tight(s);
+    if (vars) s = s.replace(/\bde \{(\w+)\}/g, (all, k: string) => (ELIDES.test(String(vars[k] ?? '')) ? `d’{${k}}` : all));
+  }
   // "{n|page|pages}": the first for one (in French, none too), the second for more.
   s = s.replace(/\{(\w+)\|([^|{}]*)\|([^{}]*)\}/g, (_, k: string, one: string, many: string) => {
     const n = Number(vars?.[k]);

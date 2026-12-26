@@ -53,6 +53,12 @@ export interface CastMember {
   hero?: boolean;
   /** Google voice chosen by ear for them alone (with `picked`). */
   google?: string;
+  /** How many times more the gender and the age kept were said than others: one wrong answer does not last. */
+  sure?: { gender?: number; age?: number };
+  /** The reader gave the gender: it stays. */
+  told?: boolean;
+  /** How high they speak, against the voice they share with others (tone.ts). */
+  tone?: number;
 }
 
 type Store = Record<string, Record<string, CastMember>>;
@@ -199,6 +205,39 @@ function save(store: Store): void {
   }
 }
 
+/** Times more a value may have been said than the others: past it, being wrong for long could not be mended. */
+const SURE_MAX = 6;
+
+/**
+ * What is believed of a character after one more answer of the AI: the value
+ * said most often. The first answer used to stay for the whole series: a
+ * woman taken once for a man had a man's voice in every chapter.
+ */
+export function believed<T>(kept: T | undefined, sure: number | undefined, said: T): { value: T; sure: number } {
+  if (kept === undefined || kept === said) return { value: said, sure: Math.min(SURE_MAX, (kept === undefined ? 0 : (sure ?? 1)) + 1) };
+  const left = (sure ?? 1) - 1;
+  return left < 0 ? { value: said, sure: 1 } : { value: kept, sure: left };
+}
+
+/** The gender of a character as said once more; the voices given for the other one are given again. */
+function hearGender(m: CastMember, said: 'male' | 'female'): void {
+  if (m.told) return;
+  const now = believed(m.gender, m.sure?.gender, said);
+  m.sure = { ...m.sure, gender: now.sure };
+  if (now.value === m.gender) return;
+  const changed = m.gender !== undefined;
+  m.gender = now.value;
+  if (!changed) return;
+  delete m.tone;
+  if (!m.picked) {
+    delete m.via;
+    delete m.voice;
+    delete m.pitch;
+  }
+  if (!m.eleven?.chosen) delete m.eleven;
+  if (!m.magpie?.chosen) delete m.magpie;
+}
+
 /** The key of a chapter's series (its title when it has no series). */
 export function seriesKeyOf(title: string): string {
   return seriesOf(title).key || title.trim().toLowerCase();
@@ -239,7 +278,7 @@ export interface Role {
 }
 
 /** What tells who says a line; with its text, an inner voice is told from the narration. */
-export type Said = Pick<Bubble, 'speaker' | 'gender' | 'kind'> & { translation?: string };
+export type Said = Pick<Bubble, 'speaker' | 'gender' | 'kind' | 'told'> & { translation?: string };
 
 /**
  * Who says a line: the narrator for narration, captions and signs; else the
@@ -248,12 +287,12 @@ export type Said = Pick<Bubble, 'speaker' | 'gender' | 'kind'> & { translation?:
  *
  * A box in the first person ("Je dois finir mon épée…") is an inner voice,
  * whatever the AI called it: the one of the character named with it, else
- * the hero's.
+ * the hero's. What the reader said of a bubble is taken as it is.
  */
 export function roleOf(title: string | undefined, b: Said): Role {
   const narrator: Role = { key: NARRATOR, narrator: true, unknown: false };
   const someone = !isNarrator(b.speaker) && speakerKey(b.speaker!) !== '';
-  const inner = b.kind !== 'sign' && !/^(sign|text|caption|syst[eè]me?)$/i.test(b.speaker?.trim() ?? '') && b.translation !== undefined && firstPerson(b.translation);
+  const inner = !b.told && b.kind !== 'sign' && !/^(sign|text|caption|syst[eè]me?)$/i.test(b.speaker?.trim() ?? '') && b.translation !== undefined && firstPerson(b.translation);
   if (b.kind === 'narration' || b.kind === 'sign' || tellsStory(b.speaker)) {
     if (!inner) return narrator;
     if (!someone) {
@@ -313,18 +352,52 @@ export function rememberSpeakers(title: string, bubbles: Bubble[]): void {
     const key = resolve(cast, own);
     const m = (cast[key] ??= { label: sheetOf(series, s.label)?.names[0] ?? s.label, seen: 0 });
     m.seen++;
-    if (!m.gender) m.gender = s.gender ?? genderOfLabel(s.label);
+    // (A known character's is on their sheet.)
+    const gender = s.gender ?? genderOfLabel(s.label);
+    if (gender && !sheetOf(series, s.label)) hearGender(m, gender);
     applySheet(series, m);
   }
   save(store);
+}
+
+/** How characters sound, as the AI says it with their lines: the voice described first, the age said most often. */
+export function rememberVoices(title: string, said: { label: string; voice?: string; age?: string }[]): void {
+  const store = load();
+  const series = seriesKeyOf(title);
+  let changed = false;
+  for (const s of said) {
+    const voice = s.voice?.trim().slice(0, 200);
+    const age = s.age?.trim().toLowerCase().slice(0, 20);
+    if (isNarrator(s.label) || (!voice && !age)) continue;
+    const cast = (store[series] ??= {});
+    const own = keyFor(series, s.label);
+    const m = own ? cast[resolve(cast, own)] : undefined;
+    // (A known character's are on their sheet.)
+    if (!m || sheetOf(series, m.label)) continue;
+    if (voice && !m.voiceDesc) {
+      m.voiceDesc = voice;
+      delete m.tone;
+    }
+    if (age && /^(?:child|teen|young adult|adult|old)$/.test(age)) {
+      const now = believed(m.age, m.sure?.age, age);
+      m.sure = { ...m.sure, age: now.sure };
+      if (now.value !== m.age) {
+        m.age = now.value;
+        delete m.tone;
+      }
+    }
+    changed = true;
+  }
+  if (changed) save(store);
 }
 
 /**
  * Two labels of one character (`older`, a description given before the story
  * named them; `name`, what they are called now): the older one points at the
  * name, which keeps the voices given under it unless it had its own.
+ * `told`: by the reader, who knows better than what keeps two names apart.
  */
-export function sameCharacter(title: string, older: string, name: string): void {
+export function sameCharacter(title: string, older: string, name: string, told = false): void {
   if (isNarrator(older) || isNarrator(name)) return;
   const store = load();
   const series = seriesKeyOf(title);
@@ -337,7 +410,7 @@ export function sameCharacter(title: string, older: string, name: string): void 
   const old = cast[a];
   const now = cast[b] ?? { label: sheetOf(series, name)?.names[0] ?? name, seen: 0 };
   applySheet(series, now);
-  if (apart(series, old, now)) return;
+  if (!told && apart(series, old, now)) return;
   cast[b] = joined(now, old);
   cast[a] = { label: old.label, seen: old.seen, gender: old.gender, sameAs: b };
   save(store);
@@ -359,12 +432,13 @@ export function charactersFor(title: string): string | undefined {
     .filter((m) => m.key !== NARRATOR)
     .slice(0, 24);
   if (list.length === 0) return undefined;
+  const hero = heroKey(title);
   return list
     .map((m) => {
       const before = Object.entries(all)
         .filter(([k, o]) => o.sameAs && resolve(all, k) === m.key)
         .map(([, o]) => o.label);
-      const about = [m.gender, before.length > 0 ? `before: ${before.slice(0, 3).join(', ')}` : ''].filter(Boolean).join('; ');
+      const about = [m.gender, m.key === hero ? 'the hero' : '', before.length > 0 ? `before: ${before.slice(0, 3).join(', ')}` : ''].filter(Boolean).join('; ');
       return `- ${m.label}${about ? ` (${about})` : ''}`;
     })
     .join('\n');
@@ -396,6 +470,7 @@ export function resetVoices(title: string): void {
     }
     if (!m.eleven?.chosen) delete m.eleven;
     if (!m.magpie?.chosen) delete m.magpie;
+    delete m.tone;
   }
   save(store);
 }

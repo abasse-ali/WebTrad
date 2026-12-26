@@ -5,7 +5,9 @@
  * crossfade. The audio context is opened from a tap (iOS plays nothing
  * otherwise), then everything can start on its own.
  */
+import type { Acting } from './acting';
 import { getSettings } from './settings';
+import { echo, levelGain, voiced } from './sound';
 import { stretch } from './tempo';
 
 let ctx: AudioContext | null = null;
@@ -13,6 +15,8 @@ let master: GainNode;
 let voiceBus: GainNode;
 let sfxBus: GainNode;
 let ambienceBus: GainNode;
+/** The inner voices: the same way out, with a faint echo. */
+let innerBus: GainNode | null = null;
 let ambience: { id: string; source: AudioBufferSourceNode; gain: GainNode } | null = null;
 const live = new Set<AudioBufferSourceNode>();
 const decoded = new Map<string, Promise<AudioBuffer>>();
@@ -84,6 +88,7 @@ export function unlockStage(): void {
     ctx = new Ctor();
     master = ctx.createGain();
     master.connect(ctx.destination);
+    innerBus = null;
     voiceBus = ctx.createGain();
     sfxBus = ctx.createGain();
     ambienceBus = ctx.createGain();
@@ -138,19 +143,43 @@ export function decode(key: string, bytes: ArrayBuffer): Promise<AudioBuffer> {
   return job;
 }
 
-/** Lines already said at another speed, per speed. */
+/** Where the words are in a sound (seconds), and how loud. */
+interface Measured {
+  from: number;
+  to: number;
+  loud: number;
+  peak: number;
+}
+const measures = new WeakMap<AudioBuffer, Measured>();
+
+function measured(buffer: AudioBuffer): Measured {
+  let m = measures.get(buffer);
+  if (!m) {
+    m = { from: 0, to: buffer.duration, loud: 0, peak: 0 };
+    try {
+      const v = voiced(buffer.getChannelData(0), buffer.sampleRate);
+      m = { from: v.from / buffer.sampleRate, to: v.to / buffer.sampleRate, loud: v.loud, peak: v.peak };
+    } catch {
+      /* said whole, as it is */
+    }
+    measures.set(buffer, m);
+  }
+  return m;
+}
+
+/** Lines already said at another speed, per speed (their words alone). */
 const atSpeed = new WeakMap<AudioBuffer, Map<number, AudioBuffer>>();
 
-/** A line said `rate` times as fast, its voice as high as it was (tempo.ts). */
-function atTempo(buffer: AudioBuffer, rate: number): AudioBuffer {
-  if (!ctx || Math.abs(rate - 1) < 0.02) return buffer;
+/** The words of a line said `rate` times as fast, the voice as high as it was (tempo.ts). */
+function atTempo(buffer: AudioBuffer, { from, to }: Measured, rate: number): AudioBuffer {
   let byRate = atSpeed.get(buffer);
   if (!byRate) atSpeed.set(buffer, (byRate = new Map()));
   const key = Math.round(rate * 100);
   let out = byRate.get(key);
   if (!out) {
-    const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => stretch(buffer.getChannelData(c), rate, buffer.sampleRate));
-    const made = ctx.createBuffer(channels.length, Math.max(1, channels[0].length), buffer.sampleRate);
+    const [a, b] = [Math.round(from * buffer.sampleRate), Math.round(to * buffer.sampleRate)];
+    const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => stretch(buffer.getChannelData(c).subarray(a, b), key / 100, buffer.sampleRate));
+    const made = ctx!.createBuffer(channels.length, Math.max(1, channels[0].length), buffer.sampleRate);
     channels.forEach((data, c) => made.getChannelData(c).set(data));
     byRate.set(key, made);
     out = made;
@@ -158,7 +187,29 @@ function atTempo(buffer: AudioBuffer, rate: number): AudioBuffer {
   return out;
 }
 
-function play(buffer: AudioBuffer, bus: GainNode, gain = 1): AudioBufferSourceNode {
+/** A part of a sound, played `speed` times as fast (and as high). */
+interface Part {
+  buffer: AudioBuffer;
+  /** Where it starts and how long it is, in the sound itself (seconds). */
+  from: number;
+  length: number;
+  speed: number;
+}
+
+/**
+ * A line as it is to be played: its words, `rate` times as fast, `pitch`
+ * times as high. Played faster a voice gets higher too: what that does not
+ * give of the speed is made beforehand, the pitch kept.
+ */
+function shaped(buffer: AudioBuffer, rate: number, pitch: number): Part {
+  const m = measured(buffer);
+  const tempo = rate / pitch;
+  if (Math.abs(tempo - 1) < 0.02) return { buffer, from: m.from, length: m.to - m.from, speed: pitch };
+  const made = atTempo(buffer, m, tempo);
+  return { buffer: made, from: 0, length: made.duration, speed: pitch };
+}
+
+function play(buffer: AudioBuffer, bus: GainNode, gain = 1, part?: Part): AudioBufferSourceNode {
   const src = ctx!.createBufferSource();
   src.buffer = buffer;
   const g = ctx!.createGain();
@@ -167,8 +218,35 @@ function play(buffer: AudioBuffer, bus: GainNode, gain = 1): AudioBufferSourceNo
   g.connect(bus);
   live.add(src);
   src.onended = () => live.delete(src);
-  src.start();
+  if (part) {
+    if (part.speed !== 1) src.playbackRate.value = part.speed;
+    src.start(0, part.from, part.length);
+  } else src.start();
   return src;
+}
+
+/** Where an inner voice goes: as it is, and through the echo of a small room, faint. */
+function innerWay(): GainNode {
+  if (innerBus) return innerBus;
+  const bus = ctx!.createGain();
+  bus.connect(voiceBus);
+  try {
+    const room = ctx!.createConvolver();
+    const sound = echo(ctx!.sampleRate);
+    const buffer = ctx!.createBuffer(1, sound.length, ctx!.sampleRate);
+    buffer.getChannelData(0).set(sound);
+    room.normalize = false;
+    room.buffer = buffer;
+    const wet = ctx!.createGain();
+    wet.gain.value = 0.3;
+    bus.connect(room);
+    room.connect(wet);
+    wet.connect(voiceBus);
+  } catch {
+    /* no echo: the voice alone */
+  }
+  innerBus = bus;
+  return bus;
 }
 
 function duck(on: boolean): void {
@@ -189,24 +267,36 @@ function level(down: boolean): void {
   ambienceBus.gain.setTargetAtTime(ambienceLevel(), now, down ? 0.08 : 0.5);
 }
 
-/** Says a line (faster or slower with `rate`, its pitch kept); resolves when it is said, or at once when `signal` stops it. */
-export function playLine(buffer: AudioBuffer, signal: AbortSignal, rate = 1): Promise<void> {
-  return playTogether([{ buffer, rate }], signal);
+/** A line to say: its sound, how fast the reader wants it, how it is acted. */
+export interface Spoken {
+  buffer: AudioBuffer;
+  rate?: number;
+  acting?: Pick<Acting, 'pitch' | 'gain' | 'inner'>;
+}
+
+/** Makes a line ready to be said at once (measured, brought to its speed), while the one before it is heard. */
+export function readyLine({ buffer, rate, acting }: Spoken): void {
+  if (ctx) shaped(buffer, rate ?? 1, acting?.pitch ?? 1);
 }
 
 /**
- * Says a line with several voices at once (a bubble with several tails),
- * each a little softer so that together they are not louder than one;
- * resolves when the longest is said, or at once when `signal` stops them.
+ * Says a line, with several voices at once for a bubble with several tails,
+ * each a little softer so that together they are not louder than one. Every
+ * voice is brought to the same loudness, then acted: louder, softer, a little
+ * higher or lower. Resolves when the longest is said, or at once when
+ * `signal` stops them.
  */
-export function playTogether(lines: { buffer: AudioBuffer; rate?: number }[], signal: AbortSignal): Promise<void> {
+export function playTogether(lines: Spoken[], signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (!ctx || signal.aborted || lines.length === 0) return resolve();
     void ctx.resume().catch(() => undefined);
     duck(true);
-    const gain = 1 / Math.sqrt(lines.length);
-    const buffers = lines.map((l) => atTempo(l.buffer, l.rate ?? 1));
-    const sources = buffers.map((b) => play(b, voiceBus, gain));
+    const share = 1 / Math.sqrt(lines.length);
+    const parts = lines.map((l) => shaped(l.buffer, l.rate ?? 1, l.acting?.pitch ?? 1));
+    const sources = parts.map((part, i) => {
+      const { buffer, acting } = lines[i];
+      return play(part.buffer, acting?.inner ? innerWay() : voiceBus, levelGain(measured(buffer), acting?.gain ?? 1) * share, part);
+    });
     let left = sources.length;
     let done = false;
     const finish = () => {
@@ -231,7 +321,7 @@ export function playTogether(lines: { buffer: AudioBuffer; rate?: number }[], si
     // In case "ended" never comes. A sound held by the system (a call, the
     // phone locked) is waited for: the lines went by unheard meanwhile.
     const context = ctx;
-    const longest = Math.max(...buffers.map((b) => b.duration));
+    const longest = Math.max(...parts.map((p) => p.length / p.speed));
     const end = context.currentTime + longest + 1.5;
     let seen = context.currentTime;
     const check = () => {

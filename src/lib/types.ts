@@ -134,6 +134,8 @@ export interface Bubble {
   seam?: 'next' | 'prev';
   /** Who says it (from the AI), for reading aloud with that character's voice. */
   speaker?: string;
+  /** The reader said who says it: no AI changes it. */
+  told?: boolean;
   gender?: 'male' | 'female';
   kind?: 'dialogue' | 'thought' | 'narration' | 'sign';
   /**
@@ -158,8 +160,8 @@ export interface SoundCue {
 export interface PageDirection {
   /** Version of the direction (asked again when it changes). */
   v: number;
-  /** Delivery of each text, by bubble id: ElevenLabs audio tags ("[angry] [shouting]"). */
-  lines: Record<string, { tags?: string }>;
+  /** Delivery of each text, by bubble id: its tone ("[angry] [shouting]"), and how strong it is (1 to 3). */
+  lines: Record<string, { tags?: string; force?: number }>;
   sounds: SoundCue[];
   /** Background ambience id (sfx.ts), "none" for silence, undefined to keep the previous one. */
   ambience?: string;
@@ -167,6 +169,10 @@ export interface PageDirection {
   missed?: { at: number; tries: number; error: string };
   /** Told from the texts alone while the AI read no image: asked again once it does. */
   blind?: boolean;
+  /** What happens there, in a sentence of the AI: told to it with the next page. */
+  scene?: string;
+  /** A long page being told part by part: only the lines found so far are in it (never kept). */
+  partial?: boolean;
 }
 
 export interface Page {
@@ -206,6 +212,16 @@ export interface Page {
 export interface Around {
   prev?: Page;
   next?: Page;
+  /** Reading aloud: the pages before, the nearest last, for who said what. */
+  earlier?: Page[];
+  /** Reading aloud: the pages after, as far as their texts are read. */
+  later?: Page[];
+  /** Someone waits to hear it: a few lines first. */
+  soon?: boolean;
+  /** The text it is read from. */
+  from?: string;
+  /** Told as soon as a part of the page is known, and of each page told with it. */
+  onPart?: (page: Page) => void;
 }
 
 export type ProviderId = 'auto' | 'chrome' | 'google' | 'mymemory' | 'llm';
@@ -293,6 +309,8 @@ export interface Settings {
   voiceEngine: VoiceEngine;
   /** Reading aloud goes on with the next chapter by itself. */
   voiceChain?: boolean;
+  /** Characters sharing a voice are each a little higher or lower (tone.ts); false: all alike. */
+  voiceTones?: boolean;
   eleven: ElevenSettings;
   /** NVIDIA key for the voices; empty: the one of the AI settings. */
   ttsNvidiaKey?: string;

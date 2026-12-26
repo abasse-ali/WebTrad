@@ -53,6 +53,7 @@ class FakeContext {
 }
 class FakeSource extends EventTarget {
   buffer: unknown;
+  playbackRate = { value: 1 };
   stopped = false;
   connect() {}
   start() {}
@@ -84,6 +85,22 @@ async function open() {
   return stage;
 }
 const line = { duration: 2, numberOfChannels: 1, sampleRate: 48_000 } as AudioBuffer;
+
+describe('a line made ready', () => {
+  it('has nothing left to do when its turn comes', async () => {
+    const stage = await open();
+    const sound = Float32Array.from({ length: 48_000 }, (_, i) => (i > 4800 && i < 40_000 ? 0.2 * Math.sin(i / 20) : 0));
+    const buffer = { duration: 1, length: sound.length, numberOfChannels: 1, sampleRate: 48_000, getChannelData: () => sound } as unknown as AudioBuffer;
+    const made = vi.spyOn(ctx, 'createBuffer').mockImplementation(((_c: number, length: number, rate: number) => ({ duration: length / rate, length, sampleRate: rate, getChannelData: () => new Float32Array(length) })) as never);
+    const spoken = { buffer, rate: 1.25, acting: { pitch: 1.05, gain: 1 } };
+    stage.readyLine(spoken);
+    expect(made).toHaveBeenCalledTimes(1);
+    void stage.playTogether([spoken], new AbortController().signal);
+    expect(made).toHaveBeenCalledTimes(1);
+    // Played a little faster it is a little higher; the rest of its speed was made beforehand.
+    expect(ctx.sources.at(-1)!.playbackRate.value).toBe(1.05);
+  });
+});
 
 describe('a line said', () => {
   it('ends when its sound does, or shortly after if the end is never told', async () => {

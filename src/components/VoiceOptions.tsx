@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
 import { googleReady, googleSample, magpieReady, magpieSample } from '../lib/dub';
 import { roleVoice } from '../lib/google';
 import { nativeSpeakers } from '../lib/mix';
-import { saysOf, setSays, type Say } from '../lib/pronounce';
+import { autoSaysOf, saysOf, setSays, type Say } from '../lib/pronounce';
 import { seriesOf } from '../lib/series';
 import { getSettings, updateSettings, useSettings } from '../lib/settings';
 import { decode, playEffect, unlockStage } from '../lib/stage';
@@ -27,8 +27,11 @@ export function VoiceOptions({ chapter, onClose }: { chapter: Chapter; onClose: 
   const s = useSettings();
   const sleep = useSleep();
   const [says, setList] = useState<Say[]>(() => [...saysOf(chapter.title), { word: '', as: '' }]);
-  const [busy, setBusy] = useState<number | null>(null);
+  const [found, setFound] = useState<Say[]>(() => autoSaysOf(chapter.title, chapter.targetLang));
+  const [foundShown, setFoundShown] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const list = useRef<HTMLUListElement>(null);
   const series = seriesOf(chapter.title).name || chapter.title;
 
   // The time left, kept up to date while the sheet is open.
@@ -43,23 +46,32 @@ export function VoiceOptions({ chapter, onClose }: { chapter: Chapter; onClose: 
   const change = (i: number, patch: Partial<Say>) => {
     const next = says.map((x, j) => (j === i ? { ...x, ...patch } : x));
     if (next[next.length - 1].word.trim()) next.push({ word: '', as: '' });
-    setList(next);
-    setSays(chapter.title, next);
+    keep(next);
   };
-  const remove = (i: number) => {
-    const next = says.filter((_, j) => j !== i);
+  const keep = (next: Say[]) => {
     setList(next);
     setSays(chapter.title, next);
+    setFound(autoSaysOf(chapter.title, chapter.targetLang));
+  };
+  const remove = (i: number) => keep(says.filter((_, j) => j !== i));
+  /** One the app found, taken into the reader's own list to be written another way. */
+  const correct = (say: Say) => {
+    keep([...says.slice(0, -1), say, { word: '', as: '' }]);
+    // (Its line is there once it is drawn.)
+    setTimeout(() => {
+      const inputs = list.current?.querySelectorAll<HTMLInputElement>('li:nth-last-child(2) input');
+      inputs?.[1]?.focus();
+    });
   };
 
   /** Says the word as it is written there, with one of the voices that read. */
-  const hear = async (i: number) => {
-    const text = (says[i].as || says[i].word).trim();
+  const hear = async (say: Say, id: string) => {
+    const text = (say.as || say.word).trim();
     if (!text) return;
     unlockSpeech();
     unlockStage();
     stopSpeaking();
-    setBusy(i);
+    setBusy(id);
     setError(null);
     const lang = chapter.targetLang;
     const engine = getSettings().voiceEngine;
@@ -129,7 +141,7 @@ export function VoiceOptions({ chapter, onClose }: { chapter: Chapter; onClose: 
 
       <p className="field-label">{t('voice.options.say')}</p>
       <p className="muted small">{t('voice.options.say.hint', { series })}</p>
-      <ul className="say-list">
+      <ul className="say-list" ref={list}>
         {says.map((x, i) => (
           <li key={i}>
             <input
@@ -150,8 +162,8 @@ export function VoiceOptions({ chapter, onClose }: { chapter: Chapter; onClose: 
               spellCheck={false}
               onChange={(e) => change(i, { as: e.target.value })}
             />
-            <button className="icon-btn" onClick={() => void hear(i)} disabled={busy !== null || !(x.as || x.word).trim()} aria-label={t('reader.voice.cast.hear')} title={t('reader.voice.cast.hear')}>
-              {busy === i ? <span className="spinner" aria-hidden="true" /> : <Icon name="voice" size={18} />}
+            <button className="icon-btn" onClick={() => void hear(x, `own:${i}`)} disabled={busy !== null || !(x.as || x.word).trim()} aria-label={t('reader.voice.cast.hear')} title={t('reader.voice.cast.hear')}>
+              {busy === `own:${i}` ? <span className="spinner" aria-hidden="true" /> : <Icon name="voice" size={18} />}
             </button>
             <button className="icon-btn" onClick={() => remove(i)} disabled={i === says.length - 1} aria-label={t('voice.options.say.remove')} title={t('voice.options.say.remove')}>
               <Icon name="trash" size={18} />
@@ -159,6 +171,30 @@ export function VoiceOptions({ chapter, onClose }: { chapter: Chapter; onClose: 
           </li>
         ))}
       </ul>
+      {found.length > 0 && (
+        <>
+          <button className="link-btn more-toggle" onClick={() => setFoundShown((v) => !v)} aria-expanded={foundShown}>
+            {t('voice.options.say.found', { n: found.length })} <Icon name="down" size={18} className={foundShown ? 'turned' : undefined} />
+          </button>
+          {foundShown && (
+            <ul className="say-auto">
+              {found.map((x) => (
+                <li key={x.word}>
+                  <span>
+                    <strong>{x.word}</strong> <span className="muted">→ {x.as}</span>
+                  </span>
+                  <button className="icon-btn" onClick={() => void hear(x, x.word)} disabled={busy !== null} aria-label={`${t('reader.voice.cast.hear')} : ${x.word}`} title={t('reader.voice.cast.hear')}>
+                    {busy === x.word ? <span className="spinner" aria-hidden="true" /> : <Icon name="voice" size={18} />}
+                  </button>
+                  <button className="icon-btn" onClick={() => correct(x)} aria-label={`${t('voice.options.say.correct')} : ${x.word}`} title={t('voice.options.say.correct')}>
+                    <Icon name="edit" size={18} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
       {error && <p className="notice error">{error}</p>}
 
       <p className="info-box">

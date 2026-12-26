@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import type { Translate } from '../i18n';
 import { decodeImage } from '../lib/image';
 import { drawLayouts, layoutBubble, type LayoutOptions } from '../lib/layout';
-import type { Bubble, Page } from '../lib/types';
+import type { Bubble, Chapter, Page } from '../lib/types';
 import { Icon } from './Icon';
 import { Range } from './Range';
+import { SaidBy } from './SaidBy';
 import { Sheet } from './Sheet';
 
 interface Props {
+  chapter: Chapter;
   draft: Bubble;
   page?: Page;
   layoutOptions: LayoutOptions;
@@ -100,7 +102,7 @@ function BlockPreview({ page, bubble, view, options }: { page: Page; bubble: Bub
   return <canvas ref={canvas} className="block-preview" aria-hidden="true" />;
 }
 
-export function BubbleSheet({ draft, page, layoutOptions, busy, t, onChange, onSave, onCancel, onDelete, onRetranslate, onReocr }: Props) {
+export function BubbleSheet({ chapter, draft, page, layoutOptions, busy, t, onChange, onSave, onCancel, onDelete, onRetranslate, onReocr }: Props) {
   const [view, setView] = useState<View>('translation');
   const [editing, setEditing] = useState(!draft.translation);
   const [more, setMore] = useState(false);
@@ -202,6 +204,12 @@ export function BubbleSheet({ draft, page, layoutOptions, busy, t, onChange, onS
               <Icon name="scan" size={16} /> {t('bubble.reocr')}
             </button>
           </div>
+          {draft.translation.trim() !== '' && (
+            <div className="field">
+              <span>{t('voice.said.bubble')}</span>
+              <SaidBy chapter={chapter} bubble={draft} onChange={(to) => change({ ...draft, ...to })} />
+            </div>
+          )}
           <div className="sheet-grid">
             <label className="field">
               <span>

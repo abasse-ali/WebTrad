@@ -29,6 +29,8 @@ interface SeriesSheets {
   reference: string;
   referenceFr: string;
   characters: VoiceSheet[];
+  /** Names said otherwise than a voice of that language reads them ("fr": { Khan: 'Kane' }). */
+  say?: Record<string, Record<string, string>>;
 }
 
 /** Raised when the sheets change: the characters are given theirs again. */
@@ -39,6 +41,34 @@ const SHEETS: SeriesSheets[] = [
     series: /overgeared/i,
     reference: 'the Overgeared anime (season 1)',
     referenceFr: 'l’anime Overgeared (saison 1)',
+    say: {
+      fr: {
+        Youngwoo: 'Yong-ou',
+        'Young-woo': 'Yong-ou',
+        Irene: 'Irène',
+        Khan: 'Kane',
+        Huroi: 'Huroï',
+        Yura: 'Youra',
+        Jishuka: 'Djichouka',
+        Pon: 'Ponne',
+        Regas: 'Régasse',
+        Toban: 'Tobane',
+        Kraugel: 'Kraoguel',
+        Lauel: 'Laouel',
+        Sehee: 'Sé-hi',
+        'Se-hee': 'Sé-hi',
+        Braham: 'Brahame',
+        Euphemina: 'Euphémina',
+        Devrigo: 'Dévrigo',
+        Malacus: 'Malacusse',
+        Yatan: 'Yatane',
+        Reidan: 'Réïdane',
+        Bairan: 'Baïrane',
+        Doran: 'Dorane',
+        Satisfy: 'Satisfaï',
+        Overgeared: 'Oveur-guirde',
+      },
+    },
     characters: [
       {
         names: ['Grid', 'Shin Youngwoo', 'Youngwoo', 'Shin Young-woo'],
@@ -106,6 +136,12 @@ export function knownCharacters(title: string): string | undefined {
       return `${s.names[0]} (${about}${also.length > 0 ? `; also ${also.join(', ')}` : ''})`;
     })
     .join(', ');
+}
+
+/** The names of a chapter's series and how they are said in a language ("fr"). */
+export function sheetSays(title: string, lang: string): { word: string; as: string }[] {
+  const says = (sheetsOf(keyOf(title)) ?? sheetsOf(title))?.say?.[lang];
+  return says ? Object.entries(says).map(([word, as]) => ({ word, as })) : [];
 }
 
 // --- the reference of a series' voices -------------------------------------------------
