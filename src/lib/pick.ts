@@ -22,9 +22,19 @@ function parts(url: string): { host: string; folder: string; file: string } | nu
   }
 }
 
+/** "sitelogo", in one word; not the words that end that way ("prologo", "epilogo"…). */
+const LOGO = /(?<!pro|epi|dia|cata|mono|deca|ana|tri|homo)logos?(?![a-z])/i;
+
 /** A logo, an icon, a banner… by the name of its file. */
 export function notAPage(url: string): boolean {
-  return NOT_A_PAGE.test(fileName(url));
+  const p = parts(url);
+  if (!p) return false;
+  if (NOT_A_PAGE.test(p.file)) return true;
+  const name = p.file.replace(/\.\w+$/, '').toLowerCase();
+  if (!name.includes('logo')) return false;
+  // The logo of a website is often named after it ("sitelogo2.webp" on site.com).
+  const rest = name.replace(/logos?/, '').replace(/[^a-z]/g, '');
+  return (rest.length > 2 && p.host.replace(/[^a-z]/g, '').includes(rest)) || (!/\d/.test(name) && LOGO.test(name));
 }
 
 /** The name of the file an address points to ("001.webp"). */
@@ -123,8 +133,11 @@ export function pickChapterImages(urls: string[]): string[] {
   const keep = new Set(main);
   const folders = new Map<string, string[]>();
   for (const u of kept) if (!keep.has(u)) folders.set(directoryOf(u), [...(folders.get(directoryOf(u)) ?? []), u]);
+  const names = new Set(main.map(fileName));
   for (const l of folders.values()) {
     if (familyOf(l[0]) !== familyOf(main[0])) continue;
+    // The same files on a second server, for the day the first is down: each page would be there twice.
+    if (parts(l[0])!.folder === home.folder && l.every((u) => names.has(fileName(u)))) continue;
     // Another server of the same website (img2 for img1), or folders of the same kind among the pages.
     if (parts(l[0])!.folder === home.folder || l.some((u) => kept.indexOf(u) > first && kept.indexOf(u) < last)) l.forEach((u) => keep.add(u));
   }
@@ -175,24 +188,131 @@ export function numberedPages(urls: string[]): Numbered | null {
   return { at: (n) => a.head + String(n).padStart(width, '0') + a.tail, first, last, gaps };
 }
 
-/** Addresses of images written in the scripts of a page (many readers keep the list of the pages there). */
-export function urlsInScripts(html: string, pageUrl: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const [, code] of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
-    // "https:\/\/…" and "\u002F", as in JSON inside a script; \" inside a string of a string.
-    const text = code.replace(/\\+u002f/gi, '/').replace(/\\+\//g, '/').replace(/\\+u0026/gi, '&').replace(/\\+"/g, '"');
-    for (const [, raw] of text.matchAll(/["'`]((?:https?:)?\/[^"'`\s<>\\]+?\.(?:jpe?g|png|webp|avif)(?:\?[^"'`\s<>\\]*)?)["'`]/gi)) {
-      try {
-        const url = new URL(raw, pageUrl).href;
-        if (!seen.has(url)) {
-          seen.add(url);
-          out.push(url);
+/** The scripts of a page, their addresses written plainly: "https:\/\/…" and "\u002F" as in JSON inside a script, \" inside a string of a string. */
+function* scriptsOf(html: string): Generator<string> {
+  for (const [, attributes, code] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    // What the page says of itself to the search engines: covers, logos.
+    if (/ld\+json/i.test(attributes)) continue;
+    yield code.replace(/\\+u002f/gi, '/').replace(/\\+\//g, '/').replace(/\\+u0026/gi, '&').replace(/\\+"/g, '"');
+  }
+}
+
+/** Between two addresses of one list there is little: more, and they have nothing to do with each other. */
+const MOST_BETWEEN = 400;
+/** What a list is called in the script when it is not one of pages: "covers": […], {"thumb": "…"}. */
+const OTHER_LIST = /(?:cover|thumb|poster|avatar|banner|slide|logo|icon|emoji|related|recommend|popular)\w*["'`\]]*\s*[:=(,[]?[\s"'`[({]*$/i;
+
+/**
+ * The addresses of images written in the scripts of a page, list by list:
+ * the ones that follow each other with the same text between them ("a", "b",
+ * "c", or {"url":"a","w":800},{"url":"b","w":820}). Many readers keep the
+ * pages of the chapter there, next to other things (a logo, covers…).
+ */
+export function listsInScripts(html: string, pageUrl: string): { urls: string[]; pages: boolean }[] {
+  const lists: { urls: string[]; pages: boolean }[] = [];
+  for (const text of scriptsOf(html)) {
+    let list: { url: string; at: number }[] = [];
+    let end = -1;
+    /** What was between the last two; null for a list that has only one yet. */
+    let shape: string | null = null;
+    const close = () => {
+      if (list.length > 0) lists.push({ urls: [...new Set(list.map((l) => l.url))], pages: !OTHER_LIST.test(text.slice(Math.max(0, list[0].at - 60), list[0].at)) });
+    };
+    for (const m of text.matchAll(/["'`]((?:https?:)?\/[^"'`\s<>\\]+?\.(?:jpe?g|png|webp|avif)(?:\?[^"'`\s<>\\]*)?)["'`]/gi)) {
+      // (Several in one string: "a.jpg,b.jpg,c.jpg".)
+      for (const [i, raw] of m[1].split(/,(?=(?:https?:)?\/\/)/).entries()) {
+        let url: string;
+        try {
+          url = new URL(raw, pageUrl).href;
+        } catch {
+          continue;
         }
+        const between = i > 0 ? ',' : end < 0 || m.index - end > MOST_BETWEEN ? null : text.slice(end, m.index).replace(/\s+/g, ' ').replace(/\d+/g, '#');
+        if (between !== null && list.length > 0 && (shape === null || between === shape)) list.push({ url, at: m.index });
+        else {
+          // Of two only, the second was the first of this list ("logo", then "pages": ["a", "b"…).
+          const own = between !== null && list.length === 2 ? list.pop() : undefined;
+          close();
+          list = own ? [own, { url, at: m.index }] : [{ url, at: m.index }];
+        }
+        shape = list.length > 1 ? between : null;
+        end = m.index + m[0].length;
+      }
+    }
+    close();
+  }
+  return lists;
+}
+
+/** All the addresses of images written in the scripts of a page. */
+export function urlsInScripts(html: string, pageUrl: string): string[] {
+  return [...new Set(listsInScripts(html, pageUrl).flatMap((l) => l.urls))];
+}
+
+export interface PagesFound {
+  /** Addresses of the pages of the chapter, in order. */
+  pages: string[];
+  /** Another list the page of the website holds: the chapter, when hardly anything of the first turns out to be a page. */
+  other?: string[];
+}
+
+/**
+ * The pages of a chapter out of a page of its website: the images it shows,
+ * or the list its reader keeps in a script, when the page shows only the
+ * first of them, one at a time, or none (its scripts have not run). The logo
+ * of the website was then all there was to see, and was taken for the chapter.
+ *
+ * `leading`: images shown that lead somewhere else (covers of other series).
+ */
+export function chapterPages(images: string[], html: string, pageUrl: string, leading: ReadonlySet<string> = new Set()): PagesFound {
+  const shown = pickChapterImages(images);
+  const written = listsInScripts(html, pageUrl).filter((l) => l.pages);
+  const good = (l: string[]) => l.length >= 3 && !l.every((u) => notAPage(u) || OTHER_FOLDER.test(parts(u)!.folder));
+  const lists = written.map((l) => pickChapterImages(l.urls)).filter(good);
+  const all = [...lists, pickChapterImages(written.flatMap((l) => l.urls))].filter(good);
+  const longest = (some: string[][]) => some.reduce<string[] | undefined>((a, b) => (a && a.length >= b.length ? a : b), undefined);
+  const common = (list: string[]) => {
+    const among = new Set(list);
+    return shown.filter((u) => among.has(u)).length;
+  };
+  // Pages follow each other; a logo, a banner and an ad are named anyhow.
+  const mixed = shown.length >= 3 && !isPageRun(shown);
+  const clearly = (l: string[]) => mixed && l.length >= shown.length * 2 && isPageRun(l);
+
+  // The list the images shown come from.
+  const same = longest(all.filter((l) => common(l) > 0 && (shown.length < 3 || common(l) * 2 >= shown.length || clearly(l))));
+  if (same) return { pages: same.length > shown.length ? same : shown };
+  // Nothing of it is shown yet: files numbered like pages, else a long list.
+  const numbered = longest(all.filter((l) => l.length >= (shown.length === 0 ? 3 : 5) && common(l) === 0 && isPageRun(l)));
+  const other = numbered ?? longest(lists.filter((l) => l.length >= 5 && common(l) === 0));
+  const own = shown.filter((u) => !leading.has(u));
+  if (other && (own.length === 0 || clearly(other))) return { pages: other, ...(shown.length > 0 ? { other: shown } : {}) };
+  // (One or two images can be a whole chapter, in a long strip: only a look at them tells, see downloadFound.)
+  return { pages: shown, ...(other ? { other } : {}) };
+}
+
+/** The link of a "next" button: nothing when it only leads to its own page ("#/next/", on the last chapter or before its scripts have run). */
+export function realNext(next: string | undefined, pageUrl: string | undefined): string | undefined {
+  if (!next || !/^https?:/i.test(next)) return undefined;
+  const [address, hash = ''] = next.split('#');
+  // (Some websites have one page for everything: "#/chapter/13".)
+  return address === pageUrl?.split('#')[0] && !/\d/.test(hash) ? undefined : next;
+}
+
+/** The chapter after this one, when the reader of the website names it in a script ("nextUrl": "…"). */
+export function nextInScripts(html: string, pageUrl: string): string | undefined {
+  for (const text of scriptsOf(html)) {
+    for (const [, raw] of text.matchAll(/["']?\bnext_?(?:chapter)?_?(?:url|link)["']?\s*[:=]\s*["'`]([^"'`\s<>]+)["'`]/gi)) {
+      try {
+        const page = new URL(pageUrl);
+        const url = new URL(raw, page);
+        url.hash = '';
+        // (The page of the series, or the home page, after the last one.)
+        if (/^https?:$/.test(url.protocol) && url.hostname === page.hostname && url.href !== page.href && url.pathname !== '/' && /\d/.test(url.pathname + url.search)) return url.href;
       } catch {
         /* not an address */
       }
     }
   }
-  return out;
+  return undefined;
 }

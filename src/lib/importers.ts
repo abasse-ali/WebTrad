@@ -1,12 +1,13 @@
 import JSZip from 'jszip';
-import { saveChapter, savePages, uid } from './db';
+import { deleteChapter, listChapters, saveChapter, savePages, uid } from './db';
 import { seriesCoverOf, shareSeriesCover } from './cover';
-import { downloadPages, type Candidate, type ImportedImage, type MissingPage } from './download';
+import { downloadFound, downloadPages, isShell, sizesOf, type Candidate, type ImportedImage, type MissingPage } from './download';
 import { imageSize } from './image';
 import { makeCover, makeThumbnail } from './pagework';
 import { logInfo, logWarn, since } from './log';
 import { fetchAny, fetchRendered } from './net';
-import { isPageRun, notAPage, pickChapterImages, urlsInScripts } from './pick';
+import { chapterPages, nextInScripts, notAPage, pickChapterImages, realNext, type PagesFound } from './pick';
+import { clearPosition } from './progress';
 import type { Chapter, Page } from './types';
 
 export type { ImportedImage, MissingPage } from './download';
@@ -71,37 +72,35 @@ const LAZY = ['data-src', 'data-original', 'data-lazy-src', 'data-url', 'data-la
 const lastOf = (srcset: string | null) => srcset?.split(',').pop()?.trim().split(/\s+/)[0];
 
 /**
- * Extracts the probable chapter images of an HTML page, in document order:
- * the ones shown, or the list the reader of the website keeps in a script
- * when it is longer (it puts in the page only the first ones, the others as
- * the reader scrolls).
+ * The pages of the chapter in an HTML page: the images it shows, in document
+ * order, or the list its reader keeps in a script (see chapterPages).
  */
-export function extractImageUrls(html: string, pageUrl: string): string[] {
+export function pagesInHtml(html: string, pageUrl: string): PagesFound {
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  const urls: string[] = [];
-  const add = (raw: string | null | undefined) => {
+  const absolute = (raw: string | null | undefined): string | undefined => {
     const value = raw?.trim();
-    if (!value || /^(?:data|blob):/.test(value)) return;
+    if (!value || /^(?:data|blob|javascript):/i.test(value)) return undefined;
     try {
-      const abs = new URL(value, pageUrl).href;
-      if (/^https?:/.test(abs)) urls.push(abs);
+      const url = new URL(value, pageUrl).href;
+      return /^https?:/.test(url) ? url : undefined;
     } catch {
-      /* invalid URL */
+      return undefined;
     }
   };
+  const urls: string[] = [];
+  /** Images in a link to another page, with that page: covers of other series, each to its own. */
+  const links = new Map<string, string>();
+  const here = pageUrl.replace(/[?#].*$/, '');
   doc.querySelectorAll('img').forEach((img) => {
     const lazy = LAZY.map((name) => img.getAttribute(name)).find((v) => v && !v.startsWith('data:')) ?? lastOf(img.getAttribute('data-srcset'));
-    add(lazy ?? lastOf(img.getAttribute('srcset')) ?? img.getAttribute('src'));
+    const url = absolute(lazy ?? lastOf(img.getAttribute('srcset')) ?? img.getAttribute('src'));
+    if (!url) return;
+    urls.push(url);
+    const link = absolute(img.closest('a[href]')?.getAttribute('href'));
+    if (link && !link.startsWith(here) && !isImageUrl(link)) links.set(url, link);
   });
-  return fullerList(pickChapterImages(urls), pickChapterImages(urlsInScripts(html, pageUrl)));
-}
-
-/** The images shown by the page, or the ones listed in its scripts when that list is the same one, longer. */
-export function fullerList(shown: string[], written: string[]): string[] {
-  if (written.length <= shown.length) return shown;
-  const both = shown.filter((u) => written.includes(u)).length;
-  const same = shown.length >= 3 ? both * 2 >= shown.length : both === shown.length && written.length >= 3 && (both > 0 || isPageRun(written));
-  return same ? written : shown;
+  const leading = new Set(links.values()).size >= 3 ? new Set(links.keys()) : undefined;
+  return chapterPages(urls, html, pageUrl, leading);
 }
 
 /**
@@ -144,8 +143,9 @@ const NEXT_CLASS = /(?:^|[\s_-])next(?:$|[\s_-]|chap|page|ep)/i;
 
 /**
  * Finds the link to the following chapter in a chapter page: rel="next",
- * a "next" class, or a link simply called "Next" / "Suivant" / "다음화"…
- * Only links to the same website count.
+ * the one its reader keeps in a script (the button leads nowhere before it
+ * has run), a "next" class, or a link simply called "Next" / "Suivant" /
+ * "다음화"… Only links to the same website count.
  */
 export function findNextChapterUrl(html: string, pageUrl: string): string | undefined {
   const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -169,6 +169,8 @@ export function findNextChapterUrl(html: string, pageUrl: string): string | unde
     const url = resolve(el);
     if (url) return url;
   }
+  const written = nextInScripts(html, pageUrl);
+  if (written) return written;
   const anchors = [...doc.querySelectorAll('a[href]')];
   const byClass = anchors.find(
     (a) =>
@@ -206,6 +208,8 @@ export interface UrlImportResult {
 export interface ChapterPageFound {
   /** Addresses of the pages of the chapter, in order. */
   images: string[];
+  /** Another list the page holds (see PagesFound). */
+  other?: string[];
   title: string;
   nextUrl?: string;
   cover?: string;
@@ -216,18 +220,19 @@ export async function readChapterPage(url: string, proxy: string, signal?: Abort
   const { res, route } = await fetchAny(url, 'page', proxy, signal);
   if ((res.headers.get('content-type') ?? '').startsWith('image/')) return null;
   let html = await res.text();
-  let images = extractImageUrls(html, url);
+  let found = pagesInHtml(html, url);
   // Images put in the page by its scripts: the relay that runs them is asked for the page.
-  if (images.length < 3 && route !== 'jina') {
+  if (found.pages.length < 3 && !found.other && route !== 'jina') {
     const rendered = await fetchRendered(url, signal);
-    const more = rendered ? extractImageUrls(rendered, url) : [];
-    if (more.length > images.length) {
+    const more = rendered ? pagesInHtml(rendered, url) : undefined;
+    if (more && (more.other ?? more.pages).length > found.pages.length) {
       html = rendered!;
-      images = more;
+      found = more;
     }
   }
+  const { pages: images, other } = found;
   const cover = coverFromHtml(html, url);
-  return { images, title: titleFromHtml(html), nextUrl: findNextChapterUrl(html, url), cover: cover && !images.includes(cover) ? cover : undefined };
+  return { images, other, title: titleFromHtml(html), nextUrl: findNextChapterUrl(html, url), cover: cover && !images.includes(cover) ? cover : undefined };
 }
 
 /**
@@ -244,6 +249,7 @@ export async function urlsToImages(
 ): Promise<UrlImportResult> {
   const start = performance.now();
   const candidates: Candidate[] = [];
+  let other: Candidate[] | undefined;
   let title = '';
   let nextUrl: string | undefined;
   let cover: { url: string; referer: string } | undefined;
@@ -262,8 +268,10 @@ export async function urlsToImages(
     nextUrl ??= page.nextUrl;
     if (!cover && page.cover) cover = { url: page.cover, referer: line };
     page.images.forEach((url) => candidates.push({ url, fromPage: true, referer: line }));
+    other = page.other?.map((url) => ({ url, fromPage: true, referer: line }));
   }
-  const { images, missing } = await downloadPages(candidates, { proxy, signal, onProgress });
+  // (Several addresses given at once: their pages add up, nothing to choose.)
+  const { images, missing } = await downloadFound(candidates, candidates.every((c) => c.referer === candidates[0].referer) ? other : undefined, { proxy, signal, onProgress });
   const coverBlob = cover ? await downloadCover(cover.url, proxy, cover.referer, signal) : undefined;
   logInfo('import', `Import par lien : ${images.length} image(s) sur ${candidates.length} trouvée(s)`, {
     titre: title,
@@ -301,7 +309,7 @@ export async function importFromHandoff(
     { proxy, signal, onProgress },
   );
   const coverBlob = handoff.cover ? await downloadCover(handoff.cover, proxy, handoff.page, signal) : undefined;
-  return { images, missing, title: cleanTitle(handoff.title ?? ''), nextUrl: handoff.next, coverBlob };
+  return { images, missing, title: cleanTitle(handoff.title ?? ''), nextUrl: realNext(handoff.next, handoff.page), coverBlob };
 }
 
 /**
@@ -329,6 +337,19 @@ export async function downloadCover(url: string, proxy: string, referer?: string
 }
 
 // --- chapter creation -----------------------------------------------------------
+
+const plainAddress = (url: string) => url.replace(/#.*$/, '').replace(/\/$/, '');
+
+/** The same chapter, imported before with nothing but the logo of its website: this one takes its place. */
+async function dropShells(chapter: Chapter): Promise<void> {
+  if (isShell(sizesOf(chapter))) return;
+  for (const c of await listChapters()) {
+    if (c.id === chapter.id || !c.origin || plainAddress(c.origin) !== plainAddress(chapter.origin!) || !isShell(sizesOf(c))) continue;
+    await deleteChapter(c.id);
+    clearPosition(c.id);
+    logInfo('import', `« ${c.title} » n’avait que le logo du site : remplacé`);
+  }
+}
 
 export async function createChapter(input: {
   title: string;
@@ -407,6 +428,7 @@ export async function createChapter(input: {
   } else if (chapter.seriesCover) await shareSeriesCover(chapter.title, chapter.seriesCover).catch(() => undefined);
   await savePages(pages);
   await saveChapter(chapter);
+  if (chapter.origin) await dropShells(chapter).catch(() => undefined);
   // Ask the browser not to evict the library when the device runs low on
   // space (Safari otherwise clears sites that were not opened for a week).
   void navigator.storage?.persist?.().catch(() => false);

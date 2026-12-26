@@ -13,8 +13,10 @@
  */
 import { useSyncExternalStore } from 'react';
 import { translate, type MessageKey } from '../i18n';
+import { numberName } from './chaptername';
 import { completeLater } from './complete';
 import { listChapters, patchChapter } from './db';
+import { isShell, sizesOf } from './download';
 import { keepWorking } from './keepalive';
 import { createChapter, guessTitle, ImportError, isImageUrl } from './importers';
 import { AUTO } from './languages';
@@ -192,7 +194,8 @@ export async function downloadRest(from: Chapter): Promise<void> {
   keepWorking('batch', true);
   try {
     const library = await listChapters();
-    const known = new Map(library.filter((c) => c.origin).map((c) => [c.origin!, c]));
+    // (A chapter of which only the logo of the website came is not there.)
+    const known = new Map(library.filter((c) => c.origin && !isShell(sizesOf(c))).map((c) => [c.origin!, c]));
     const visited = new Set<string>();
     let url = nextUrlOf(from);
     while (url && done + skipped < MAX_CHAPTERS && !own.signal.aborted) {
@@ -206,9 +209,9 @@ export async function downloadRest(from: Chapter): Promise<void> {
         url = nextUrlOf(have);
         continue;
       }
-      const n = upcoming() ?? done + skipped + 1;
-      show(t('batch.fetching', { n }));
-      const got = await importFollowing(url, from, lastTitle, way, visited, own.signal, (images, total) => show(t('batch.images', { n, done: images, total })));
+      const what = numberName(t, upcoming() ?? done + skipped + 1, seriesOf(lastTitle).volume);
+      show(t('batch.fetching', { what }));
+      const got = await importFollowing(url, from, lastTitle, way, visited, own.signal, (images, total) => show(t('batch.images', { what, done: images, total })));
       if (got === 'end') endReached = true;
       if (!got || got === 'end') break;
       done++;

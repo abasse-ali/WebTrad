@@ -4,6 +4,7 @@ import { useOnLeave } from '../hooks';
 import { downloadRest, nextUrlOf, useBatch } from '../lib/batch';
 import { completeChapter } from '../lib/complete';
 import { coverUrl } from '../lib/covers';
+import { chapterName } from '../lib/chaptername';
 import { newChapter } from '../lib/fresh';
 import { isImageUrl } from '../lib/importers';
 import { useJobs } from '../lib/pipeline';
@@ -78,8 +79,7 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
   const read = group.items.filter((c) => positions.get(c.id)?.finished).length;
   const cover = seriesCover(group.items);
   const last = group.items[group.items.length - 1];
-  const numberOf = (c: Chapter) => seriesOf(c.title).number;
-  const currentNumber = numberOf(current);
+  const { number: currentNumber, volume } = seriesOf(current.title);
   const rest = nextUrlOf(last);
 
   const changeOrder = () => {
@@ -107,7 +107,7 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
         </button>
         <h1>{group.name}</h1>
         <p className="muted">
-          {t('library.series.count', { count: group.items.length })}
+          {t(volume ? 'library.series.count.volume' : 'library.series.count', { count: group.items.length })}
           {read > 0 && ` · ${t('library.series.read', { read })}`}
         </p>
         {read > 0 && (
@@ -119,14 +119,14 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
           <a className="btn primary big" href={`#/read/${encodeURIComponent(current.id)}`}>
             <Icon name="play" size={20} />
             {currentNumber !== null
-              ? t(started ? 'library.series.continue' : 'library.series.start', { number: currentNumber })
+              ? t(`library.series.${started ? 'continue' : 'start'}${volume ? '.volume' : ''}`, { number: currentNumber })
               : t(started ? 'library.continue' : 'library.open')}
           </a>
         </div>
       </header>
 
       <div className="section-head">
-        <h2>{t('library.chapters')}</h2>
+        <h2>{t(volume ? 'library.volumes' : 'library.chapters')}</h2>
         {group.items.length > 1 && (
           <button className="chip" onClick={changeOrder}>
             <Icon name="swap" size={15} /> {newestFirst ? t('library.order.newest') : t('library.order.oldest')}
@@ -142,7 +142,6 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
         {items.map((c, i) => {
           const pos = positions.get(c.id);
           const state = chapterState(c, jobs.get(c.id), pos);
-          const n = numberOf(c);
           return (
             <li key={c.id} className={`list-row chapter-row ${pos?.finished ? 'done' : ''}`}>
               <a className="list-link" href={`#/read/${encodeURIComponent(c.id)}`}>
@@ -152,7 +151,7 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
                   <span className="row-thumb" />
                 )}
                 <span className="list-text">
-                  <strong>{n !== null ? t('library.series.chapter', { number: n }) : c.title}</strong>
+                  <strong>{chapterName(t, c.title)}</strong>
                   <small>
                     <span className={`state ${state.tone}`}>{t(state.key, state.vars)}</span> · {pageCount(t, c.stats?.total ?? c.pageIds.length)}
                   </small>
@@ -174,7 +173,7 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
       <div className="list-after">
         {last.nextUrl && !group.items.some((c) => c.origin === last.nextUrl) && (
           <button className="btn wide" onClick={() => void quickImport(last.nextUrl!)}>
-            <Icon name="download" size={19} /> {t(newChapter(group.items) ? 'fresh.import' : 'library.importNext', { number: (numberOf(last) ?? 0) + 1 })}
+            <Icon name="download" size={19} /> {t(`${newChapter(group.items) ? 'fresh.import' : 'library.importNext'}${volume ? '.volume' : ''}`, { number: (seriesOf(last.title).number ?? 0) + 1 })}
           </button>
         )}
         {rest && (

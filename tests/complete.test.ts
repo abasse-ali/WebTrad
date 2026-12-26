@@ -17,10 +17,12 @@ vi.mock('../src/lib/importers', () => ({
   isImageUrl: (u: string) => /\.jpg$/.test(u),
   readChapterPage: async () => {
     if (!listed) throw new Error('unreachable');
-    return { images: listed, title: '' };
+    return { images: listed, title: '', nextUrl: 'https://site.com/hero/13' };
   },
 }));
-vi.mock('../src/lib/download', () => ({
+vi.mock('../src/lib/pagework', () => ({ makeThumbnail: async () => 'data:first' }));
+vi.mock('../src/lib/download', async (original) => ({
+  ...(await original<typeof import('../src/lib/download')>()),
   downloadPages: async (list: { url: string }[]) => ({
     images: list.flatMap((c, i) => (given.has(c.url) ? [{ name: '', blob: new Blob(['x']), width: 800, height: 1200, n: i + 1, src: c.url }] : [])),
     missing: list.flatMap((c, i) => (given.has(c.url) ? [] : [{ n: i + 1, url: c.url }])),
@@ -99,6 +101,50 @@ describe('completing a chapter', () => {
     await completeChapter(grey);
     expect((await getChapter(grey))!.grey).toBe(true);
   });
+
+  /** A chapter of which only the logo of the website had been kept. */
+  async function shell(extra: Partial<Chapter> = {}): Promise<string> {
+    const id = `s${++count}`;
+    const logo = { id: `${id}-logo`, chapterId: id, index: 0, name: '001-sitelogo.webp', width: 3900, height: 650, blob: new Blob(['x']), status: 'done' as const, bubbles: [], src: 'https://site.com/sitelogo.webp' };
+    await savePages([logo]);
+    await saveChapter({ id, title: 'Hero 12', createdAt: 0, updatedAt: 0, sourceLang: 'es', autoSource: true, targetLang: 'fr', pageIds: [logo.id], sizes: [3900, 650], cover: 'data:logo', origin: 'https://site.com/hero/12', stats: { done: 1, errors: 0, total: 1 }, checkedAt: 1, ...extra });
+    return id;
+  }
+
+  it('puts the chapter in the place of the logo, when it is opened', async () => {
+    const id = await shell();
+    savePosition(id, { page: 0, offset: 1, ratio: 1, finished: true });
+    await completeOnOpen((await getChapter(id))!, await getPages(id));
+    const pages = await getPages(id);
+    expect(pages.map((p) => p.src)).toEqual(listed);
+    expect(pages.map((p) => p.status)).toEqual(Array(6).fill('pending'));
+    expect(await getChapter(id)).toMatchObject({ pageIds: pages.map((p) => p.id), stats: { total: 6, done: 0 }, sourceLang: 'auto', cover: 'data:first', nextUrl: 'https://site.com/hero/13' });
+    expect((await getChapter(id))!.missing).toBeUndefined();
+    expect(started).toHaveBeenCalledWith(id);
+    // It had been read to its end: a chapter never seen now.
+    expect(loadPosition(id)).toBeNull();
+  });
+
+  it('keeps the logo until a page has come, and goes on from there', async () => {
+    const id = await shell({ sameLanguage: true, raw: true });
+    given = new Set();
+    expect(await completeChapter(id, true)).toEqual({ result: 'left', added: 0, left: 6 });
+    expect(await getPages(id)).toHaveLength(1);
+    expect(gapsIn(await getPages(id), (await getChapter(id))!.missing).get(-1)).toHaveLength(6);
+    given = new Set([1, 2, 5].map(url));
+    expect(await completeChapter(id)).toEqual({ result: 'left', added: 3, left: 3 });
+    expect(await namesOf(id)).toEqual(['001', '002', '005']);
+    expect((await getPages(id)).map((p) => p.status)).toEqual(Array(3).fill('pending'));
+    expect((await getChapter(id))!.raw).toBeFalsy();
+  });
+
+  it('leaves the logo when the website gives nothing better', async () => {
+    const id = await shell();
+    listed = ['https://site.com/sitelogo.webp'];
+    expect(await completeChapter(id, true)).toMatchObject({ result: 'unreadable' });
+    expect(await getPages(id)).toHaveLength(1);
+  });
+
   it('says when the website cannot be read, and changes nothing', async () => {
     const id = await chapterWith([1, 2]);
     listed = null;
@@ -110,7 +156,7 @@ describe('completing a chapter', () => {
 });
 
 describe('matching the pages of a website', () => {
-  const page = (name: string, src?: string) => ({ name, src });
+  const page = (name: string, src?: string) => ({ name, src, width: 800, height: 1200 });
   it('by address, by file name, else by place', () => {
     expect(matchPages([page('001-1.webp', url(1)), page('002-2.webp', url(2))], [url(0), url(1), url(2)])).toEqual([1, 2]);
     expect(matchPages([page('001-a.webp'), page('003-c.webp')], ['https://new.site/a.webp', 'https://new.site/b.webp', 'https://new.site/c.webp'])).toEqual([0, 2]);

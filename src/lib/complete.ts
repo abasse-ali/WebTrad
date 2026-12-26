@@ -6,17 +6,23 @@
  * for it at any time ("Check the pages").
  *
  * A page found is put back in its place; only that page is then translated.
+ *
+ * Of some chapters only the logo of the website had been kept (its reader
+ * lists the pages in a script, and shows them one at a time): the chapter
+ * takes its place as soon as it is opened.
  */
 import { useSyncExternalStore } from 'react';
 import { translate, type MessageKey } from '../i18n';
 import { addPages, getChapter, getPages, patchChapter, uid } from './db';
-import { downloadPages, type Candidate, type ImportedImage, type MissingPage } from './download';
+import { downloadPages, isPageSize, isShell, usualWidth, type Candidate, type ImportedImage, type MissingPage } from './download';
 import { ImportError, isImageUrl, readChapterPage } from './importers';
 import { logInfo, logWarn } from './log';
+import { AUTO } from './languages';
 import { isNativeApp, pagesWithBrowser } from './native';
+import { makeThumbnail } from './pagework';
 import { fileName } from './pick';
 import { startWhenIdle } from './pipeline';
-import { loadPosition, savePosition } from './progress';
+import { clearPosition, loadPosition, savePosition } from './progress';
 import { browserLabels, isKnownBlocked, rememberBlocked } from './quick';
 import { getSettings } from './settings';
 import type { Chapter, Page } from './types';
@@ -28,20 +34,24 @@ export interface Completed {
   left: number;
 }
 
-const running = new Map<string, Promise<Completed>>();
+const running = new Map<string, { job: Promise<Completed>; done: number; total: number }>();
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((l) => l());
 
-/** Is the app looking for the missing pages of this chapter now? */
-export function useCompletion(id: string): { running: boolean } {
+/** Is the app looking for the missing pages of this chapter now, and how many came so far? */
+export function useCompletion(id: string): { running: boolean; done: number; total: number } {
   const now = useSyncExternalStore(
     (l) => {
       listeners.add(l);
       return () => listeners.delete(l);
     },
-    () => running.has(id),
+    () => {
+      const r = running.get(id);
+      return r ? `${r.done}/${r.total}` : '';
+    },
   );
-  return { running: now };
+  const [done = 0, total = 0] = now.split('/').map(Number);
+  return { running: now !== '', done, total };
 }
 
 /** Place of a page in the list of its website, from the name of its file ("007-x.jpg" is the seventh). */
@@ -58,9 +68,12 @@ export function hasHoles(pages: Pick<Page, 'name'>[]): boolean {
 }
 
 /** The missing pages by the page they follow (its index; -1 before the first one), to show the reader where the holes are. */
-export function gapsIn(pages: Pick<Page, 'name'>[], missing: MissingPage[] = []): Map<number, MissingPage[]> {
+export function gapsIn(pages: Pick<Page, 'name' | 'width' | 'height'>[], missing: MissingPage[] = []): Map<number, MissingPage[]> {
   const gaps = new Map<number, MissingPage[]>();
-  const places = pages.map(placeOf);
+  // (A logo is no page of the chapter: all of it is to come.)
+  const usual = usualWidth(pages);
+  const shell = isShell(pages);
+  const places = pages.map((p) => (shell && !isPageSize(p, usual) ? null : placeOf(p)));
   for (const m of missing) {
     let after = -1;
     places.forEach((n, i) => n !== null && n < m.n && (after = i));
@@ -98,18 +111,26 @@ export function inOrder<T extends { id: string }>(pages: T[], at: (number | null
   return [...all, ...added].sort((a, b) => a.at - b.at).map((p) => p.id);
 }
 
+interface Listed {
+  urls: string[];
+  /** Another list the page of the website holds (see PagesFound). */
+  other?: string[];
+  page?: string;
+  next?: string;
+}
+
 /** The addresses of the pages on the website, now. */
-async function listOf(chapter: Chapter, wall: boolean): Promise<{ urls: string[]; page?: string } | null> {
+async function listOf(chapter: Chapter, wall: boolean): Promise<Listed | null> {
   const origin = chapter.origin;
   if (!origin || isImageUrl(origin)) return null;
   const outOfSight = async () => {
     const found = await pagesWithBrowser(origin, browserLabels((key: MessageKey) => translate(getSettings().uiLang, key)));
-    return found && { urls: found.images, page: found.page };
+    return found && { urls: found.images, other: found.other, page: found.page };
   };
   if (isNativeApp() && isKnownBlocked(origin)) return outOfSight();
   try {
     const page = await readChapterPage(origin, getSettings().corsProxy);
-    return page && { urls: page.images };
+    return page && { urls: page.images, other: page.other, next: page.nextUrl };
   } catch (err) {
     if (!(err instanceof ImportError && err.code === 'PAGE_BLOCKED')) throw err;
     rememberBlocked(origin);
@@ -132,17 +153,20 @@ function keepPosition(chapterId: string, before: Page[], order: string[]): void 
  * browser of the app). One search at a time for a chapter.
  */
 export function completeChapter(id: string, look = false, wall = true): Promise<Completed> {
-  let job = running.get(id);
-  if (!job) {
-    job = complete(id, look, wall).finally(() => {
+  let now = running.get(id);
+  if (!now) {
+    const job = complete(id, look, wall).finally(() => {
       running.delete(id);
       changed();
     });
-    running.set(id, job);
+    now = { job, done: 0, total: 0 };
+    running.set(id, now);
     changed();
   }
-  return job;
+  return now.job;
 }
+
+const matched = (at: (number | null)[]) => new Set(at.filter((n) => n !== null)).size;
 
 async function complete(id: string, look: boolean, wall: boolean): Promise<Completed> {
   const whole: Completed = { result: 'whole', added: 0, left: 0 };
@@ -152,8 +176,16 @@ async function complete(id: string, look: boolean, wall: boolean): Promise<Compl
   let at: (number | null)[] = pages.map((p) => placeOf(p)).map((n) => (n === null ? null : n - 1));
   let wanted: MissingPage[] = chapter.missing ?? [];
   let referer = chapter.origin;
+  // The logo or a banner of the website, taken for a page: it goes when the chapter comes.
+  const shell = isShell(pages);
+  const usual = usualWidth(pages);
+  const strange = pages.map((p) => shell && !isPageSize(p, usual));
+  // (The language found on a logo says nothing: looked for again.)
+  const raw = chapter.raw && !(shell && chapter.sameLanguage);
+  if (shell) at = at.map((n, i) => (strange[i] ? null : n));
+  let next: string | undefined;
   if (look) {
-    let list: { urls: string[]; page?: string } | null = null;
+    let list: Listed | null = null;
     try {
       list = await listOf(chapter, wall);
     } catch (err) {
@@ -163,17 +195,22 @@ async function complete(id: string, look: boolean, wall: boolean): Promise<Compl
       if (wanted.length === 0) return { result: 'unreadable', added: 0, left: 0 };
     } else {
       referer = list.page ?? referer;
-      const found = matchPages(pages, list.urls);
+      next = list.next;
+      const { other = [] } = list;
+      const placed = (urls: string[]) => matchPages(pages, urls).map((n, i) => (strange[i] ? null : n));
+      if (matched(placed(other)) > matched(placed(list.urls)) || (shell && other.length > list.urls.length)) list = { ...list, urls: other };
+      const urls = list.urls;
+      const found = placed(urls);
       const known = new Set(found.filter((n) => n !== null));
-      if (known.size === 0 && wanted.length === 0) {
+      if (known.size === 0 && wanted.length === 0 && !(shell && urls.length >= 3)) {
         // Nothing in common with the chapter kept here: another page, or the same one named anew.
         await patchChapter(id, { checkedAt: Date.now() }, false);
         return { result: 'unreadable', added: 0, left: 0 };
       }
-      if (known.size > 0) {
+      if (known.size > 0 || (shell && urls.length >= 3)) {
         at = found;
         // Another numbering than the one of the import: the places of the pages still missing follow it.
-        wanted = list.urls.flatMap((url, i) => (known.has(i) ? [] : [{ n: i + 1, url }]));
+        wanted = urls.flatMap((url, i) => (known.has(i) ? [] : [{ n: i + 1, url }]));
       }
     }
   }
@@ -181,11 +218,18 @@ async function complete(id: string, look: boolean, wall: boolean): Promise<Compl
     await patchChapter(id, { missing: undefined, checkedAt: Date.now() }, false);
     return whole;
   }
+  // A whole chapter to come: said at once, with how far it is.
+  if (shell) await patchChapter(id, { missing: wanted }, false);
+  const progress = (done: number, total: number) => {
+    const now = running.get(id);
+    if (now) Object.assign(now, { done, total });
+    changed();
+  };
   const candidates: Candidate[] = wanted.map((m) => ({ url: m.url, fromPage: true, referer }));
   let images: ImportedImage[];
   let still: MissingPage[];
   try {
-    const got = await downloadPages(candidates, { proxy: getSettings().corsProxy, further: false, usual: pages });
+    const got = await downloadPages(candidates, { proxy: getSettings().corsProxy, further: false, usual: shell ? [] : pages, onProgress: progress });
     images = got.images;
     still = got.missing;
   } catch {
@@ -205,25 +249,36 @@ async function complete(id: string, look: boolean, wall: boolean): Promise<Compl
         width: image.width!,
         height: image.height!,
         blob: image.blob,
-        status: chapter.raw ? 'done' : 'pending',
+        status: raw ? 'done' : 'pending',
         bubbles: [],
       },
     };
   });
   const missing = still.map((m) => wanted[m.n - 1]);
   if (added.length > 0) {
-    const order = inOrder(pages, at, added.map((a) => ({ id: a.page.id, at: a.at })));
-    keepPosition(id, pages, order);
-    await addPages(id, added.map((a) => a.page), order);
+    const gone = new Set(pages.filter((_, i) => strange[i]).map((p) => p.id));
+    const order = inOrder(pages, at, added.map((a) => ({ id: a.page.id, at: a.at }))).filter((page) => !gone.has(page));
+    if (shell) clearPosition(id);
+    else keepPosition(id, pages, order);
+    await addPages(id, added.map((a) => a.page), order, [...gone]);
   }
   // (Taken for one in colour from a few pages: looked at again with the others.)
-  const again = added.length > 0 && chapter.grey === false ? { grey: undefined } : {};
+  const again: Partial<Chapter> = added.length > 0 && (chapter.grey === false || shell) ? { grey: undefined } : {};
+  if (added.length > 0 && shell) {
+    // All that was known of it came from the logo: its picture, the language its texts are in.
+    const first = added.find((a) => a.at === 0)?.page ?? added[0].page;
+    again.cover = await makeThumbnail(first.blob).catch(() => chapter.cover);
+    if (chapter.autoSource) Object.assign(again, { sourceLang: AUTO, autoSource: undefined });
+    if (chapter.sameLanguage) Object.assign(again, { raw, sameLanguage: undefined });
+  }
+  if (next && !chapter.nextUrl) again.nextUrl = next;
   await patchChapter(id, { missing: missing.length > 0 ? missing : undefined, checkedAt: Date.now(), ...again }, false);
   logInfo('import', `Pages de « ${chapter.title} » : ${added.length} retrouvée(s), ${missing.length} encore manquante(s)`, {
     numéros: added.map((a) => a.at + 1).join(', ').slice(0, 200) || undefined,
   });
   // Translated with the rest of the chapter, unless it waits for its opening.
-  if (added.length > 0 && !chapter.raw && !(await getChapter(id))?.deferred) startWhenIdle(id);
+  const now = await getChapter(id);
+  if (added.length > 0 && !now?.raw && !now?.deferred) startWhenIdle(id);
   return { result: missing.length > 0 ? 'left' : added.length > 0 ? 'added' : 'whole', added: added.length, left: missing.length };
 }
 
@@ -254,6 +309,7 @@ const AGAIN_MS = 60_000;
 export async function completeOnOpen(chapter: Chapter, pages: Page[]): Promise<void> {
   if (navigator.onLine === false || Date.now() - (chapter.checkedAt ?? 0) < AGAIN_MS) return;
   if (chapter.missing?.length) await completeChapter(chapter.id);
+  else if (isShell(pages) && chapter.origin && !isImageUrl(chapter.origin)) await completeChapter(chapter.id, true);
   else if (!chapter.checkedAt && chapter.origin && !isImageUrl(chapter.origin) && (hasHoles(pages) || !isKnownBlocked(chapter.origin))) {
     await completeChapter(chapter.id, true, hasHoles(pages));
   }

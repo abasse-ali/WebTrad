@@ -16,7 +16,7 @@ vi.mock('../src/lib/net', async (original) => ({
   },
 }));
 
-const { downloadPages, isPageSize, usualWidth } = await import('../src/lib/download');
+const { downloadFound, downloadPages, isPageSize, isShell, usualWidth } = await import('../src/lib/download');
 const url = (n: number) => `https://cdn.site.com/12/${String(n).padStart(2, '0')}.jpg`;
 const pages = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ url: url(from + i), fromPage: true, referer: 'https://site.com/12' }));
 const get = (list: { url: string; fromPage: boolean }[]) => downloadPages(list, { proxy: '' });
@@ -69,6 +69,50 @@ describe('downloading a chapter', () => {
   it('fails when no page comes at all', async () => {
     site = {};
     await expect(get(pages(1, 4))).rejects.toThrow();
+  });
+});
+
+describe('a chapter and what is around it', () => {
+  const one = (name: string, size: [number, number]) => {
+    const address = `https://site.com/${name}`;
+    site[address] = { size };
+    return { url: address, fromPage: true, referer: 'https://site.com/12' };
+  };
+  const found = (list: ReturnType<typeof one>[], other?: ReturnType<typeof one>[]) => downloadFound(list, other, { proxy: '' });
+
+  it('never makes a chapter of a logo, however big', async () => {
+    expect((await found([one('header.webp', [3900, 650])])).images).toEqual([]);
+    // Two banners of one width are no strip either.
+    expect((await found([one('a.webp', [1200, 300]), one('b.webp', [1200, 300])])).images).toEqual([]);
+    // A double page, a long strip: pages.
+    expect((await found([one('double.webp', [1900, 1350])])).images).toHaveLength(1);
+    expect((await found([one('strip.webp', [800, 14000])])).images).toHaveLength(1);
+  });
+
+  it('takes the list of the reader when what is shown is not the chapter', async () => {
+    expect((await found([one('header.webp', [3900, 650])], pages(1, 12))).images).toHaveLength(12);
+    // One page shown at a time.
+    expect((await found([one('now.webp', [900, 1300])], pages(1, 12))).images).toHaveLength(12);
+    // The whole chapter in one strip: the other list is something else.
+    asked = [];
+    expect((await found([one('strip.webp', [800, 14000])], pages(1, 12))).images).toHaveLength(1);
+    expect(asked).not.toContain(url(1));
+  });
+
+  it('says that the pages are refused, rather than show the logo', async () => {
+    site = {};
+    await expect(found(pages(1, 12), [one('header.webp', [3900, 650])])).rejects.toThrow();
+    // An ad that does not load does not stop the chapter.
+    for (let n = 1; n <= 12; n++) site[url(n)] = { size: [800, 1200] };
+    expect((await found([{ url: 'https://ads.net/x.webp', fromPage: true, referer: 'https://site.com/12' }], pages(1, 12))).images).toHaveLength(12);
+  });
+
+  it('knows the chapters of which only that was kept', () => {
+    expect(isShell([{ width: 3900, height: 650 }])).toBe(true);
+    expect(isShell([{ width: 3900, height: 650 }, { width: 900, height: 1300 }])).toBe(true);
+    expect(isShell([{ width: 900, height: 1300 }])).toBe(false);
+    expect(isShell([{ width: 800, height: 14000 }, { width: 800, height: 200 }])).toBe(false);
+    expect(isShell([])).toBe(false);
   });
 });
 

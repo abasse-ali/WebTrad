@@ -97,16 +97,26 @@ function stripSiteWords(name: string): string {
   return out;
 }
 
-/** The series of a chapter title: a key to group by and a name to show. */
-export function seriesOf(title: string): { key: string; name: string; number: number | null } {
+/** The word before the number of a whole volume ("Hero - Volume 3", "Hero T03"). */
+const VOLUME = /(?:^|[\s\-–—:|·,.([])(?:[Vv]ol(?:ume)?|VOL(?:UME)?|[Tt]om[eo]|TOM[EO]|T)\.?$/u;
+
+/**
+ * The series of a chapter title: a key to group by and a name to show;
+ * `volume`: the number is the one of a volume. (The key keeps that word: the
+ * volumes of a series do not mix with its chapters.)
+ */
+export function seriesOf(title: string): { key: string; name: string; number: number | null; volume?: boolean } {
   const ref = parseChapterTitle(title);
   const key = stripSiteWords(ref.series);
   const text = title.normalize('NFKC').replace(/[_\s]+/g, ' ').trim();
   let cut = -1;
   for (const m of text.matchAll(KEYWORD)) cut = m.index ?? cut;
+  const byChapter = cut >= 0;
   if (cut < 0 && ref.number !== null) cut = LAST_NUMBER.exec(text)?.index ?? -1;
-  const name = stripSiteWords(cut >= 0 ? text.slice(0, cut) : text) || title;
-  return { key, name, number: ref.number };
+  const before = (cut >= 0 ? text.slice(0, cut) : text).trimEnd();
+  const series = !byChapter && cut >= 0 ? stripSiteWords(before.replace(VOLUME, '')) : '';
+  const volume = series !== '' && VOLUME.test(before);
+  return { key, name: (volume ? series : stripSiteWords(before)) || title, number: ref.number, ...(volume ? { volume: true } : {}) };
 }
 
 export interface SeriesGroup<T> {

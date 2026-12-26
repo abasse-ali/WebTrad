@@ -11,7 +11,7 @@ import { useSyncExternalStore } from 'react';
 import { translate, type MessageKey } from '../i18n';
 import { sameSeries } from './batch';
 import { listChapters, patchChapter } from './db';
-import { extractImageUrls, fetchAny, findNextChapterUrl, ImportError, isImageUrl, titleFromHtml } from './importers';
+import { fetchAny, findNextChapterUrl, ImportError, isImageUrl, pagesInHtml, titleFromHtml } from './importers';
 import { logInfo } from './log';
 import { isNativeApp, peekWithBrowser } from './native';
 import { browserLabels, isKnownBlocked, rememberBlocked } from './quick';
@@ -80,7 +80,8 @@ async function see(url: string, signal: AbortSignal): Promise<PageSeen | null> {
   try {
     const { res } = await fetchAny(url, 'page', getSettings().corsProxy, signal);
     const html = await res.text();
-    return { title: titleFromHtml(html), next: findNextChapterUrl(html, url), images: extractImageUrls(html, url).length };
+    const { pages, other = [] } = pagesInHtml(html, url);
+    return { title: titleFromHtml(html), next: findNextChapterUrl(html, url), images: Math.max(pages.length, other.length) };
   } catch (err) {
     if (!(err instanceof ImportError && err.code === 'PAGE_BLOCKED')) throw err;
     rememberBlocked(url);
