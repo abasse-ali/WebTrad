@@ -1,6 +1,6 @@
 import { contrastColor } from './imageproc';
 import { targetLanguage } from './languages';
-import type { Bubble, FontId, LetterCase } from './types';
+import type { Bubble, FontId, LetterCase, Page } from './types';
 import type { Box } from './text';
 
 export const FONTS: Record<FontId, { family: string; weight: number }> = {
@@ -595,9 +595,44 @@ export function fitToShape(
 }
 
 const cache = new Map<string, BubbleLayout | null>();
+/** Those already asked for, by the text itself: found without looking at what it is made of. */
+let known = new WeakMap<Bubble, { as: string; layout: BubbleLayout | null }>();
 
 /** Computes where and how big the translation of a bubble is drawn. */
 export function layoutBubble(b: Bubble, page: { width: number; height: number }, opts: LayoutOptions): BubbleLayout | null {
+  const as = `${page.width} ${page.height} ${opts.font} ${opts.letterCase} ${opts.target}`;
+  const found = known.get(b);
+  if (found?.as === as) return found.layout;
+  const layout = layOut(b, page, opts);
+  known.set(b, { as, layout });
+  return layout;
+}
+
+/** Time given at once to the texts laid out ahead, and the quiet needed before it: the finger on the screen comes first. */
+const SLICE = 6;
+const QUIET = 160;
+
+/** Lays out the texts of these pages while nothing moves, in the order they will be read from page `from`. Returns what stops it. */
+export function layAhead(pages: Page[], from: number, opts: LayoutOptions): () => void {
+  const todo = [...pages.slice(from), ...pages.slice(0, from).reverse()].flatMap((page) => page.bubbles.map((b) => ({ b, page })));
+  let next = 0;
+  let moved = 0;
+  const onScroll = () => void (moved = performance.now());
+  const work = () => {
+    const start = performance.now();
+    if (start - moved < QUIET) return void (timer = setTimeout(work, QUIET));
+    while (next < todo.length && performance.now() - start < SLICE) layoutBubble(todo[next].b, todo[next++].page, opts);
+    if (next < todo.length) timer = setTimeout(work, 12);
+  };
+  let timer = setTimeout(work, 250);
+  window.addEventListener('scroll', onScroll, { passive: true });
+  return () => {
+    clearTimeout(timer);
+    window.removeEventListener('scroll', onScroll);
+  };
+}
+
+function layOut(b: Bubble, page: { width: number; height: number }, opts: LayoutOptions): BubbleLayout | null {
   const text = b.translation.trim();
   if (!text || b.hidden || b.asDrawn) return null;
   // Only OCR measures the line box itself; AI boxes include the line spacing.
@@ -1003,6 +1038,7 @@ export function layoutBubble(b: Bubble, page: { width: number; height: number },
 
 export function clearLayoutCache(): void {
   cache.clear();
+  known = new WeakMap();
 }
 
 function roundRect(c: CanvasRenderingContext2D, b: Box, r: number) {

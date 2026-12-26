@@ -4,7 +4,7 @@ import type { ChapterOf } from './appside';
 import { prepareForTranslation, translateApart } from './asking';
 import { resumeAfterQuota, switchToBackup } from './backup';
 import { charactersFor, rememberSpeakers } from './cast';
-import { getChapter, getPage, getPages, getPagesAt, patchChapter, patchPage, resetStalePages, uid } from './db';
+import { countPages, getChapter, getPage, getPages, getPagesAt, getPagesById, patchChapter, patchPage, resetStalePages, standings, uid } from './db';
 import { otherTabIsProcessing, setProcessing } from './keepalive';
 import { AUTO, sameLanguage } from './languages';
 import { logError, logInfo, logWarn, since } from './log';
@@ -166,7 +166,7 @@ async function saveTranslations(pages: Page[], byText: ReadonlyMap<string, strin
  * stayed in English for good.
  */
 export async function translateLeftOut(chapter: Chapter, pageIds: string[], signal: AbortSignal): Promise<number> {
-  const pages = (await getPages(chapter.id)).filter((p) => pageIds.includes(p.id) && p.status === 'done' && p.bubbles.some(isLeftOut));
+  const pages = (await getPagesById(pageIds)).filter((p) => p.status === 'done' && p.bubbles.some(isLeftOut));
   const texts = [...new Set(pages.flatMap((p) => p.bubbles.filter(isLeftOut).map((b) => b.original)))];
   if (texts.length === 0) return 0;
   const byText = new Map<string, string>();
@@ -702,18 +702,7 @@ async function processPage(page: Page, chapter: Chapter, signal: AbortSignal): P
 }
 
 export async function refreshStats(chapterId: string): Promise<void> {
-  const pages = await getPages(chapterId);
-  await patchChapter(
-    chapterId,
-    {
-      stats: {
-        total: pages.length,
-        done: pages.filter((p) => p.status === 'done').length,
-        errors: pages.filter((p) => p.status === 'error').length,
-      },
-    },
-    false,
-  );
+  await patchChapter(chapterId, { stats: await countPages(chapterId) }, false);
 }
 
 export interface StartOptions {
@@ -786,7 +775,7 @@ export async function proofreadChapter(
   /** Proofread in the background while pages are still translated: no progress shown. */
   quiet = false,
 ): Promise<number> {
-  const pages = (await getPages(chapter.id)).filter((p) => pageIds.includes(p.id) && p.status === 'done').sort((a, b) => a.index - b.index);
+  const pages = (await getPagesById(pageIds)).filter((p) => p.status === 'done').sort((a, b) => a.index - b.index);
   const lines: { page: string; bubble: string; id: number; original: string; text: string; speaker?: string; gender?: string }[] = [];
   for (const p of pages) {
     for (const b of p.bubbles) {
@@ -876,7 +865,7 @@ export async function proofreadChapter(
     // The end of a cut bubble, on the next page, takes the same fix.
     for (const [pageId, changes] of [...byPage]) {
       const p = pages.find((q) => q.id === pageId);
-      const nextPage = p && (await getPages(chapter.id)).find((q) => q.index === p.index + 1);
+      const nextPage = p && [...changes.keys()].some((id) => p.bubbles.find((b) => b.id === id)?.seam === 'next') ? (await getPagesAt(chapter.id, p.index + 1, p.index + 1))[0] : undefined;
       if (!p || !nextPage) continue;
       for (const [bubbleId, text] of changes) {
         const start = p.bubbles.find((b) => b.id === bubbleId);
@@ -1402,18 +1391,19 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
     const proofed = new Set<string>();
     let proofing: Promise<unknown> = Promise.resolve();
     const proofreadSoFar = async (last: boolean): Promise<number> => {
-      const ids = new Set(todo.map((p) => p.id));
-      const fresh = (await getPages(chapterId)).filter((p) => ids.has(p.id) && !proofed.has(p.id)).sort((a, b) => a.index - b.index);
+      const known = await standings(chapterId);
       const batch: string[] = [];
       let lines = 0;
-      for (const p of fresh) {
+      for (const { id } of todo) {
+        const page = known.get(id);
+        if (!page || proofed.has(id)) continue;
         // In reading order, up to the first page not done yet.
-        if (p.status !== 'done' && p.status !== 'error') {
+        if (page.status !== 'done' && page.status !== 'error') {
           if (last) continue;
           break;
         }
-        batch.push(p.id);
-        lines += p.bubbles.filter((b) => b.translation.trim() && b.seam !== 'prev').length;
+        batch.push(id);
+        lines += page.lines;
       }
       if (batch.length === 0 || (!last && lines < PROOFREAD_BATCH)) return 0;
       batch.forEach((id) => proofed.add(id));
@@ -1497,8 +1487,8 @@ export function startChapter(chapterId: string, opts: StartOptions = {}): Promis
       }
     }
     // Pages read without the AI, its provider reading no image: they can be read again once it does.
-    const ids = new Set(todo.map((p) => p.id));
-    const byDevice = opts.translateOnly || opts.proofreadOnly ? 0 : (await getPages(chapterId)).filter((p) => ids.has(p.id) && p.readBy === 'device' && p.bubbles.length > 0).length;
+    const now = await standings(chapterId);
+    const byDevice = opts.translateOnly || opts.proofreadOnly ? 0 : todo.filter((p) => now.get(p.id)?.byDevice).length;
     if (byDevice > 0 && !jobs.get(chapterId)?.report) setJob(chapterId, { report: { key: 'reader.report.device', vars: { n: byDevice } } });
     await refreshStats(chapterId);
     logInfo('job', `Fin de « ${chapter.title} » : ${done} page(s) faite(s), ${failed} en erreur${controller.signal.aborted || stopped ? ', arrêté' : ''}`, {

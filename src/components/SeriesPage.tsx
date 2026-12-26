@@ -1,14 +1,16 @@
 import { useMemo, useState } from 'react';
 import { pageCount, useT } from '../i18n';
-import { useChapters } from '../hooks';
+import { useOnLeave } from '../hooks';
 import { downloadRest, nextUrlOf, useBatch } from '../lib/batch';
 import { completeChapter } from '../lib/complete';
+import { coverUrl } from '../lib/covers';
 import { newChapter } from '../lib/fresh';
 import { isImageUrl } from '../lib/importers';
 import { useJobs } from '../lib/pipeline';
-import { loadPosition } from '../lib/progress';
+import { loadPosition, usePositionChanges } from '../lib/progress';
 import { quickImport } from '../lib/quick';
 import { groupBySeries, seriesOf } from '../lib/series';
+import { useChapters } from '../lib/shelf';
 import type { Chapter } from '../lib/types';
 import { navigate } from '../router';
 import { Cover } from './Cover';
@@ -18,6 +20,8 @@ import { chapterState, removeChapters, seriesCover } from './Library';
 import { ActionSheet } from './Sheet';
 
 const ORDER_KEY = 'webtrad.chapterOrder';
+/** The chapters whose images come with the screen; the others as they are scrolled to. */
+const FIRST_ROWS = 8;
 
 function storedOrder(): boolean {
   try {
@@ -36,12 +40,18 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
   const [coverOpen, setCoverOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [actionsFor, setActionsFor] = useState<Chapter | null>(null);
+  useOnLeave(() => {
+    setCoverOpen(false);
+    setMenuOpen(false);
+    setActionsFor(null);
+  });
   const batch = useBatch();
   /** What the last "Check the pages" found. */
   const [checked, setChecked] = useState<string | null>(null);
 
   const group = useMemo(() => groupBySeries(chapters ?? []).find((g) => g.key === seriesKey), [chapters, seriesKey]);
-  const positions = useMemo(() => new Map((group?.items ?? []).map((c) => [c.id, loadPosition(c.id)])), [group]);
+  const moves = usePositionChanges();
+  const positions = useMemo(() => new Map((group?.items ?? []).map((c) => [c.id, loadPosition(c.id)])), [group, moves]);
 
   if (chapters === undefined) return <p className="muted center">{t('common.loading')}</p>;
   if (!group) {
@@ -129,14 +139,18 @@ export function SeriesPage({ seriesKey }: { seriesKey: string }) {
         </p>
       )}
       <ul className="list">
-        {items.map((c) => {
+        {items.map((c, i) => {
           const pos = positions.get(c.id);
           const state = chapterState(c, jobs.get(c.id), pos);
           const n = numberOf(c);
           return (
             <li key={c.id} className={`list-row chapter-row ${pos?.finished ? 'done' : ''}`}>
               <a className="list-link" href={`#/read/${encodeURIComponent(c.id)}`}>
-                {c.cover ? <img className="row-thumb" src={c.cover} alt="" loading="lazy" /> : <span className="row-thumb" />}
+                {c.cover ? (
+                  <img className="row-thumb" src={i < FIRST_ROWS ? coverUrl(c.cover) : c.cover} alt="" decoding={i < FIRST_ROWS ? 'sync' : 'async'} loading={i < FIRST_ROWS ? undefined : 'lazy'} />
+                ) : (
+                  <span className="row-thumb" />
+                )}
                 <span className="list-text">
                   <strong>{n !== null ? t('library.series.chapter', { number: n }) : c.title}</strong>
                   <small>

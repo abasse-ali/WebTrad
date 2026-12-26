@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { Chapter, Page } from './types';
+import type { Chapter, Page, PageStatus } from './types';
 
 export { uid } from './ids';
 
@@ -121,6 +121,7 @@ export async function deleteChapter(id: string): Promise<void> {
   await Promise.all(pageKeys.map((k) => tx.objectStore('pages').delete(k)));
   await tx.objectStore('chapters').delete(id);
   await tx.done;
+  standing.delete(id);
   emit(id);
 }
 
@@ -161,9 +162,63 @@ export function getPages(chapterId: string): Promise<Page[]> {
 }
 
 async function getPagesOnce(chapterId: string): Promise<Page[]> {
-  const records = await (await db()).getAllFromIndex('pages', 'chapterId', chapterId);
+  const { store } = (await db()).transaction('pages');
+  // One by one: asked for all together, they came as one answer, and the
+  // screen stood still while the images of a whole chapter were copied.
+  const keys = await store.index('chapterId').getAllKeys(chapterId);
+  const records = (await Promise.all(keys.map((key) => store.get(key)))).filter((r) => r !== undefined);
+  standing.set(chapterId, new Map(records.map((r) => [r.id, standingOf(r)])));
   const pages = await Promise.all(records.map(fromStored));
   return pages.sort((a, b) => a.index - b.index);
+}
+
+/** The ids of the pages of a chapter, in no order: they alone are read. */
+export function pageKeys(chapterId: string): Promise<string[]> {
+  return again(async () => (await db()).getAllKeysFromIndex('pages', 'chapterId', chapterId));
+}
+
+/** Some pages, in the order asked for (those that are not there left out). */
+export function getPagesById(ids: string[]): Promise<Page[]> {
+  return again(async () => {
+    const { store } = (await db()).transaction('pages');
+    const records = await Promise.all(ids.map((id) => store.get(id)));
+    return Promise.all(records.filter((r) => r !== undefined).map(fromStored));
+  });
+}
+
+/** How far a page is, how many lines of it are translated, and whether the device had to read them. */
+export interface Standing {
+  status: PageStatus;
+  lines: number;
+  byDevice: boolean;
+}
+
+/**
+ * That of each page of the chapters met so far: known without reading the
+ * pages again, images included (tens of megabytes, after each page translated).
+ */
+const standing = new Map<string, Map<string, Standing>>();
+
+const standingOf = ({ status, bubbles, readBy }: Pick<Page, 'status' | 'bubbles' | 'readBy'>): Standing => ({
+  status,
+  lines: bubbles.filter((b) => b.translation?.trim() && b.seam !== 'prev').length,
+  byDevice: readBy === 'device' && bubbles.length > 0,
+});
+
+function stands(page: Pick<Page, 'id' | 'chapterId' | 'status' | 'bubbles' | 'readBy'>): void {
+  standing.get(page.chapterId)?.set(page.id, standingOf(page));
+}
+
+/** The pages of a chapter, by id: how far each is. */
+export async function standings(chapterId: string): Promise<ReadonlyMap<string, Standing>> {
+  if (!standing.has(chapterId)) await getPages(chapterId);
+  return standing.get(chapterId) ?? new Map();
+}
+
+/** The pages of a chapter counted, as its record keeps them. */
+export async function countPages(chapterId: string): Promise<NonNullable<Chapter['stats']>> {
+  const all = [...(await standings(chapterId)).values()];
+  return { total: all.length, done: all.filter((p) => p.status === 'done').length, errors: all.filter((p) => p.status === 'error').length };
 }
 
 /** The pages of a chapter from one number to another (from 0): the others are not read. */
@@ -200,6 +255,7 @@ async function savePagesOnce(pages: Page[]): Promise<void> {
   const tx = database.transaction('pages', 'readwrite');
   await Promise.all(records.map((p) => tx.store.put(p)));
   await tx.done;
+  pages.forEach(stands);
   const chapterIds = new Set(pages.map((p) => p.chapterId));
   chapterIds.forEach((id) => emit(id));
 }
@@ -218,17 +274,20 @@ async function addPagesOnce(chapterId: string, added: Page[], order: string[]): 
   const tx = database.transaction(['chapters', 'pages'], 'readwrite');
   const store = tx.objectStore('pages');
   for (const r of records) await store.put({ ...r, chapterId, index: Math.max(0, order.indexOf(r.id)) });
+  const sizes: number[] = [];
   for (let cursor = await store.index('chapterId').openCursor(chapterId); cursor; cursor = await cursor.continue()) {
     const index = order.indexOf(cursor.value.id);
+    if (index >= 0) [sizes[index * 2], sizes[index * 2 + 1]] = [cursor.value.width, cursor.value.height];
     if (index >= 0 && index !== cursor.value.index) await cursor.update({ ...cursor.value, index, rev: (cursor.value.rev ?? 0) + 1 });
   }
   const chapter = await tx.objectStore('chapters').get(chapterId);
   if (chapter) {
     const done = added.filter((p) => p.status === 'done').length;
     const stats = chapter.stats && { ...chapter.stats, total: order.length, done: chapter.stats.done + done };
-    await tx.objectStore('chapters').put({ ...chapter, pageIds: order, ...(stats ? { stats } : {}) });
+    await tx.objectStore('chapters').put({ ...chapter, pageIds: order, sizes, ...(stats ? { stats } : {}) });
   }
   await tx.done;
+  added.forEach((p) => stands({ ...p, chapterId }));
   emit(chapterId);
 }
 
@@ -259,6 +318,7 @@ async function patchPageOnce(id: string, patch: Partial<Page>): Promise<Page | u
     await database.put('pages', next);
   }
   if (!next) return undefined;
+  stands(next);
   emit(next.chapterId, { pageId: next.id });
   return fromStored(next);
 }
@@ -292,7 +352,7 @@ export async function resetStalePages(): Promise<string[]> {
     interrupted.add(page.chapterId);
   }
   await tx.done;
-  interrupted.forEach((id) => emit(id));
+  interrupted.forEach((id) => (standing.delete(id), emit(id)));
   return [...interrupted];
 }
 
@@ -302,5 +362,6 @@ export async function clearAll(): Promise<void> {
   await tx.objectStore('chapters').clear();
   await tx.objectStore('pages').clear();
   await tx.done;
+  standing.clear();
   emit(null);
 }

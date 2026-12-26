@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
-import { getChapter, getPage, getPages, listChapters, onDbChange } from './lib/db';
+import { startTransition, useEffect, useRef, useState, type RefObject } from 'react';
+import { getChapter, getPages, getPagesById, onDbChange, patchChapter } from './lib/db';
+import { prepareChapter, takeOpening, withRead, type Opening } from './lib/opening';
 import type { Chapter, Page } from './lib/types';
 
 /** Re-runs `load` whenever the record of the given chapter (or of any) changes. A page of it alone does not count: see usePages. */
-function useDbQuery<T>(load: () => Promise<T>, chapterId: string | null, deps: unknown[]): T | undefined {
-  const [value, setValue] = useState<T | undefined>(undefined);
+function useDbQuery<T>(load: () => Promise<T>, chapterId: string | null, deps: unknown[], first?: T): T | undefined {
+  const [value, setValue] = useState<T | undefined>(first);
   useEffect(() => {
     let alive = true;
     let pending = false;
@@ -30,72 +31,125 @@ function useDbQuery<T>(load: () => Promise<T>, chapterId: string | null, deps: u
   return value;
 }
 
-/** The library as last read: a screen gone back to has its list at once, and is found where it was left. */
-let known: Chapter[] | undefined;
-
-export function useChapters(): Chapter[] | undefined {
-  return useDbQuery(async () => (known = await listChapters()), null, []) ?? known;
-}
-
 /** `pages` with the fresh copies of some of them in their place (the others keep their identity: they are not drawn again). */
 export function withFresh(pages: Page[], fresh: (Page | undefined)[]): Page[] {
   const byId = new Map(fresh.filter((p): p is Page => p !== undefined).map((p) => [p.id, p]));
   return byId.size > 0 ? pages.map((p) => byId.get(p.id) ?? p) : pages;
 }
 
+/** Pages read at once after those of the first screens: the first time, then each time. */
+const READ_FIRST = 4;
+const READ_NEXT = 12;
+
+interface ReaderPages {
+  /** What the reader shows: some of its pages may be hollow, or lacking at the end, while the chapter is read. */
+  column?: Page[];
+  /** All of it is there. */
+  whole: boolean;
+}
+
 /**
- * The pages of a chapter, kept up to date. A page that changes is read again
- * alone: each step of a translation reloaded the images of the whole chapter
- * (tens of megabytes, on a phone).
+ * The pages of a chapter, kept up to date. Those of the first screens are
+ * there at once (opening.ts), the others follow. A page that changes is read
+ * again alone: each step of a translation reloaded the images of the whole
+ * chapter (tens of megabytes, on a phone).
  */
-function usePages(id: string): Page[] | undefined {
-  const [pages, setPages] = useState<Page[] | undefined>(undefined);
+function usePages(id: string, opening: Opening | undefined): ReaderPages {
+  const [state, setState] = useState<ReaderPages>({ column: opening?.column, whole: opening?.rest.length === 0 });
   useEffect(() => {
     let alive = true;
-    let all = true;
+    let column = opening?.column;
+    let whole = false;
+    let all = false;
     const changed = new Set<string>();
     let waiting = false;
-    // One reading at a time: an older one never lands on a newer one.
-    let last: Promise<void> = Promise.resolve();
+    const show = () => alive && setState({ column, whole });
+
+    const readAll = async () => {
+      all = false;
+      changed.clear();
+      column = await getPages(id);
+      whole = true;
+      show();
+    };
+    const readRest = async () => {
+      const from = opening ?? (await prepareChapter(id));
+      if (!from) return readAll();
+      if (!opening) {
+        takeOpening(id);
+        column = from.column;
+        show();
+      }
+      const { rest } = from;
+      for (let k = 0, n = READ_FIRST; k < rest.length; k += n, n = READ_NEXT) {
+        if (!alive || all) return;
+        column = withRead(column!, await getPagesById(rest.slice(k, k + n)));
+        show();
+        // The screen has its turn.
+        await new Promise((r) => setTimeout(r, 16));
+      }
+      if (from.changed === null) return readAll();
+      from.changed.forEach((p) => changed.add(p));
+      from.changed = new Set();
+      column = column!.filter((p) => !p.hollow);
+      whole = true;
+      show();
+      // Known from now on: the chapter is laid out at once the next time.
+      const sizes = column.flatMap((p) => [p.width, p.height]);
+      const { pageIds, sizes: were } = from.chapter;
+      if (String(sizes) !== String(were) && String(pageIds) === String(column.map((p) => p.id))) await patchChapter(id, { sizes }, false);
+    };
     const read = async () => {
       waiting = false;
       if (!alive) return;
-      if (all) {
-        all = false;
-        changed.clear();
-        const list = await getPages(id);
-        if (alive) setPages(list);
-        return;
-      }
+      if (all || !whole) return readAll();
       const ids = [...changed];
       changed.clear();
-      const fresh = await Promise.all(ids.map(getPage));
-      if (alive) setPages((list) => list && withFresh(list, fresh));
+      if (ids.length === 0) return;
+      column = withFresh(column!, await getPagesById(ids));
+      show();
     };
-    const refresh = (delay: number) => {
+    // One reading at a time: an older one never lands on a newer one.
+    let last: Promise<unknown> = readRest()
+      .catch(readAll)
+      .catch(() => undefined);
+    const refresh = () => {
       if (waiting) return;
       waiting = true;
       // Coalesce bursts of writes into one reading.
-      setTimeout(() => (last = last.then(read).catch(() => undefined)), delay);
+      setTimeout(() => (last = last.then(read).catch(() => undefined)), 30);
     };
-    refresh(0);
+    void last.then(() => changed.size > 0 && refresh());
     const off = onDbChange((change) => {
       if (change.record || (change.chapterId !== null && change.chapterId !== id)) return;
       if (change.pageId) changed.add(change.pageId);
       else all = true;
-      refresh(30);
+      refresh();
     });
     return () => {
       alive = false;
       off();
     };
-  }, [id]);
-  return pages;
+  }, [id, opening]);
+  return state;
 }
 
-export function useChapter(id: string): { chapter: Chapter | null | undefined; pages: Page[] | undefined } {
-  const chapter = useDbQuery(async () => (await getChapter(id)) ?? null, id, [id]);
-  return { chapter, pages: usePages(id) };
+export interface OpenChapter {
+  /** undefined: not read yet; null: there is no such chapter. */
+  chapter: Chapter | null | undefined;
+  /** The pages to show, from the first instant when it was got ready. */
+  column: Page[] | undefined;
+  /** All its pages, once they are read. */
+  pages: Page[] | undefined;
+  /** What was got ready before its screen came. */
+  opening: Opening | undefined;
+}
+
+export function useChapter(id: string): OpenChapter {
+  const [opening] = useState(() => takeOpening(id));
+  const chapter = useDbQuery(async () => (await getChapter(id)) ?? null, id, [id], opening?.chapter);
+  const { column, whole } = usePages(id, opening);
+  return { chapter, column, pages: whole ? column : undefined, opening };
 }
 
 /** Object URL for a blob, revoked automatically. */
@@ -141,11 +195,12 @@ function observeNear(el: Element, cb: (near: boolean) => void): () => void {
 
 /**
  * True while the element is on screen or close to it. Webtoon pages are huge
- * images: only the ones around the reader are decoded and lettered.
+ * images: only the ones around the reader are decoded and lettered. `first`:
+ * already known to be on screen.
  */
-export function useNearViewport<T extends Element>(): [RefObject<T | null>, boolean] {
+export function useNearViewport<T extends Element>(first = false): [RefObject<T | null>, boolean] {
   const ref = useRef<T | null>(null);
-  const [near, setNear] = useState(false);
+  const [near, setNear] = useState(first);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -153,9 +208,17 @@ export function useNearViewport<T extends Element>(): [RefObject<T | null>, bool
       setNear(true);
       return;
     }
-    return observeNear(el, setNear);
+    // Drawn a bit at a time, between two images of the scrolling.
+    return observeNear(el, (is) => startTransition(() => setNear(is)));
   }, []);
   return [ref, near];
+}
+
+/** Calls `leave` when the screen is left: it is kept as it is (App.tsx), and must not be found again with a sheet open. */
+export function useOnLeave(leave: () => void): void {
+  const latest = useRef(leave);
+  latest.current = leave;
+  useEffect(() => () => latest.current(), []);
 }
 
 /** Calls `onDismiss` on Escape or on a press outside the element, while `active`. */

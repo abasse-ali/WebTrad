@@ -2,16 +2,19 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { formatBytes, useT, type MessageKey } from '../i18n';
 import { useChapter, useDismiss } from '../hooks';
 import { completeChapter, completeOnOpen, forgetMissing, gapsIn, useCompletion } from '../lib/complete';
-import { deleteChapter, getPage, listChapters, patchChapter, patchPage, uid } from '../lib/db';
-import { downloadBlob, exportChapter, fontsReady, renderPage, safeName, type ExportFormat, type ExportMode } from '../lib/exporter';
+import { deleteChapter, getPage, patchChapter, patchPage, uid } from '../lib/db';
+import { downloadBlob, exportChapter, renderPage, safeName, type ExportFormat, type ExportMode } from '../lib/exporter';
+import { fontsLoaded, fontsReady } from '../lib/fonts';
 import { isNativeApp, volumeButtonsTurnPages } from '../lib/native';
-import { clearLayoutCache, type LayoutOptions } from '../lib/layout';
+import { layAhead, type LayoutOptions } from '../lib/layout';
 import { covered, placeText, readBox, translateAgain } from '../lib/byhand';
 import { isImageUrl } from '../lib/importers';
+import { forgetPageUrls, pageUrl } from '../lib/pageurls';
 import { cancelChapter, dismissReport, startChapter, stopChapter, useJob } from '../lib/pipeline';
-import { clearPosition, loadPosition, savePosition, setLastRead, type ReadingPosition } from '../lib/progress';
+import { clearPosition, loadPosition, placeToOpen, savePosition, setLastRead, type ReadingPosition } from '../lib/progress';
 import { shownAt, twinChanges } from '../lib/seams';
 import { guessNextUrl, neighbours, seriesOf } from '../lib/series';
+import { chaptersNow } from '../lib/shelf';
 import { quickImport, useQuickImport } from '../lib/quick';
 import { batchRunning, dismissBatch, downloadRest, nextUrlOf, stopBatch, useBatch } from '../lib/batch';
 import { LLM_PRESETS, getSettings, shortLabel, updateSettings, useSettings } from '../lib/settings';
@@ -47,7 +50,8 @@ export function Reader({ id }: { id: string }) {
   const usesAi = settings.ocrEngine === 'vision' || settings.provider === 'llm';
   const provider = LLM_PRESETS.find((p) => p.id === settings.llm.preset);
   const providerName = provider ? shortLabel(provider) : 'l’IA';
-  const { chapter, pages } = useChapter(id);
+  // `column`: what is shown, its first pages there from the first instant; `pages`: all of them, a moment later.
+  const { chapter, column, pages, opening } = useChapter(id);
   const job = useJob(id);
   const batch = useBatch();
   const quick = useQuickImport();
@@ -96,33 +100,13 @@ export function Reader({ id }: { id: string }) {
   const missing = chapter?.missing;
   const gaps = useMemo(() => gapsIn(pages ?? [], missing), [pages, missing]);
   const [notice, setNotice] = useState<string | null>(null);
-  const [fontsOk, setFontsOk] = useState(false);
-  const urls = useRef(new Map<string, string>());
-
-  useEffect(() => {
-    void fontsReady().then(() => {
-      clearLayoutCache();
-      setFontsOk(true);
-    });
-    const cache = urls.current;
-    return () => {
-      cache.forEach((u) => URL.revokeObjectURL(u));
-      cache.clear();
-    };
-  }, []);
-
-  const urlFor = (p: Page) => {
-    let u = urls.current.get(p.id);
-    if (!u) {
-      u = URL.createObjectURL(p.blob);
-      urls.current.set(p.id, u);
-    }
-    return u;
-  };
+  const [fontsOk, setFontsOk] = useState(fontsLoaded);
+  useEffect(() => void fontsReady().then(() => setFontsOk(true)), []);
+  useEffect(() => () => forgetPageUrls(id), [id]);
 
   // Keep the latest values reachable from stable callbacks (PageView is memoised).
-  const latest = useRef({ pages, chapter, draft, selection });
-  latest.current = { pages, chapter, draft, selection };
+  const latest = useRef({ pages: column, chapter, draft, selection });
+  latest.current = { pages: column, chapter, draft, selection };
 
   const opts: LayoutOptions = useMemo(
     () => ({ font: settings.font, letterCase: settings.letterCase, target: chapter?.targetLang ?? settings.targetLang }),
@@ -160,25 +144,23 @@ export function Reader({ id }: { id: string }) {
 
   const restored = useRef(false);
   const finished = useRef(false);
-  useEffect(() => {
-    if (restored.current || !pages || pages.length === 0) return;
+  const there = Boolean(column?.length);
+  useLayoutEffect(() => {
+    if (restored.current) return;
+    window.scrollTo(0, 0);
+    if (!there) return;
+    restored.current = true;
     const saved = loadPosition(id);
     finished.current = saved?.finished ?? false;
-    if (fromVoice.current) {
-      restored.current = true;
-      setLastRead(id);
-      return;
-    }
-    const frame = requestAnimationFrame(() => {
-      // A chapter that was read to the end opens at its beginning again, and
-      // one that was barely started stays at the very top, bar in view.
-      const started = saved !== null && (saved.page > 0 || saved.offset > 0.002);
-      if (saved && started && !(saved.finished && saved.ratio > 0.97)) scrollToPosition(saved);
-      restored.current = true;
-      setLastRead(id);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [pages, id, scrollToPosition]);
+    const at = fromVoice.current ? null : opening ? opening.at : placeToOpen(saved);
+    if (at) scrollToPosition(at);
+    setLastRead(id);
+  }, [there, id, opening, scrollToPosition]);
+
+  // The texts of the pages to come are laid out while the reader reads: done as their page came near, it held the scrolling.
+  const reached = useRef(0);
+  reached.current = current;
+  useEffect(() => (pages && fontsOk && mode !== 'original' ? layAhead(pages, reached.current, opts) : undefined), [pages, fontsOk, mode, opts]);
 
   useEffect(() => {
     let lastY = window.scrollY;
@@ -223,11 +205,16 @@ export function Reader({ id }: { id: string }) {
 
   // Missing pages found again and put above what is being read: it stays where it is.
   const place = useRef<{ id: string; offset: number } | null>(null);
-  const pageIds = pages?.map((p) => p.id).join();
+  const pageIds = column?.map((p) => p.id).join();
+  const were = useRef<string[]>([]);
   useLayoutEffect(() => {
     const at = place.current;
-    const page = at && pages?.find((p) => p.id === at.id);
+    const [before, now] = [were.current, column?.map((p) => p.id) ?? []];
+    were.current = now;
+    const page = at && column?.find((p) => p.id === at.id);
     if (!at || !page || !restored.current) return;
+    const above = (ids: string[]) => ids.slice(0, ids.indexOf(at.id)).join();
+    if (above(before) === above(now)) return;
     scrollToPosition({ page: page.index, offset: at.offset });
     setCurrent(page.index);
   }, [pageIds, scrollToPosition]);
@@ -256,7 +243,7 @@ export function Reader({ id }: { id: string }) {
   useEffect(() => {
     if (title === undefined) return;
     let alive = true;
-    void listChapters().then((all) => alive && setSiblings(neighbours(all, { id, title })));
+    void chaptersNow().then((all) => alive && setSiblings(neighbours(all, { id, title })));
     return () => {
       alive = false;
     };
@@ -574,7 +561,11 @@ export function Reader({ id }: { id: string }) {
     }
   };
 
-  const pending = pages?.filter((p) => p.status !== 'done').length ?? 0;
+  /** All its pages are in the column, read or not. */
+  const count = chapter?.pageIds.length ?? 0;
+  const total = pages?.length ?? Math.max(count, 1);
+  const laidOut = Boolean(pages) || (there && column?.length === count);
+  const pending = pages ? pages.filter((p) => p.status !== 'done').length : chapter?.stats ? chapter.stats.total - chapter.stats.done : 0;
   /** Pages read without the AI, its provider reading no image that day. */
   const byDevice = pages?.filter((p) => p.status === 'done' && p.readBy === 'device').map((p) => p.id) ?? [];
   const running = job?.running ?? false;
@@ -597,7 +588,7 @@ export function Reader({ id }: { id: string }) {
     quick && !quick.error ? t('reader.now.import') : null,
   ].filter((x) => x !== null);
   if (downloading) doing.push(doing.length > 0 ? `↓ ${downloading.chapter ?? '…'}` : t('reader.now.download', { n: downloading.chapter ?? '…' }));
-  const hasNote = editing || (Boolean(pages) && !running && (pending > 0 || chapter?.raw === true || report !== undefined));
+  const hasNote = editing || (Boolean(column) && !running && (pending > 0 || chapter?.raw === true || report !== undefined));
   // What went wrong is said even with the bars away.
   const failure = report && /stopped|failed/.test(report.key) ? t(report.key, report.vars) : null;
   useEffect(() => {
@@ -607,7 +598,7 @@ export function Reader({ id }: { id: string }) {
   const open = editing || menuOpen || viewOpen || nowOpen || langOpen || renameOpen || exportOpen || draft !== null;
   const hidden = barHidden && !open;
   // The page does not move under an open menu, dialog or bubble editor.
-  useAutoScroll(auto === 'play' && !open && Boolean(pages?.length), settings.scrollSpeed, () => setAuto('off'));
+  useAutoScroll(auto === 'play' && !open && there, settings.scrollSpeed, () => setAuto('off'));
   const speed = clampSpeed(settings.scrollSpeed);
 
   if (chapter === null) {
@@ -659,14 +650,15 @@ export function Reader({ id }: { id: string }) {
   };
 
   const renderPages = (showTranslation: boolean, interactive: boolean) =>
-    pages && (
+    column && (
       <>
         {hole(-1, interactive)}
-        {pages.map((p, i) => (
+        {column.map((p, i) => (
           <Fragment key={p.id}>
             <PageView
               page={p}
-              url={urlFor(p)}
+              url={pageUrl(p)}
+              first={opening?.first.has(p.id) ?? false}
               showTranslation={showTranslation}
               interactive={interactive}
               editing={editing}
@@ -715,7 +707,7 @@ export function Reader({ id }: { id: string }) {
                 aria-pressed={voiceOn}
                 title={voiceOn ? t('reader.voice.close') : t('reader.voice.on')}
                 onClick={() => (voiceOn ? setVoiceOn(false) : startVoice())}
-                disabled={!pages?.length}
+                disabled={!there}
               >
                 <Icon name="voice" size={21} />
               </button>
@@ -747,10 +739,10 @@ export function Reader({ id }: { id: string }) {
           {menuOpen && (
             <div className="menu" role="menu" ref={menuRef}>
               <div className="menu-tiles">
-                <button role="menuitem" onClick={() => (setMenuOpen(false), voiceOn ? setVoiceOn(false) : startVoice())} disabled={!pages?.length} aria-label={voiceOn ? t('reader.voice.close') : t('reader.voice.on')}>
+                <button role="menuitem" onClick={() => (setMenuOpen(false), voiceOn ? setVoiceOn(false) : startVoice())} disabled={!there} aria-label={voiceOn ? t('reader.voice.close') : t('reader.voice.on')}>
                   <Icon name={voiceOn ? 'stop' : 'voice'} size={22} /> {t(voiceOn ? 'reader.tile.stop' : 'reader.tile.voice')}
                 </button>
-                <button role="menuitem" onClick={() => (setMenuOpen(false), setVoiceOn(false), setAuto(auto === 'off' ? 'play' : 'off'))} disabled={!pages?.length} aria-label={auto === 'off' ? t('reader.auto.on') : t('reader.auto.off')}>
+                <button role="menuitem" onClick={() => (setMenuOpen(false), setVoiceOn(false), setAuto(auto === 'off' ? 'play' : 'off'))} disabled={!there} aria-label={auto === 'off' ? t('reader.auto.on') : t('reader.auto.off')}>
                   <Icon name={auto === 'off' ? 'scroll' : 'stop'} size={22} /> {t(auto === 'off' ? 'reader.tile.scroll' : 'reader.tile.stop')}
                 </button>
                 <button role="menuitem" onClick={() => (setMenuOpen(false), setLangOpen(true))} aria-label={t('reader.languages')}>
@@ -842,7 +834,7 @@ export function Reader({ id }: { id: string }) {
       </div>
 
       <main className="pages">
-        {!pages && <p className="muted center">{t('common.loading')}</p>}
+        {!column && <p className="muted center">{t('common.loading')}</p>}
         {mode === 'compare' ? (
           <div className="compare">
             <div className="col">{renderPages(false, false)}</div>
@@ -851,7 +843,7 @@ export function Reader({ id }: { id: string }) {
         ) : (
           <div className="col">{renderPages(mode === 'translated', true)}</div>
         )}
-        {chapter && pages && pages.length > 0 && !editing && (
+        {chapter && laidOut && there && !editing && (
           <footer className={`chapter-end ${voiceOn ? 'with-voice' : ''}`}>
             <p className="muted">{t('reader.end.title')}</p>
             <h2>{chapter.title}</h2>
@@ -915,20 +907,20 @@ export function Reader({ id }: { id: string }) {
         )}
       </main>
 
-      {pages && pages.length > 0 && !editing && !draft && !voiceOn && auto === 'off' && (
+      {there && !editing && !draft && !voiceOn && auto === 'off' && (
         <div className={`reader-foot glass ${hidden ? 'hidden' : ''}`} inert={hidden}>
-          <span className="foot-count" style={{ minWidth: `${String(pages.length).length * 2 + 1}ch` }}>
-            {Math.min(current, pages.length - 1) + 1}/{pages.length}
+          <span className="foot-count" style={{ minWidth: `${String(total).length * 2 + 1}ch` }}>
+            {Math.min(current, total - 1) + 1}/{total}
           </span>
           <Range
             min={1}
-            max={pages.length}
-            value={Math.min(current, pages.length - 1) + 1}
+            max={total}
+            value={Math.min(current, total - 1) + 1}
             aria-label={t('reader.page')}
             onChange={(e) => {
               const i = Number(e.target.value) - 1;
               setCurrent(i);
-              document.getElementById(`page-${pages[i]?.index ?? i}`)?.scrollIntoView({ block: 'start' });
+              document.getElementById(`page-${column?.[i]?.index ?? i}`)?.scrollIntoView({ block: 'start' });
             }}
           />
           {!chapter?.raw && (

@@ -922,32 +922,18 @@ li + li > .choice::before {
   margin: 0 auto;
   padding: calc(12px + env(safe-area-inset-top)) calc(18px + env(safe-area-inset-right)) calc(var(--dock-h) + var(--dock-gap) + 44px)
     calc(18px + env(safe-area-inset-left));
-  animation: rise 0.45s var(--slide);
 }
 
-/* From one screen to another (router.ts): they melt, and a cover flies. */
-.melting .content {
-  animation: none;
-}
-
-.series-cover {
-  view-transition-name: cover;
-}
-
-::view-transition-group(cover) {
-  animation-duration: 0.46s;
-  animation-timing-function: var(--slide);
-}
-
-::view-transition-old(cover),
-::view-transition-new(cover) {
-  height: 100%;
-  object-fit: cover;
-}
-
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 0.26s;
+/* One screen takes the place of the other at once, whole (App.tsx, router.ts): no fading, it looked like a blink.
+   It is first drawn out of sight, until its images are there. */
+.content.coming {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 100vh;
+  overflow: hidden;
+  visibility: hidden;
 }
 
 /* The tabs, and the "+" beside them: they float at the bottom, under the thumb. */

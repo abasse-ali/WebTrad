@@ -385,6 +385,7 @@ export async function createChapter(input: {
     sourceLang: input.sourceLang,
     targetLang: input.targetLang,
     pageIds: pages.map((p) => p.id),
+    sizes: pages.flatMap((p) => [p.width, p.height]),
     cover: await makeThumbnail(pages[0].blob).catch(() => undefined),
     // The series artwork: from the site, else the one already chosen for its other chapters.
     seriesCover: input.coverBlob ? await makeCover(input.coverBlob, 480).catch(() => undefined) : undefined,
