@@ -188,7 +188,11 @@ function drawArrow(c: CanvasRenderingContext2D, t: Tail, label: string, r: numbe
 
 /** The last lines of the page before, with who said them: who is talking as the page begins. */
 export function linesBefore(prev: Page | undefined, layout?: Chapter['layout']): string | undefined {
-  const items = prev ? readable(prev.bubbles, layout).slice(-6) : [];
+  return linesSaid(prev ? readable(prev.bubbles, layout).slice(-6) : []);
+}
+
+/** Lines with who said them, as they are told to the AI. */
+export function linesSaid(items: Bubble[]): string | undefined {
   if (items.length === 0) return undefined;
   return items
     .map((b) => {
@@ -219,7 +223,7 @@ async function identifyPage(page: Page, chapter: Chapter, signal: AbortSignal | 
   const fresh = (await getPage(page.id)) ?? page;
   const bubbles = fresh.bubbles.map((b) => {
     const f = found.get(b.id);
-    if (!f) return b;
+    if (!f || b.told) return b;
     // "dialogue" marks a bubble as asked even when the AI could not tell.
     const out: Bubble = { ...b, speaker: f.speaker ?? b.speaker, gender: f.gender ?? b.gender, kind: f.kind ?? 'dialogue', chorus: f.chorus ?? b.chorus };
     // A sound effect read from the artwork: not read out.

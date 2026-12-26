@@ -169,6 +169,8 @@ export interface PageDirection {
   missed?: { at: number; tries: number; error: string };
   /** Told from the texts alone while the AI read no image: asked again once it does. */
   blind?: boolean;
+  /** What happens there, in a sentence of the AI: told to it with the next page. */
+  scene?: string;
 }
 
 export interface Page {
@@ -208,6 +210,16 @@ export interface Page {
 export interface Around {
   prev?: Page;
   next?: Page;
+  /** Reading aloud: the pages before, the nearest last, for who said what. */
+  earlier?: Page[];
+  /** Reading aloud: the pages after, as far as their texts are read. */
+  later?: Page[];
+  /** Someone waits to hear it: a few lines first. */
+  soon?: boolean;
+  /** The text it is read from. */
+  from?: string;
+  /** Told as soon as a part of the page is known. */
+  onPart?: (page: Page) => void;
 }
 
 export type ProviderId = 'auto' | 'chrome' | 'google' | 'mymemory' | 'llm';
