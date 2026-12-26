@@ -4,21 +4,34 @@ import '@fontsource/comic-neue/700.css';
 import './styles.css';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { listChapters } from './lib/db';
 import { resumeInterrupted } from './lib/pipeline';
 import { installLogging } from './lib/log';
 import { isNativeApp } from './lib/native';
+import { prepareChapter } from './lib/opening';
 import { getSettings } from './lib/settings';
+import { chaptersNow } from './lib/shelf';
 import { startUpdates } from './lib/update';
+import { parseRoute, prepareTouched } from './router';
 import './lab';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </StrictMode>,
-);
+// The first screen comes whole: what it shows is read first, if that does not take long.
+{
+  const route = parseRoute(window.location.hash);
+  const read = Promise.all([chaptersNow(), route.name === 'reader' ? prepareChapter(route.id) : undefined]);
+  const late = new Promise((r) => setTimeout(r, 600));
+  void Promise.race([read, late])
+    .catch(() => undefined)
+    .then(() =>
+      createRoot(document.getElementById('root')!).render(
+        <StrictMode>
+          <ErrorBoundary>
+            <App />
+          </ErrorBoundary>
+        </StrictMode>,
+      ),
+    );
+  prepareTouched();
+}
 
 {
   const s = getSettings();
@@ -33,7 +46,7 @@ createRoot(document.getElementById('root')!).render(
 }
 void resumeInterrupted();
 // Something to lose: the browser is asked never to clear it when space runs low.
-void listChapters()
+void chaptersNow()
   .then((list) => (list.length > 0 ? navigator.storage?.persist?.() : undefined))
   .catch(() => undefined);
 // Updates without a computer (iPhone app), once the app is on screen.

@@ -117,6 +117,13 @@ export const TARGET_LANGUAGES: TargetLanguage[] = [
 /** Source language value meaning "detect it from the pages". */
 export const AUTO = 'auto';
 
+/**
+ * Tesseract models loaded together only to identify the script. They also read
+ * Latin letters well enough; adding `eng` makes Tesseract fail to load a bogus
+ * sub-language when combined with jpn / chi_sim.
+ */
+export const ANY_SCRIPT = 'kor+jpn+chi_sim';
+
 /** Maps a language tag returned by an AI model to one of our source codes. */
 export function normaliseSourceCode(tag: string | undefined): string | null {
   if (!tag) return null;

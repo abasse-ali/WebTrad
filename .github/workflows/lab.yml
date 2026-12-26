@@ -36,7 +36,7 @@ jobs:
           for i in $(seq 1 90); do grep -q "relance" out/journal.txt && break; sleep 1; done
           xcrun simctl io "$DEVICE" recordVideo --codec h264 --force out/film.mov > out/record.txt 2>&1 &
           REC=$!
-          for i in $(seq 1 120); do grep -q "LAB fini\|LAB échec" out/journal.txt && break; sleep 1; done
+          for i in $(seq 1 240); do grep -q "LAB fini\|LAB échec" out/journal.txt && break; sleep 1; done
           sleep 1; kill -INT $REC; sleep 4
           xcrun simctl io "$DEVICE" screenshot out/fin.png > /dev/null 2>&1
           grep "LAB" out/journal.txt | sed 's/.*LAB/LAB/' | head -80

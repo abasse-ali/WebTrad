@@ -6,18 +6,15 @@
  */
 import { charactersFor, isNarrator, rememberSpeakers, sameCharacter } from './cast';
 import { getPage, patchPage } from './db';
-import { context2d, createCanvas, decodeImage, type DecodedImage } from './image';
 import { logInfo, logWarn } from './log';
+import { numbered, openRows, type PageRows } from './pagework';
 import { visionEnabled } from './pipeline';
-import { tailsOf, type Tail } from './tails';
 import { inReadingOrder } from './text';
 import { imageReader, imagesReadable } from './translate/imagereader';
 import { identifySpeakers } from './translate/llm';
 import type { Around, Bubble, Chapter, Page } from './types';
 import { aborted, share, type Shared } from './wait';
 
-/** Longest side of a strip sent to the AI. */
-const MAX_SIDE = 1536;
 /** Rows of the images before and after a page shown with it to the AI, in widths. */
 const CONTEXT = 0.6;
 
@@ -73,31 +70,16 @@ export function ensureSpeakers(page: Page, chapter: Chapter, signal?: AbortSigna
  * the one who speaks is often drawn past the cut.
  */
 export async function numberedStrips(page: Page, items: Bubble[], around: Around = {}): Promise<{ image: string; items: Bubble[] }[]> {
-  const open: DecodedImage[] = [];
-  try {
-    const bitmap = await decodeImage(page.blob);
-    open.push(bitmap);
-    const W = bitmap.width;
-    const H = bitmap.height;
-    const neighbour = async (p?: Page): Promise<DecodedImage | undefined> => {
-      if (!p || Math.abs(p.width - W) > 2) return undefined;
-      try {
-        const b = await decodeImage(p.blob);
-        open.push(b);
-        return b;
-      } catch {
-        return undefined;
-      }
-    };
-    const prev = await neighbour(around.prev);
-    const next = await neighbour(around.next);
+  const { width: W, height: H } = page;
+  const beside = (p?: Page) => (p && Math.abs(p.width - W) <= 2 ? p : undefined);
+  const strips = async (prev?: Page, next?: Page): Promise<{ image: string; items: Bubble[] }[]> => {
     const up = prev ? Math.min(prev.height, Math.round(W * CONTEXT)) : 0;
     const down = next ? Math.min(next.height, Math.round(W * CONTEXT)) : 0;
-    // What is drawn, one under the other: from which row of which image, where.
-    const parts = [
-      ...(prev ? [{ img: prev, from: prev.height - up, at: 0, h: up }] : []),
-      { img: bitmap, from: 0, at: up, h: H },
-      ...(next ? [{ img: next, from: 0, at: up + H, h: down }] : []),
+    // What is drawn, one under the other: from which row of which page, where.
+    const parts: PageRows[] = [
+      ...(prev ? [{ page: prev, from: prev.height - up, at: 0, h: up }] : []),
+      { page, from: 0, at: up, h: H },
+      ...(next ? [{ page: next, from: 0, at: up + H, h: down }] : []),
     ];
     const total = up + H + down;
     const stripH = Math.min(total, Math.round(W * 2.2));
@@ -111,79 +93,27 @@ export async function numberedStrips(page: Page, items: Bubble[], around: Around
       // The first one always: a strip without it would be made again and again.
       const inStrip = left.filter((b) => b === first || (middle(b) >= top && middle(b) < top + stripH));
       left = left.filter((b) => !inStrip.includes(b));
-      const k = Math.min(1, MAX_SIDE / Math.max(W, stripH));
-      const canvas = createCanvas(Math.round(W * k), Math.round(stripH * k));
-      const c = context2d(canvas);
-      for (const part of parts) {
-        const y0 = Math.max(top, part.at);
-        const y1 = Math.min(top + stripH, part.at + part.h);
-        if (y1 > y0) c.drawImage(part.img.source, 0, part.from + y0 - part.at, part.img.width, y1 - y0, 0, (y0 - top) * k, canvas.width, (y1 - y0) * k);
-      }
-      // The tails of the bubbles, found on the image as it is (before anything is drawn on it).
-      const tails = new Map<Bubble, Tail[]>();
+      const rows = parts.flatMap((p) => {
+        const y0 = Math.max(top, p.at);
+        const y1 = Math.min(top + stripH, p.at + p.h);
+        return y1 > y0 ? [{ page: p.page, from: p.from + y0 - p.at, at: y0 - top, h: y1 - y0 }] : [];
+      });
+      const picture = await openRows(rows, W, stripH);
       try {
-        const px = { data: c.getImageData(0, 0, canvas.width, canvas.height).data, width: canvas.width, height: canvas.height };
-        for (const b of inStrip) {
-          const found = tailsOf(px, { x: b.x * k, y: (up + b.y - top) * k, w: b.w * k, h: b.h * k });
-          if (found.length > 0) tails.set(b, found);
-        }
-      } catch {
-        /* no arrows: the AI follows the tails by itself */
+        const made = await numbered(picture, inStrip.map((b) => ({ x: b.x, y: up + b.y - top, w: b.w, h: b.h })));
+        arrows += made.arrows;
+        out.push({ image: made.image, items: inStrip });
+      } finally {
+        picture.close();
       }
-      // A red number beside each text (left of it, or right when there is no room).
-      const r = Math.max(10, Math.round(canvas.width * 0.025));
-      // Each tail found is prolonged by a red arrow carrying the number of its
-      // bubble, towards the one who says it: the AI follows it more surely.
-      inStrip.forEach((b, i) => {
-        for (const tail of tails.get(b) ?? []) drawArrow(c, tail, String(i + 1), r, canvas.width, canvas.height);
-      });
-      inStrip.forEach((b, i) => {
-        const cy = Math.min(canvas.height - r, (middle(b) - top) * k);
-        let cx = b.x * k - r * 1.4;
-        if (cx < r) cx = (b.x + b.w) * k + r * 1.4;
-        c.fillStyle = '#e11d48';
-        c.beginPath();
-        c.arc(cx, cy, r, 0, Math.PI * 2);
-        c.fill();
-        c.fillStyle = '#ffffff';
-        c.font = `bold ${Math.round(r * 1.3)}px sans-serif`;
-        c.textAlign = 'center';
-        c.textBaseline = 'middle';
-        c.fillText(String(i + 1), cx, cy + 1);
-      });
-      arrows += [...tails.values()].reduce((n, list) => n + list.length, 0);
-      out.push({ image: canvas.toDataURL('image/jpeg', 0.85), items: inStrip });
-      canvas.width = canvas.height = 0;
     }
     if (arrows > 0) logInfo('voix', `Page ${page.index + 1} : ${arrows} pointe(s) de bulle repérée(s), fléchée(s) pour l’IA`);
     return out;
-  } finally {
-    for (const b of open) b.close();
-  }
-}
-
-/** A red arrow from the end of a tail, on in its way, with the number of its bubble at the head. */
-function drawArrow(c: CanvasRenderingContext2D, t: Tail, label: string, r: number, W: number, H: number): void {
-  const len = Math.max(r * 3, W * 0.09);
-  const small = Math.round(r * 0.75);
-  const hx = Math.min(W - small, Math.max(small, t.x + t.dx * len));
-  const hy = Math.min(H - small, Math.max(small, t.y + t.dy * len));
-  c.strokeStyle = '#e11d48';
-  c.fillStyle = '#e11d48';
-  c.lineWidth = Math.max(3, Math.round(r * 0.3));
-  c.lineCap = 'round';
-  c.beginPath();
-  c.moveTo(t.x, t.y);
-  c.lineTo(hx, hy);
-  c.stroke();
-  c.beginPath();
-  c.arc(hx, hy, small, 0, Math.PI * 2);
-  c.fill();
-  c.fillStyle = '#ffffff';
-  c.font = `bold ${Math.round(small * 1.3)}px sans-serif`;
-  c.textAlign = 'center';
-  c.textBaseline = 'middle';
-  c.fillText(label, hx, hy + 1);
+  };
+  const prev = beside(around.prev);
+  const next = beside(around.next);
+  // (A page beside it that cannot be read: this one alone.)
+  return prev || next ? strips(prev, next).catch(() => strips()) : strips();
 }
 
 /** The last lines of the page before, with who said them: who is talking as the page begins. */

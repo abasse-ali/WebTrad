@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import type { MessageKey, Translate } from '../i18n';
 import { useNearViewport } from '../hooks';
 import { INTERRUPTED } from '../lib/db';
@@ -243,7 +243,10 @@ function EditLayer({
 
 export interface PageViewProps {
   page: Page;
-  url: string;
+  /** The address of its image; undefined as long as it is not read. */
+  url: string | undefined;
+  /** On screen when the chapter opens. */
+  first: boolean;
   showTranslation: boolean;
   interactive: boolean;
   editing: boolean;
@@ -270,8 +273,13 @@ const STATUS_KEY: Record<string, MessageKey> = {
 };
 
 function PageViewImpl(props: PageViewProps) {
-  const { page, url, showTranslation, interactive, editing, drawing, opts, fontsOk, draft, selectedId, busyIds, t } = props;
-  const [ref, near] = useNearViewport<HTMLDivElement>();
+  const { page, url, first, showTranslation, interactive, editing, drawing, opts, fontsOk, draft, selectedId, busyIds, t } = props;
+  const [ref, near] = useNearViewport<HTMLDivElement>(first);
+  const image = useRef<HTMLImageElement>(null);
+  // Decoded as soon as it comes near: left to the moment it is on screen, it came late.
+  useEffect(() => {
+    if (near && url) image.current?.decode().catch(() => undefined);
+  }, [near, url]);
   const bubbles = draft ? page.bubbles.map((b) => (b.id === draft.id ? draft : b)) : page.bubbles;
   const working = page.status === 'ocr' || page.status === 'translating';
   return (
@@ -284,9 +292,9 @@ function PageViewImpl(props: PageViewProps) {
       style={{ aspectRatio: `${page.width} / ${page.height}` }}
       onClick={interactive && !editing ? props.onTap : undefined}
     >
-      {near && (
+      {near && url && (
         <>
-          <img src={url} alt="" width={page.width} height={page.height} decoding="async" draggable={false} />
+          <img ref={image} src={url} alt="" width={page.width} height={page.height} decoding={first ? 'sync' : 'async'} draggable={false} />
           {showTranslation && fontsOk && (
             <TranslatedLayer
               page={page}

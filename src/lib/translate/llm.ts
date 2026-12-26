@@ -34,6 +34,8 @@ interface RawResponse {
  * NVIDIA) still answer it. The web version uses fetch.
  */
 async function call(method: 'GET' | 'POST', url: string, headers: Record<string, string>, body?: unknown, signal?: AbortSignal): Promise<RawResponse> {
+  const lab = (globalThis as { labAI?: (url: string, body: unknown) => Promise<RawResponse> }).labAI;
+  if (lab) return lab(url, body);
   if (Capacitor.isNativePlatform()) {
     const res = await CapacitorHttp.request({
       url,

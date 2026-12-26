@@ -12,6 +12,8 @@ export interface Chapter {
   autoSource?: boolean;
   targetLang: string;
   pageIds: string[];
+  /** Width and height of each page, in the order of `pageIds` (w, h, w, h…): the chapter is laid out before its pages are read. */
+  sizes?: number[];
   /** Small JPEG data URL used by the library grid. */
   cover?: string;
   /** Artwork of the manga (from the site, or chosen by the reader), shown instead of `cover`. */
@@ -203,6 +205,8 @@ export interface Page {
    * pages read the first way (each image alone).
    */
   textRead?: boolean | number;
+  /** In the reader only: not read yet, its size alone is known (opening.ts). */
+  hollow?: boolean;
 }
 
 /**

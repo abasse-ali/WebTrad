@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Activity, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useT } from './i18n';
 import { useSettings } from './lib/settings';
-import { depthOf, useRoute } from './router';
+import { depthOf, placeOf, screenOf, useRoute, type Route } from './router';
 import { AddSheet, type AddTab } from './components/AddSheet';
 import { Icon } from './components/Icon';
 import { Library } from './components/Library';
@@ -12,8 +12,19 @@ import { Reader } from './components/Reader';
 import { SeriesPage } from './components/SeriesPage';
 import { SettingsPage } from './components/SettingsPage';
 
+/** The screens of the two tabs. They are kept as they are while another one is shown, and found again at once, whole. */
+const isRoot = (route: Route) => route.name === 'library' || (route.name === 'settings' && !route.page);
+
+function Kept({ on, name, children }: { on: boolean; name: string; children: ReactNode }) {
+  return (
+    <Activity mode={on ? 'visible' : 'hidden'}>
+      <main className={`content screen-${name}`}>{children}</main>
+    </Activity>
+  );
+}
+
 export function App() {
-  const route = useRoute();
+  const { route, coming } = useRoute();
   const t = useT();
   const { uiLang } = useSettings();
   /** "Add a comic", opened from any screen by the "+" of the bar. */
@@ -23,82 +34,84 @@ export function App() {
     document.documentElement.lang = uiLang;
   }, [uiLang]);
 
-  const screen =
-    route.name === 'reader'
-      ? `reader:${route.id}`
-      : route.name === 'series'
-        ? `series:${route.key}`
-        : route.name === 'settings'
-          ? `settings:${route.page ?? ''}`
-          : route.name;
-  // Every screen starts at its top, another chapter included (the reader then
-  // moves to the place where that chapter was left). Gone back to, or found
-  // again by its tab, a screen is where it was left.
+  const reading = route.name === 'reader';
+  /** The screen under the reader: it stays there, and is gone back to. */
+  const under = useRef<Exclude<Route, { name: 'reader' }>>({ name: 'library' });
+  if (route.name !== 'reader') under.current = route;
+  const at = under.current;
+
+  const screen = screenOf(route);
+  // Every screen starts at its top. Gone back to, or found again by its tab, a
+  // screen is where it was left. (The reader goes by itself to the place where
+  // the chapter was left.)
   const depth = depthOf(route);
-  const shown = useRef({ screen, depth });
-  const left = useRef(new Map<string, number>());
-  useEffect(() => {
-    const note = () => left.current.set(shown.current.screen, window.scrollY);
-    window.addEventListener('scroll', note, { passive: true });
-    return () => window.removeEventListener('scroll', note);
-  }, []);
+  const was = useRef({ screen, depth });
   useLayoutEffect(() => {
-    const back = depth < shown.current.depth || (depth === 0 && shown.current.depth === 0);
-    shown.current = { screen, depth };
-    window.scrollTo(0, back ? (left.current.get(screen) ?? 0) : 0);
+    const back = depth < was.current.depth || (depth === 0 && was.current.depth === 0);
+    was.current = { screen, depth };
+    if (!reading) window.scrollTo(0, back ? placeOf(route) : 0);
     setAdding(null);
-    // (The depth goes with the screen.)
+    // (The rest goes with the screen.)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen]);
 
-  if (route.name === 'reader') {
-    return (
-      <>
-        <Reader key={route.id} id={route.id} />
-        <QuickStatus quiet />
-      </>
-    );
-  }
-
-  const tab = route.name === 'settings' || route.name === 'log' ? 'settings' : 'library';
+  const tab = at.name === 'settings' || at.name === 'log' ? 'settings' : 'library';
   const tabs = [
     { id: 'library', href: '#/', icon: 'library', label: t('nav.library') },
     { id: 'settings', href: '#/settings', icon: 'settings', label: t('nav.settings') },
   ] as const;
+  /** The other screens: the one shown and, for a moment, the one that will replace it, drawn out of sight. */
+  const others = [at, coming].filter((r) => r !== undefined && !isRoot(r)) as Route[];
 
   return (
-    <div className="app">
-      {/* Keyed: each screen comes in, instead of replacing the other at once. */}
-      <main className={`content screen-${route.name}`} key={screen}>
-        {route.name === 'library' && <Library onAdd={setAdding} />}
-        {route.name === 'series' && <SeriesPage seriesKey={route.key} />}
-        {route.name === 'new' && <NewChapter key={route.key} initialUrl={route.url} handoff={route.handoff} />}
-        {route.name === 'settings' && <SettingsPage page={route.page} />}
-        {route.name === 'log' && <LogPage />}
-      </main>
-      <QuickStatus />
-      <BatchStatus />
-      <div className="dock">
-        <nav className="dock-tabs" aria-label="WebTrad">
-          {tabs.map((x) => (
-            <a
-              key={x.id}
-              href={x.href}
-              className={tab === x.id ? 'active' : ''}
-              aria-current={tab === x.id ? 'page' : undefined}
-              // The tab already on screen: back to the top, as in every iPhone app.
-              onClick={() => screen.replace(/:$/, '') === x.id && window.scrollTo({ top: 0, behavior: 'smooth' })}
-            >
-              <Icon name={x.icon} size={24} />
-              <span>{x.label}</span>
-            </a>
+    <>
+      <Activity mode={reading ? 'hidden' : 'visible'}>
+        <div className="app">
+          <Kept on={at.name === 'library'} name="library">
+            <Library onAdd={setAdding} />
+          </Kept>
+          <Kept on={at.name === 'settings' && !at.page} name="settings">
+            <SettingsPage />
+          </Kept>
+          {others.map((r) => (
+            <main className={`content screen-${r.name} ${r === coming ? 'coming' : ''}`} key={screenOf(r)} inert={r === coming}>
+              {r.name === 'series' && <SeriesPage seriesKey={r.key} />}
+              {r.name === 'new' && <NewChapter key={r.key} initialUrl={r.url} handoff={r.handoff} />}
+              {r.name === 'settings' && <SettingsPage page={r.page} />}
+              {r.name === 'log' && <LogPage />}
+            </main>
           ))}
-        </nav>
-        <button className="dock-add" onClick={() => setAdding('url')} aria-label={t('add.title')} title={t('add.title')}>
-          <Icon name="plus" size={27} />
-        </button>
-      </div>
-      {adding && <AddSheet initialTab={adding} onClose={() => setAdding(null)} />}
-    </div>
+          <QuickStatus />
+          <BatchStatus />
+          <div className="dock">
+            <nav className="dock-tabs" aria-label="WebTrad">
+              {tabs.map((x) => (
+                <a
+                  key={x.id}
+                  href={x.href}
+                  className={tab === x.id ? 'active' : ''}
+                  aria-current={tab === x.id ? 'page' : undefined}
+                  // The tab already on screen: back to the top, as in every iPhone app.
+                  onClick={() => screen.replace(/:$/, '') === x.id && window.scrollTo({ top: 0, behavior: 'smooth' })}
+                >
+                  <Icon name={x.icon} size={24} />
+                  <span>{x.label}</span>
+                </a>
+              ))}
+            </nav>
+            <button className="dock-add" onClick={() => setAdding('url')} aria-label={t('add.title')} title={t('add.title')}>
+              <Icon name="plus" size={27} />
+            </button>
+          </div>
+          {adding && <AddSheet initialTab={adding} onClose={() => setAdding(null)} />}
+        </div>
+      </Activity>
+      {route.name === 'reader' && (
+        <>
+          <Reader key={route.id} id={route.id} />
+          <QuickStatus quiet />
+        </>
+      )}
+    </>
   );
 }

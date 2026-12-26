@@ -6,7 +6,7 @@
  * bubble is shouted, two bubbles whose tails lead to the same place are said
  * by one mouth. Without it, the words alone had to tell everything.
  */
-import { bitmapPixels, decodeImage } from './image';
+import { bitmapPixels, type DecodedImage } from './image';
 import { enclosingBubble, luminance, type BubbleRegion, type Pixels } from './imageproc';
 import { bubbleShape, bubbleTails, type Tail } from './tails';
 import type { Box } from './text';
@@ -323,39 +323,31 @@ function knownRegion(b: Bubble, k: number, top: number): BubbleRegion | undefine
   return { x: x0, y, w: x1 - x0 + 1, h, spans, area, inkBox: { x: x0, y, w: x1 - x0 + 1, h }, ink: 1 };
 }
 
-/** What is around each text of a page (its own pixels), by bubble id. */
-export async function looksOf(page: Page, items: Bubble[]): Promise<Map<string, Look>> {
+/** What is around each text of a page (its own pixels), by bubble id; `all`: every text of the page. */
+export function looksOn(image: DecodedImage, items: Bubble[], all: Bubble[]): Map<string, Look> {
   const out = new Map<string, Look>();
-  if (items.length === 0) return out;
-  const bitmap = await decodeImage(page.blob);
-  try {
-    const { width: W, height: H } = bitmap;
-    const k = Math.min(1, WIDE / W);
-    const stripH = Math.min(H, Math.round(W * STRIP));
-    const margin = W * MARGIN;
-    let left = [...items].sort((a, b) => a.y - b.y);
-    while (left.length > 0) {
-      const first = left[0];
-      const top = Math.max(0, Math.min(H - stripH, Math.round(first.y - margin)));
-      const inside = left.filter((b) => b === first || ((top === 0 || b.y - margin >= top) && (top + stripH >= H || b.y + b.h + margin <= top + stripH)));
-      left = left.filter((b) => !inside.includes(b));
-      const strip = new Strip(bitmapPixels(bitmap, k, { x: 0, y: top, w: W, h: stripH }));
-      const boxes = new Map(page.bubbles.map((b) => [b.id, { x: b.x * k, y: (b.y - top) * k, w: b.w * k, h: b.h * k }]));
-      for (const b of inside) {
-        const box = { x: b.x * k, y: (b.y - top) * k, w: b.w * k, h: b.h * k };
-        const others = [...boxes].filter(([id]) => id !== b.id).map(([, o]) => o);
-        const look = lookAt(strip, box, others, knownRegion(b, k, top));
-        out.set(b.id, {
-          ...look,
-          tails: look.tails.map((t) => ({ ...t, x: t.x / k, y: t.y / k + top })),
-          ...(look.bubble ? { bubble: { x: look.bubble.x / k, y: look.bubble.y / k + top, w: look.bubble.w / k, h: look.bubble.h / k } } : {}),
-        });
-      }
-      // The voice goes on and the page glides meanwhile.
-      await new Promise((r) => setTimeout(r));
+  const { width: W, height: H } = image;
+  const k = Math.min(1, WIDE / W);
+  const stripH = Math.min(H, Math.round(W * STRIP));
+  const margin = W * MARGIN;
+  let left = [...items].sort((a, b) => a.y - b.y);
+  while (left.length > 0) {
+    const first = left[0];
+    const top = Math.max(0, Math.min(H - stripH, Math.round(first.y - margin)));
+    const inside = left.filter((b) => b === first || ((top === 0 || b.y - margin >= top) && (top + stripH >= H || b.y + b.h + margin <= top + stripH)));
+    left = left.filter((b) => !inside.includes(b));
+    const strip = new Strip(bitmapPixels(image, k, { x: 0, y: top, w: W, h: stripH }));
+    const boxes = new Map(all.map((b) => [b.id, { x: b.x * k, y: (b.y - top) * k, w: b.w * k, h: b.h * k }]));
+    for (const b of inside) {
+      const box = { x: b.x * k, y: (b.y - top) * k, w: b.w * k, h: b.h * k };
+      const others = [...boxes].filter(([id]) => id !== b.id).map(([, o]) => o);
+      const look = lookAt(strip, box, others, knownRegion(b, k, top));
+      out.set(b.id, {
+        ...look,
+        tails: look.tails.map((t) => ({ ...t, x: t.x / k, y: t.y / k + top })),
+        ...(look.bubble ? { bubble: { x: look.bubble.x / k, y: look.bubble.y / k + top, w: look.bubble.w / k, h: look.bubble.h / k } } : {}),
+      });
     }
-  } finally {
-    bitmap.close();
   }
   return out;
 }

@@ -2,6 +2,7 @@
  * Reading position of each chapter, kept in localStorage: it is written while
  * scrolling, far too often for IndexedDB (every write there reloads the views).
  */
+import { useSyncExternalStore } from 'react';
 
 export interface ReadingPosition {
   /** Index of the page at the top of the screen. */
@@ -16,6 +17,23 @@ export interface ReadingPosition {
 
 const KEY = (chapterId: string) => `webtrad.pos.${chapterId}`;
 const LAST_KEY = 'webtrad.last';
+
+let changes = 0;
+const listeners = new Set<() => void>();
+const changed = () => {
+  changes++;
+  listeners.forEach((l) => l());
+};
+
+/** Another number each time a position changes: what shows them reads them again. */
+export const usePositionChanges = (): number =>
+  useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => changes,
+  );
 
 const clamp01 = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
 
@@ -46,12 +64,22 @@ export function loadPosition(chapterId: string): ReadingPosition | null {
   }
 }
 
+/**
+ * Where a chapter opens: the place it was left at. One read to the end opens
+ * at its beginning again, and one barely started at its very top, bar in view.
+ */
+export function placeToOpen(saved: ReadingPosition | null): Pick<ReadingPosition, 'page' | 'offset'> | null {
+  if (!saved || (saved.page === 0 && saved.offset <= 0.002) || (saved.finished && saved.ratio > 0.97)) return null;
+  return { page: saved.page, offset: saved.offset };
+}
+
 export function savePosition(chapterId: string, pos: ReadingPosition): void {
   try {
     localStorage.setItem(KEY(chapterId), serialisePosition(pos));
   } catch {
     /* private mode / quota: the position is simply not remembered */
   }
+  changed();
 }
 
 export function clearPosition(chapterId: string): void {
@@ -61,6 +89,7 @@ export function clearPosition(chapterId: string): void {
   } catch {
     /* ignore */
   }
+  changed();
 }
 
 export function clearAllPositions(): void {
@@ -72,6 +101,7 @@ export function clearAllPositions(): void {
   } catch {
     /* ignore */
   }
+  changed();
 }
 
 /** Remembers the chapter being read so the library can offer to resume it. */
@@ -81,6 +111,7 @@ export function setLastRead(chapterId: string): void {
   } catch {
     /* ignore */
   }
+  changed();
 }
 
 export function getLastRead(): string | null {
