@@ -1,0 +1,53 @@
+name: Lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  read:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['1/3', '2/3', '3/3', crops]
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Reader
+        run: swiftc -O lab/main.swift native/webtrad-browser/ios/Sources/WebTradBrowserPlugin/TextReader.swift -o reader
+      - name: Texts cut out
+        if: matrix.part == 'crops'
+        run: |
+          mkdir -p out
+          node lab/serve.mjs ./reader out/reads > out/serve.log 2>&1 &
+          sleep 2
+          node lab/read-crops.mjs lab/crops out/crops.json 2>&1 | tee out/crops.txt
+      - name: Pages
+        if: matrix.part != 'crops'
+        env:
+          CHANNEL: chrome
+          PART: ${{ matrix.part }}
+        run: |
+          npm ci --no-audit --no-fund && npm i --no-save --no-audit --no-fund playwright-core@1.66.1
+          node lab/patch.mjs
+          mkdir -p out
+          node lab/serve.mjs ./reader out/reads > out/serve.log 2>&1 &
+          node node_modules/vite/bin/vite.js --port 5181 --strictPort > out/vite.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -o /dev/null http://localhost:5181/ && break; sleep 0.5; done
+          node lab/read-pages.mjs http://localhost:5181 lab/pages out/pages "$PART" 2>&1 | tee out/pages.txt
+      - run: rm -rf out/reads; echo "nom=$(echo '${{ matrix.part }}' | tr '/' '-')" >> "$GITHUB_ENV"
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lire-${{ env.nom }}
+          path: out
+          retention-days: 3
