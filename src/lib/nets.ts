@@ -1,11 +1,10 @@
 /**
  * Where the letters of a page are, pixel by pixel, as a small network sees
- * them on the device, whatever they are drawn on and whatever their colours;
- * and what was drawn under them, as another one draws it again (smallnets.ts).
- * Both work on a thread of their own.
+ * them on the device (smallnets.ts), whatever they are drawn on and whatever
+ * their colours. It works on a thread of its own.
  */
 import type { Pixels } from './imageproc';
-import { canRunNets, FillNet, LetterNet, STEP } from './smallnets';
+import { canRunNets, LetterNet, STEP } from './smallnets';
 import type { Asked } from './smallnets.worker';
 import { logInfo, logWarn } from './log';
 import type { Box } from './text';
@@ -24,17 +23,14 @@ const MARGIN = 48;
 /** Letters are what it knows best from 12 to 100 pixels tall: a very wide page is looked at smaller. */
 const WIDEST = 1200;
 
-/** One of the two networks, on its thread or here. */
-interface Runner {
-  run: (asked: Omit<Asked, 'id' | 'use' | 'file'>) => Promise<(Uint8Array | Uint8ClampedArray)[]>;
-}
+/** The network, on its thread or here: the two maps of a picture whose sides are multiples of `STEP`. */
+type Runner = (rgba: Uint8ClampedArray, w: number, h: number) => Promise<Uint8Array[]>;
 
-type Use = Asked['use'];
 /** The last page looked at: it is read on the device, then its texts are put in place, a moment later. */
 let lastPage: { key: string; map: LetterMap } | undefined;
 let thread: Worker | null | undefined;
-let runners: Partial<Record<Use, Promise<Runner | null>>> = {};
-const waiting = new Map<number, { done: (maps: (Uint8Array | Uint8ClampedArray)[]) => void; failed: (err: Error) => void }>();
+let runner: Promise<Runner | null> | undefined;
+const waiting = new Map<number, { done: (maps: Uint8Array[]) => void; failed: (err: Error) => void }>();
 let last = 0;
 let idle: ReturnType<typeof setTimeout> | undefined;
 let busy = 0;
@@ -43,12 +39,12 @@ function stop(why: string): void {
   thread?.terminate();
   thread = undefined;
   lastPage = undefined;
-  runners = {};
+  runner = undefined;
   for (const w of waiting.values()) w.failed(new Error(why));
   waiting.clear();
 }
 
-/** Something is asked of the networks: the memory they take is given back once no page has needed them for a while. */
+/** Something is asked of the network: the memory it takes is given back once no page has needed it for a while. */
 async function using<T>(work: () => Promise<T>): Promise<T | null> {
   busy++;
   clearTimeout(idle);
@@ -65,12 +61,12 @@ async function using<T>(work: () => Promise<T>): Promise<T | null> {
   }
 }
 
-const numbersOf = async (use: Use): Promise<ArrayBuffer> => {
-  const { default: address } = use === 'eye' ? await import('../assets/eye.bin?url&inline') : await import('../assets/hand.bin?url&inline');
+async function numbers(): Promise<ArrayBuffer> {
+  const { default: address } = await import('../assets/eye.bin?url&inline');
   return Uint8Array.from(atob(address.slice(address.indexOf(',') + 1)), (c) => c.charCodeAt(0)).buffer;
-};
+}
 
-async function ask(worker: Worker, asked: Omit<Asked, 'id'>, transfer: Transferable[]): Promise<(Uint8Array | Uint8ClampedArray)[]> {
+function ask(worker: Worker, asked: Omit<Asked, 'id'>, transfer: Transferable[]): Promise<Uint8Array[]> {
   return new Promise((done, failed) => {
     const id = ++last;
     waiting.set(id, { done, failed });
@@ -78,12 +74,12 @@ async function ask(worker: Worker, asked: Omit<Asked, 'id'>, transfer: Transfera
   });
 }
 
-async function start(use: Use): Promise<Runner | null> {
+async function start(): Promise<Runner | null> {
   if (!canRunNets()) {
-    if (use === 'eye') logInfo('ocr', 'Repérage fin des lettres indisponible sur cet appareil');
+    logInfo('ocr', 'Repérage fin des lettres indisponible sur cet appareil');
     return null;
   }
-  const file = await numbersOf(use);
+  const file = await numbers();
   if (thread === undefined && typeof Worker === 'function') {
     try {
       const { default: NetsWorker } = await import('./smallnets.worker?worker&inline');
@@ -105,20 +101,16 @@ async function start(use: Use): Promise<Runner | null> {
   }
   if (thread) {
     const worker = thread;
-    await ask(worker, { use, file }, [file]);
-    return { run: (asked) => ask(worker, { use, ...asked }, [asked.rgba!.buffer as ArrayBuffer]) };
+    await ask(worker, { file }, [file]);
+    return (rgba, w, h) => ask(worker, { rgba, w, h }, [rgba.buffer as ArrayBuffer]);
   }
-  const net = use === 'eye' ? new LetterNet(file) : new FillNet(file);
-  return {
-    run: async ({ rgba, sure, hole, w, h }) => {
-      // (The screen first.)
-      await new Promise((done) => setTimeout(done, 0));
-      return net instanceof LetterNet ? net.run(rgba!, w!, h!) : [net.run(rgba!, sure!, hole!, w!, h!)];
-    },
+  const net = new LetterNet(file);
+  return async (rgba, w, h) => {
+    // (The screen first.)
+    await new Promise((done) => setTimeout(done, 0));
+    return net.run(rgba, w, h);
   };
 }
-
-const runnerFor = (use: Use): Promise<Runner | null> => (runners[use] ??= start(use));
 
 /** The pieces a page is cut in: what is looked at, and the part of it that is kept. */
 export function piecesOf(W: number, H: number): { x: number; y: number; w: number; h: number; keep: Box }[] {
@@ -204,7 +196,7 @@ async function look(px: Pixels, r: Runner, areas: Box[] | undefined, signal?: Ab
         // (Past the sides of the page, its last pixels go on.)
         for (let u = own; u < w; u++) rgba.copyWithin((v * w + u) * 4, (v * w + own - 1) * 4, (v * w + own) * 4);
       }
-      const [one, two] = await r.run({ rgba, w, h });
+      const [one, two] = await r(rgba, w, h);
       for (let v = keep.y; v < keep.y + keep.h; v++) {
         const from = (v - y) * w + keep.x - x;
         letters.set(one.subarray(from, from + keep.w), v * W + keep.x);
@@ -238,26 +230,12 @@ function keyOf({ data, width, height }: Pixels): string {
 }
 
 async function mapOf(px: Pixels, areas?: Box[], signal?: AbortSignal): Promise<LetterMap | null> {
-    const r = await runnerFor('eye');
-    if (!r) return null;
-    const k = Math.min(1, WIDEST / px.width);
-    if (k > 0.9) return look(px, r, areas, signal);
-    const small = smaller(px, k);
-    const map = await look(small, r, areas?.map((a) => ({ x: a.x * k, y: a.y * k, w: a.w * k, h: a.h * k })), signal);
-    return map && { letters: bigger(map.letters, small.width, small.height, px.width, px.height), all: bigger(map.all, small.width, small.height, px.width, px.height) };
-}
-
-/**
- * A piece of a page with its `hole` (1: drawn anew) filled with what may have
- * been under the letters. `sure`: how sure it is that each pixel was drawn
- * with letters. Its sides are multiples of `STEP`. Null when the device
- * cannot run the network, or when it fails.
- */
-export async function redraw(piece: Pixels, sure: Uint8Array, hole: Uint8Array): Promise<Pixels | null> {
-  return using(async () => {
-    const r = await runnerFor('hand');
-    if (!r) return null;
-    const [data] = await r.run({ rgba: piece.data, sure, hole, w: piece.width, h: piece.height });
-    return { data: data as Uint8ClampedArray, width: piece.width, height: piece.height };
-  });
+  const r = await (runner ??= start());
+  if (!r) return null;
+  const k = Math.min(1, WIDEST / px.width);
+  if (k > 0.9) return look(px, r, areas, signal);
+  const small = smaller(px, k);
+  const map = await look(small, r, areas?.map((a) => ({ x: a.x * k, y: a.y * k, w: a.w * k, h: a.h * k })), signal);
+  const back = (m: Uint8Array) => bigger(m, small.width, small.height, px.width, px.height);
+  return map && { letters: back(map.letters), all: back(map.all) };
 }

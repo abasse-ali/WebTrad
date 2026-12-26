@@ -1,12 +1,11 @@
 /**
- * Two small networks that run on the device, with nothing sent anywhere:
- * one tells which pixels of a picture are letters, the other draws again what
- * was under them. They were trained on texts drawn over real drawings (see
- * tools/letternet).
+ * A small network that runs on the device, with nothing sent anywhere: it
+ * tells which pixels of a picture are letters. It was trained on texts drawn
+ * over real drawings (see tools/letternet).
  *
  * Only convolutions, halvings and doublings: the one heavy loop is a hundred
  * lines of WebAssembly (tools/letternet/conv.ts, compiled below), the rest is
- * here. Their numbers come in files of their own, one byte each.
+ * here. Its numbers come in a file of their own, one byte each.
  */
 const LOOP =
   'AGFzbQEAAAABHQJgB39/f39/f38AYA9/f39/f39/f39/f39/f38AAg8BA2VudgZtZW1vcnkCAAADAwIAAQcRAgRjb252AAEGc3ByZWFkAAAKjwoCqQECBn8BeyAEQQJ0IQkDQCAIIAZBAXRIBEAgAC' +
@@ -23,7 +22,7 @@ const LOOP =
   'AEAP3kASEQIA8gKv0ABBD95AEhDwsgDgRAIBD9DAAAAAAAAAAAAAAAAAAAAAD96QEhECAP/QwAAAAAAAAAAAAAAAAAAAAA/ekBIQ8LICogEP0LBAAgKiAP/QsEECAkICpqISogASAiaiEiICNBAWoh' +
   'IwwBCwsgJUEIaiElDAELCyAnQQFqIScMAQsLCw==';
 
-/** The sides of the pictures given to them are multiples of this. */
+/** The sides of the pictures given to it are multiples of this. */
 export const STEP = 32;
 
 /** A map: `channels` numbers for each of its places, with zeros kept all around it. */
@@ -46,7 +45,7 @@ const bytesOf = (base64: string): Uint8Array<ArrayBuffer> => Uint8Array.from(ato
 /** How many bytes the file of a network's numbers holds. */
 export const bytesFor = (layers: readonly Layer[]): number => layers.reduce((n, [i, o, taps]) => n + o * 8 + ((i * o * taps + 3) & ~3), 0);
 
-/** Whether this device can run them (WebAssembly working on four numbers at a time: iOS 16.4 and later). */
+/** Whether this device can run it (WebAssembly working on four numbers at a time: iOS 16.4 and later). */
 export function canRunNets(): boolean {
   try {
     return typeof WebAssembly === 'object' && WebAssembly.validate(bytesOf(LOOP));
@@ -55,7 +54,7 @@ export function canRunNets(): boolean {
   }
 }
 
-/** What both networks are made of. */
+/** What such a network is made of. */
 class SmallNet {
   protected readonly memory = new WebAssembly.Memory({ initial: 1 });
   private readonly loop: { conv: (...n: number[]) => void; spread: (...n: number[]) => void };
@@ -143,8 +142,6 @@ class SmallNet {
   }
 }
 
-// ─── Which pixels are letters ───
-
 /** Channels of its maps, each half the size of the one before (the first one: half the picture). */
 const EYE = [16, 32, 56, 96, 128] as const;
 /** What it says of each pixel: a letter; anything drawn with the letters (their outline, their shadow, their glow). */
@@ -214,140 +211,5 @@ export class LetterNet extends SmallNet {
         for (let k = 0; k < SAYS; k++) outs[k][p] = 255 / (1 + Math.exp(-heap[o + k * 4])) + 0.5;
       }
     return outs;
-  }
-}
-
-// ─── What was under them ───
-
-const HAND = [32, 64, 128] as const;
-/** How far apart the taps of its middle convolutions are: the wider they are, the further it looks for what goes on under the letters. */
-const REACH = [1, 2, 4, 8, 4, 2, 1] as const;
-/** Its last map: three colours for each of four pixels, and four numbers for nothing (channels go by eights). */
-const COLOURS = 16;
-
-function handLayers(): Layer[] {
-  const [a, b, c] = HAND;
-  return [[32, a, 9], ...twice(a), [a, b, 9], ...twice(b), [b, c, 9], ...twice(c, REACH.length), [c, b, 1], ...twice(b), [b, a, 1], ...twice(a), [a, COLOURS, 9]];
-}
-
-/**
- * The hole of a picture filled softly with the colours around it: the mean of
- * what is known, in squares wider and wider (`hole`: 1 where nothing is known).
- * Three numbers a pixel, 0 to 1.
- */
-export function softFill(rgba: Uint8ClampedArray, hole: Uint8Array, w: number, h: number): Float32Array {
-  type Level = { c: Float32Array; k: Float32Array; w: number; h: number };
-  const first: Level = { c: new Float32Array(w * h * 3), k: new Float32Array(w * h), w, h };
-  for (let p = 0; p < w * h; p++) {
-    if (hole[p]) continue;
-    first.k[p] = 1;
-    for (let c = 0; c < 3; c++) first.c[p * 3 + c] = rgba[p * 4 + c] / 255;
-  }
-  const levels = [first];
-  for (let n = 0; n < 7; n++) {
-    const s = levels[levels.length - 1];
-    if (s.w % 2 || s.h % 2 || Math.min(s.w, s.h) < 4) break;
-    const d: Level = { c: new Float32Array((s.w * s.h * 3) / 4), k: new Float32Array((s.w * s.h) / 4), w: s.w / 2, h: s.h / 2 };
-    for (let y = 0; y < s.h; y++)
-      for (let x = 0; x < s.w; x++) {
-        const from = y * s.w + x;
-        const to = (y >> 1) * d.w + (x >> 1);
-        d.k[to] += s.k[from] / 4;
-        for (let c = 0; c < 3; c++) d.c[to * 3 + c] += s.c[from * 3 + c] / 4;
-      }
-    levels.push(d);
-  }
-  const last = levels[levels.length - 1];
-  const sum = [0, 0, 0];
-  let known = 0;
-  for (let p = 0; p < last.k.length; p++) {
-    known += last.k[p];
-    for (let c = 0; c < 3; c++) sum[c] += last.c[p * 3 + c];
-  }
-  let f = new Float32Array(last.c.length);
-  for (let p = 0; p < last.k.length; p++) for (let c = 0; c < 3; c++) f[p * 3 + c] = last.k[p] < 1e-3 ? sum[c] / Math.max(known, 1e-4 * last.k.length) : last.c[p * 3 + c] / last.k[p];
-  let fw = last.w;
-  for (let n = levels.length - 2; n >= 0; n--) {
-    const d = levels[n];
-    const fh = f.length / 3 / fw;
-    const out = new Float32Array(d.c.length);
-    for (let y = 0; y < d.h; y++) {
-      // Between the two nearest places of the smaller one, three quarters of one and a quarter of the other.
-      const y0 = y >> 1;
-      const y1 = Math.min(fh - 1, Math.max(0, y & 1 ? y0 + 1 : y0 - 1));
-      for (let x = 0; x < d.w; x++) {
-        const x0 = x >> 1;
-        const x1 = Math.min(fw - 1, Math.max(0, x & 1 ? x0 + 1 : x0 - 1));
-        const p = y * d.w + x;
-        const rest = 1 - d.k[p];
-        for (let c = 0; c < 3; c++) {
-          const v = rest > 0 ? 0.5625 * f[(y0 * fw + x0) * 3 + c] + 0.1875 * (f[(y0 * fw + x1) * 3 + c] + f[(y1 * fw + x0) * 3 + c]) + 0.0625 * f[(y1 * fw + x1) * 3 + c] : 0;
-          out[p * 3 + c] = d.c[p * 3 + c] + rest * v;
-        }
-      }
-    }
-    f = out;
-    fw = d.w;
-  }
-  return f;
-}
-
-export class FillNet extends SmallNet {
-  private input!: Plane;
-  private maps: { x: Plane; t: Plane }[] = [];
-  private result!: Plane;
-  private aside = 0;
-
-  constructor(file: ArrayBuffer) {
-    super(file, handLayers());
-  }
-
-  /**
-   * The picture (`rgba`, both sides multiples of `STEP`) with its hole drawn
-   * anew. `sure`: how sure it is that each pixel was drawn with letters
-   * (what LetterNet says); `hole`: what is drawn anew, a little wider.
-   */
-  run(rgba: Uint8ClampedArray, sure: Uint8Array, hole: Uint8Array, w: number, h: number): Uint8ClampedArray<ArrayBuffer> {
-    const soft = softFill(rgba, hole, w, h);
-    this.lay(w, h, () => {
-      this.input = this.plane(w / 2, h / 2, 32);
-      this.maps = HAND.map((c, l) => ({ x: this.plane(w / (2 << l), h / (2 << l), c, l === 2 ? 8 : 1), t: this.plane(w / (2 << l), h / (2 << l), c, l === 2 ? 8 : 1) }));
-      this.aside = this.plane(1, Math.max((w / 4) * (h / 4) * HAND[0], (w / 8) * (h / 8) * HAND[1]), 1, 0).at;
-      this.result = this.plane(w / 2, h / 2, COLOURS, 0);
-    });
-    const { input, result } = this;
-    let heap = this.heap();
-    for (let y = 0, p = 0; y < h; y++)
-      for (let x = 0; x < w; x++, p++) {
-        const o = (input.at + (y >> 1) * input.row) / 4 + (x >> 1) * 32 + (y & 1) * 2 + (x & 1);
-        for (let c = 0; c < 3; c++) {
-          heap[o + c * 4] = rgba[p * 4 + c] / 255;
-          heap[o + 20 + c * 4] = soft[p * 3 + c];
-        }
-        heap[o + 12] = sure[p] / 255;
-        heap[o + 16] = hole[p] ? 1 : 0;
-      }
-    const [m1, m2, m3] = this.maps;
-    this.conv(input, m1.x);
-    this.refine(m1.x, m1.t);
-    this.conv(m1.x, m2.x, { step: 2 });
-    this.refine(m2.x, m2.t);
-    this.conv(m2.x, m3.x, { step: 2 });
-    for (const apart of REACH) this.refine(m3.x, m3.t, apart);
-    this.up(m3.x, m2.x, this.aside);
-    this.refine(m2.x, m2.t);
-    this.up(m2.x, m1.x, this.aside);
-    this.refine(m1.x, m1.t);
-    this.conv(m1.x, result, { relu: 0 });
-    heap = this.heap();
-    const out = new Uint8ClampedArray(w * h * 4);
-    out.set(rgba.subarray(0, out.length));
-    for (let y = 0, p = 0; y < h; y++)
-      for (let x = 0; x < w; x++, p++) {
-        if (!hole[p]) continue;
-        const o = (result.at + (y >> 1) * result.row) / 4 + (x >> 1) * COLOURS + (y & 1) * 2 + (x & 1);
-        for (let c = 0; c < 3; c++) out[p * 4 + c] = (soft[p * 3 + c] + heap[o + c * 4]) * 255;
-      }
-    return out;
   }
 }
