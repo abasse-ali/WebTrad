@@ -69,6 +69,41 @@ function ctx(): CanvasRenderingContext2D {
 
 type Measure = (s: string) => number;
 
+/** Size at which the letters are measured. */
+const MEASURED_AT = 100;
+/** Widths of the texts already measured, by font. */
+const widths = new Map<string, Map<string, number>>();
+let measuredFont = '';
+
+/**
+ * The width of texts in a font, at any size: measured at one size only. Some
+ * thirty sizes are tried for each text, and asking the canvas for every one
+ * of them held the screen when a page came. (The letters of the system are
+ * not the same at every size: they are measured at the one asked for.)
+ */
+export function widthIn(font: { family: string; weight: number }, size: number): Measure {
+  const at = font.family.startsWith('system-ui') ? Math.round(size * 4) / 4 : MEASURED_AT;
+  const name = `${font.weight} ${at}px ${font.family}`;
+  let found = widths.get(name);
+  if (!found) {
+    if (widths.size > 200) widths.clear();
+    widths.set(name, (found = new Map()));
+  }
+  const known = found;
+  const k = size / at;
+  return (s) => {
+    let w = known.get(s);
+    if (w === undefined) {
+      const c = ctx();
+      if (measuredFont !== name) c.font = measuredFont = name;
+      w = c.measureText(s).width;
+      if (known.size > 20_000) known.clear();
+      known.set(s, w);
+    }
+    return w * k;
+  };
+}
+
 const CLOSING = /^[!?:;»)\]}…,.%]+$/u;
 const OPENING = /^[«(\[{¿¡]+$/u;
 
@@ -706,12 +741,11 @@ function layOut(b: Bubble, page: { width: number; height: number }, opts: Layout
   let padding = Math.max(1, Math.min(area.w, area.h) * 0.06);
   const inner = { w: area.w - padding * 2, h: area.h - padding * 2 };
 
-  const c = ctx();
   const measureAt = (size: number): Measure => {
-    c.font = `${font.weight} ${size}px ${font.family}`;
+    const width = widthIn(font, size);
     // (The top of leaning letters goes further than their feet.)
     const lean = Math.abs(b.slant ?? 0) * size * 0.7;
-    return (s) => c.measureText(s).width + lean;
+    return (s) => width(s) + lean;
   };
   const scale = b.fontScale ?? 1;
   // Latin letters look smaller than CJK ones at the same pixel size.
@@ -1038,6 +1072,8 @@ function layOut(b: Bubble, page: { width: number; height: number }, opts: Layout
 
 export function clearLayoutCache(): void {
   cache.clear();
+  widths.clear();
+  measuredFont = '';
   known = new WeakMap();
 }
 
