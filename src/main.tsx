@@ -10,6 +10,7 @@ import { installLogging } from './lib/log';
 import { isNativeApp } from './lib/native';
 import { getSettings } from './lib/settings';
 import { startUpdates } from './lib/update';
+import './lab';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -36,7 +37,7 @@ void listChapters()
   .then((list) => (list.length > 0 ? navigator.storage?.persist?.() : undefined))
   .catch(() => undefined);
 // Updates without a computer (iPhone app), once the app is on screen.
-setTimeout(startUpdates, 3000);
+void startUpdates;
 
 // Offline support: cache the app shell and the OCR engine after first use.
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
