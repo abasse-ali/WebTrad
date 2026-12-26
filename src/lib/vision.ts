@@ -6,6 +6,7 @@
  */
 import { alignToBubbles } from './align';
 import { app, type ChapterOf } from './appside';
+import { usualLettering, type FacesSoFar } from './chapterfaces';
 import { uid } from './ids';
 import { bitmapPixels, context2d, createCanvas, jpegOf, pixelsToCanvas, type DecodedImage } from './image';
 import {
@@ -47,6 +48,7 @@ import { eraseLetters, findLetters, lettersKept, underLetters, type Letters } fr
 import { logInfo, logWarn } from './log';
 import { mapLetters } from './nets';
 import { awayFrom, lettersLeft, lookOfText, readSeen, type TextLook } from './ocr';
+import { lookAt, settle, type Seen } from './style';
 import { withRetries } from './retry';
 import { BREAK_LOOK, overlapShare, similarText } from './seams';
 import { seriesOf } from './series';
@@ -95,6 +97,8 @@ export interface VisionOptions {
   known?: { f: VisionBubble; box: Box }[];
   /** Texts of the page not in `known`: their place is not free. */
   others?: Box[];
+  /** The faces the pages before were lettered in, by how many letters. */
+  faces?: FacesSoFar;
   /** What the device read on the whole page, translated: put on the page as an answer of the AI would be, nothing is asked. */
   read?: VisionBubble[];
 }
@@ -235,8 +239,10 @@ export async function visionPage(
       const white = enclosingBubble(page, seed, 238);
       // The letters without the bubble's tail found with them.
       const t = trimStrokes(page, seed);
-      const m = Math.max(4, t.h * 0.15);
-      if (white && white.x <= t.x - m && white.y <= t.y - m && white.x + white.w >= t.x + t.w + m && white.y + white.h >= t.y + t.h + m) e = white;
+      const m = Math.max(4, Math.min(t.h * 0.15, (letterHeight(page, t) || t.h) * 0.5));
+      const room = white ? [t.x - white.x, t.y - white.y, white.x + white.w - t.x - t.w, white.y + white.h - t.y - t.h] : [];
+      // (The side of a panel may cut a bubble right beside its text.)
+      if (white && Math.min(...room) >= 0 && room.filter((r) => r >= m).length >= 3) e = white;
     }
     // The block of lettering ran past the bubble, joined to a sound effect
     // drawn just under it ("CHSS" below a spiky bubble): its seed took in
@@ -267,6 +273,8 @@ export async function visionPage(
   // Every box the model drew, wherever it went (sound effects and texts left
   // as drawn included): lettering under none of them was not read at all.
   const seen: Box[] = [];
+  /** Those left as drawn on purpose: not taken off with the text of a bubble beside them. */
+  const asDrawn: Box[] = [];
   const chat: Box[] = [];
   const untranslated: { text: string; translation: string }[] = [];
   px.marks = await lettering;
@@ -366,7 +374,10 @@ export async function visionPage(
         untranslated.push(f);
       }
       // Untranslatable sound effects ("HUFF" → "HUFF"): the drawn lettering stays.
-      else if (!f.translation.trim() || sameText(f.text, f.translation)) continue;
+      else if (!f.translation.trim() || sameText(f.text, f.translation)) {
+        asDrawn.push(centre);
+        continue;
+      }
       // Nothing to translate in "…?" or "!!": the drawn marks stay as they are.
       if (!/[\p{L}\p{N}]/u.test(f.text)) continue;
       const box = { ...centre };
@@ -416,7 +427,10 @@ export async function visionPage(
       const wide = region ? (region.w / scale) * (region.h / scale) > box.w * box.h * 25 : true;
       // A known sound effect is never lettered, wherever it lies: "SHUDDER"
       // on a pillow came out as « FRÉMISSEMENT » over a half-erased effect.
-      if (isSoundEffect(f.text) || (f.sfx && wide && !speech)) continue;
+      if (isSoundEffect(f.text) || (f.sfx && wide && !speech)) {
+        asDrawn.push(box);
+        continue;
+      }
       // Website watermarks are not translated, even over a bubble; nor are
       // the credits of the title page ("Artist: Choi TaeYoung" came out as
       // « Artiste : » in another font, the writer's line left in English).
@@ -727,9 +741,27 @@ export async function visionPage(
     // Letters drawn with an outline are over the artwork, whatever is light
     // or dark behind them; the others may be in a bubble that was not found.
     if (l.outline && l.outline.width <= l.height * 0.35) continue;
-    const around = shapedBubble(t.box, t.block, luminanceOf(l.color) > 140);
+    const dark = luminanceOf(l.color) > 140;
+    const within = (r: BubbleRegion | undefined) => r !== undefined && l.lines.some((line) => shareInShape(line, r, 1) > 0.96);
+    let around = shapedBubble(t.box, t.block, dark);
+    // (From one line only, when what was taken for another is out of the bubble.)
+    if (!within(around) && l.lines.length > 1) around = shapedBubble(t.box, toPageBox(l.lines.reduce((a, b) => (b.w > a.w ? b : a))), dark);
+    if (!around) continue;
+    const bubble = around;
+    const holds = (line: Box) => shareInShape(line, bubble, 1) > 0.96;
     // Holding every line whole: a dark cape the text only crosses is no bubble.
-    if (around && l.lines.every((line) => shareInShape(line, around, 1) > 0.96)) t.region = around;
+    if (l.lines.every(holds)) t.region = around;
+    else if (l.lines.some(holds)) {
+      // One of its lines was a row of the drawing beside the bubble (speed
+      // lines above it, the hair under it): its letters are looked for again,
+      // in the bubble only.
+      const again = findLetters(px, toPx(t.model ?? t.box), t.f.text, [], around);
+      if (!again || again.score < l.score - 0.05 || !again.lines.every(holds)) continue;
+      t.region = around;
+      t.letters = again;
+      t.box = toPageBox(again.box);
+      t.block = { ...t.box };
+    }
   }
   // Cries and shouted words outside any bubble: drawn sound effects, unless
   // their letters were found and are those of a text, not stretched, tilted
@@ -959,6 +991,30 @@ export async function visionPage(
   const capitals = cased.filter((t) => t.f.text === t.f.text.toLocaleUpperCase()).length;
   const pageInCaps = cased.length >= 2 && capitals / cased.length >= 0.6;
 
+  // Two texts in one white shape (bubbles drawn joined): the letters of each,
+  // the surest first, none given twice. The blocks of lettering found there
+  // were often one for both: a translation was then written in the middle of
+  // the two, or at a size guessed.
+  const together = new Map<BubbleRegion, Found[]>();
+  for (const t of kept) if (t.region) together.set(t.region, [...(together.get(t.region) ?? []), t]);
+  for (const [region, texts] of together) {
+    if (texts.length < 2) continue;
+    const given = texts.flatMap((t) => t.letters?.lines ?? []);
+    const look = (t: Found) => findLetters(px, toPx(t.model ?? t.box), t.f.text, given, region);
+    const read = texts.filter((t) => !t.letters).flatMap((t) => {
+      const l = look(t);
+      return l ? [{ t, l }] : [];
+    });
+    for (const r of read.sort((a, b) => b.l.score - a.l.score)) {
+      const l = r.l.lines.some((line) => given.some((g) => overlapShare(line, g) > 0.4)) ? look(r.t) : r.l;
+      if (!l || l.score < 0.7) continue;
+      given.push(...l.lines);
+      r.t.letters = l;
+      r.t.box = toPageBox(l.box);
+      r.t.block = { ...r.t.box };
+    }
+  }
+
   // Texts outside bubbles (signs, screens, chats) are put back on their
   // letters, so the repaired background covers the original instead of
   // sitting beside it.
@@ -1010,6 +1066,8 @@ export async function visionPage(
   const onArt = new Set<string>();
   const lettered = kept.filter((t) => t.letters && !t.region && !skipped.has(t)).map((t) => t.letters!);
   const bubbles: Bubble[] = [];
+  /** What the lettering of each of them looks like. */
+  const looks: Seen[] = [];
   for (const t of kept) {
     if (skipped.has(t)) continue;
     // Moved by the reader where nothing is lettered: not put there (null, see placeText).
@@ -1027,8 +1085,12 @@ export async function visionPage(
     const beside = region ? kept.filter((k) => k !== t && k.region === region && !skipped.has(k)) : [];
     const siblings = beside.map((k) => k.block ?? k.box);
     let ink = region ? letteringIn(region, siblings.length ? box : undefined, siblings, t.block ?? box) : null;
-    // (Its own letters, when they were looked for one by one: all of them.)
-    if (region && t.letters) ink = ink ? unionBox(ink, t.letters.box) : { ...t.letters.box };
+    // (Its own letters, when they were looked for one by one: all of them, and
+    // not those of the other text of a joined bubble.)
+    if (region && t.letters) {
+      const all = ink && unionBox(ink, t.letters.box);
+      ink = all && !siblings.some((o) => overlapShare(toPx(o), all) > 0.25) ? all : { ...t.letters.box };
+    }
     // The lettering found in the "bubble" is elsewhere than the text: a light
     // background joined to another bubble was taken for this text's bubble,
     // and the translation went over that other bubble. It is lettering on
@@ -1082,7 +1144,7 @@ export async function visionPage(
       // Without the bubble's tail taken with the letters.
       ink = trimStrokes(page, ink);
       // In a bubble: sized on the real letters, erased within the bubble's shape.
-      const inkBox = { x: ink.x / scale, y: ink.y / scale, w: ink.w / scale, h: ink.h / scale };
+      const inkBox = toPageBox(ink);
       // The size of the original letters, measured on the page: the model
       // rarely says how many lines a bubble has, and a size guessed from
       // the height of the whole block lettered some bubbles twice too big.
@@ -1096,7 +1158,10 @@ export async function visionPage(
         // bubble stayed above the translation).
         if (own.lines.every((line) => shareInShape(line, region!, 1) > 0.96)) {
           ink = unionBox(ink, own.box);
-          Object.assign(inkBox, toPageBox(ink));
+          // The ink may hold more than the text (the tail of the bubble, the
+          // tips of its rim): the translation was written off its place. But
+          // for the signs that may be missing at the ends of its lines.
+          Object.assign(inkBox, toPageBox(own.whole ? placeOf(own, ink, f.text) : ink));
         }
       }
       const chars = Math.max(1, f.text.replace(/\s+/g, ' ').trim().length);
@@ -1151,7 +1216,9 @@ export async function visionPage(
       if (under && (under.drawn > 0.05 || under.shaded > 14)) await byLetters();
       if (!art) {
         try {
-          const cleaned = cleanBubble(px, region, { x: ink.x - pad, y: ink.y - pad, w: ink.w + pad * 2, h: ink.h + pad * 2 }, fill, fontSize * scale * 1.8);
+          // (Not another text of the bubble, a growl left as drawn beside a line.)
+          const others = own?.whole && sure ? [...asDrawn.map(toPx), ...allTexts.filter((s) => isApart(own!, s))].filter((b) => overlapShare(b, own!.box) < 0.2) : [];
+          const cleaned = cleanBubble(px, region, { x: ink.x - pad, y: ink.y - pad, w: ink.w + pad * 2, h: ink.h + pad * 2 }, fill, fontSize * scale * 1.8, others);
           // Letters joined to a line drawn across the bubble are kept with it.
           if (under && lettersKept(px, own!, cleaned) > 0.06) await byLetters();
           if (!art) {
@@ -1184,14 +1251,20 @@ export async function visionPage(
       for (const o of siblings) if (area) area = awayFrom(area, inkBox, o);
       if (area && area.w * area.h < inkBox.w * inkBox.h * 0.6) area = undefined;
       // The bubble's own shape, within its lobe of a joined shape.
-      const shape = bubbleShape(region, scale, siblings, Math.max(2, fontSize * 0.35), page, inkBox);
+      let shape = bubbleShape(region, scale, siblings, Math.max(2, fontSize * 0.35), page, inkBox);
       if (shape?.rim && region.dark) shape.rim = opposite(shape.rim);
+      if (shape && own && sure) shape = holding(shape, own.lines.map(toPageBox), own.height / scale);
+      const id = uid();
+      const seen = own && own.score >= 0.65 && overlapShare(own.box, ink) > 0.6 ? lookAt(px, own, f.text) : undefined;
+      looks.push({ id, look: seen, inside: true });
+      // (A thought in small letters on a page of capitals keeps them.)
+      const small = seen?.faces !== undefined && !seen.caps;
       bubbles.push({
-        id: uid(),
+        id,
         ...inkBox,
         area,
         shape,
-        original,
+        original: small ? f.text : original,
         translation: f.translation,
         ...voiceOf(f),
         vertical,
@@ -1205,7 +1278,7 @@ export async function visionPage(
         slant: (own && sure && own.slant) || undefined,
         patch,
         patchBox,
-        caps: pageInCaps || undefined,
+        caps: (small ? false : pageInCaps || seen?.caps) || undefined,
       });
       continue;
     }
@@ -1264,6 +1337,7 @@ export async function visionPage(
         const x = room.spans.flatMap(([l, r]) => [Math.round(l / scale + inset), Math.round(r / scale - inset)]);
         const widest = Math.max(...room.spans.map(([l, r]) => r - l)) / scale;
         if (widest > box.w * 0.9) paperRows = { y: room.y / scale, step: room.step / scale, x, inset };
+        if (paperRows && art && !art.angle && art.score >= 0.75) paperRows = holding(paperRows, art.lines.map(toPageBox), art.height / scale);
       }
     }
     // Lettering on the artwork: the whole letters the box cuts, and those
@@ -1304,6 +1378,8 @@ export async function visionPage(
       continue;
     }
     const id = uid();
+    const seen = art ? lookAt(px, art, f.text) : undefined;
+    looks.push({ id, look: seen, inside: paper });
     if (art && isSaid(f)) said.add(id);
     if (art && !paperRows) onArt.add(id);
     bubbles.push({
@@ -1325,6 +1401,7 @@ export async function visionPage(
       align: art && !rotation ? alignOfLines(art.lines) : undefined,
       rotation: rotation || undefined,
       slant: slant || undefined,
+      caps: seen?.faces && seen.caps ? true : undefined,
       // With room around it, the French may take more than the English did
       // (also in a bubble whose inside was not found: "T'ES COMPLÈTEMENT
       // TARÉE" was written tiny in the box of three short English lines).
@@ -1332,6 +1409,12 @@ export async function visionPage(
       patch: look.patch,
       patchBox: look.patchBox,
     });
+  }
+  const letterings = settle(looks, opts.faces, scale);
+  for (const b of bubbles) {
+    const own = letterings.get(b.id);
+    b.lettering = own?.lettering;
+    b.slant ??= own?.slant;
   }
   const notFree = [...regions.map(toPageBox), ...(opts.others ?? [])];
   if (opts.known) return withRoom(bubbles, onArt, notFree, W, H);
@@ -1354,6 +1437,57 @@ export function stripsOf(sure: Box[], maybe: Box[], tall: number): Box[][] {
     } else strips.push({ blocks: [b], sure: certain });
   }
   return strips.sort((p, q) => Number(q.sure) - Number(p.sure)).map((s) => s.blocks);
+}
+
+/**
+ * The room of a bubble made to hold the lines of the original where they are,
+ * with the air the layout leaves around a text: what was written there fits.
+ * (The spikes of a shout came between them, and "They broke the / sound
+ * barrier?!" was set on three lines.)
+ */
+export function holding(shape: NonNullable<Bubble['shape']>, lines: Box[], letter: number): NonNullable<Bubble['shape']> {
+  const [aside, above] = [letter * 0.42, letter * 0.75];
+  const { step } = shape;
+  const rows: [number, number][] = [];
+  for (let i = 0; i < shape.x.length; i += 2) rows.push([shape.x[i], shape.x[i + 1]]);
+  let { y } = shape;
+  const top = Math.min(...lines.map((l) => l.y)) - above;
+  const foot = Math.max(...lines.map((l) => l.y + l.h)) + above;
+  while (y > top && y - step >= 0) {
+    rows.unshift([0, -1]);
+    y -= step;
+  }
+  while (y + (rows.length - 1) * step < foot) rows.push([0, -1]);
+  const x = rows.flatMap(([l, r], i) => {
+    const at = y + i * step;
+    for (const line of lines) {
+      // (Its place goes half way to the line above and the one below.)
+      const near = (o: Box) => Math.max(o.y - at, at - o.y - o.h, 0);
+      if (near(line) > above || lines.some((o) => near(o) < near(line))) continue;
+      const [from, to] = [Math.round(line.x - aside), Math.round(line.x + line.w + aside)];
+      [l, r] = r < l ? [from, to] : [Math.min(l, from), Math.max(r, to)];
+    }
+    return [l, r];
+  });
+  return { ...shape, y, x };
+}
+
+/** Whether a text the network sees is another one than the letters found: of another size, or more than a line away. */
+const isApart = (l: Letters, s: SeenText): boolean =>
+  Math.max(s.letter, l.height) > Math.min(s.letter, l.height) * 1.35 || Math.max(s.y - l.box.y - l.box.h, l.box.y - s.y - s.h, s.x - l.box.x - l.box.w, l.box.x - s.x - s.w) > l.height * 2;
+
+/**
+ * The place of a text whose letters were all found, `ink` being all that is
+ * drawn there: theirs, but for the small signs that may have been left out on
+ * their sides (a row of dots takes more room there than a quote).
+ */
+export function placeOf(l: Pick<Letters, 'box' | 'height'>, ink: Box, text: string): Box {
+  const across = (dots: RegExp) => l.height * (dots.test(text) ? 1.6 : 0.5);
+  const down = l.height * 0.35;
+  const side = (own: number, all: number, most: number) => (Math.abs(own - all) <= most ? all : own);
+  const x = side(l.box.x, ink.x, across(/^\s*(?:…|\.\.|[-–—~])/m));
+  const y = side(l.box.y, ink.y, down);
+  return { x, y, w: side(l.box.x + l.box.w, ink.x + ink.w, across(/(?:…|\.\.|[-–—~])\s*$/m)) - x, h: side(l.box.y + l.box.h, ink.y + ink.h, down) - y };
 }
 
 const luminanceOf = (c: readonly number[]) => (c[0] * 299 + c[1] * 587 + c[2] * 114) / 1000;
@@ -1411,7 +1545,7 @@ async function lookOfLetters(px: Pixels, l: Letters, scale: number, erase: { oth
     look.outline = true;
     look.outlineColor = letterColor(l.outline.color);
     // The outline of capitals 0.7 of the size of the letters tall.
-    look.outlineWidth = Math.round(Math.max(0.06, Math.min(0.16, (l.outline.width / l.height) * 0.7)) * 100) / 100;
+    look.outlineWidth = Math.round(Math.max(0.06, Math.min(0.24, (l.outline.width / l.height) * 0.7)) * 100) / 100;
     if (l.outline.glow) look.glow = Math.round(Math.max(0.15, Math.min(0.6, (l.outline.glow / l.height) * 0.7)) * 100) / 100;
   }
   if (!erase) return look;
@@ -1819,6 +1953,9 @@ export async function joinCut(image: DecodedImage, chapter: ChapterOf, signal: A
     const usual = usualFontSize(first.bubbles, first.height);
     let fontSize = letters > 0 ? Math.max(8, Math.min(60, letters / LETTERS_TO_FONT)) : (usual ?? W * 0.026);
     if (usual && (lineCut || fontSize < usual * 0.6)) fontSize = Math.max(fontSize, usual);
+    // Lettered like the others of the page, in their size when it is about theirs.
+    const like = usualLettering(first.bubbles);
+    const lettering = like && { ...like, cap: usual && Math.abs(Math.log(fontSize / usual)) < 0.2 ? like.cap : undefined };
     const half = async (px: Pixels, r: typeof a, dy: number): Promise<Pick<Bubble, 'x' | 'y' | 'w' | 'h' | 'patch' | 'patchBox'>> => {
       const ink = maskedCrop(px, r).ink;
       if (!ink) return { x: r.x + r.w / 2, y: dy + r.y + r.h / 2, w: 1, h: 1 };
@@ -1838,7 +1975,7 @@ export async function joinCut(image: DecodedImage, chapter: ChapterOf, signal: A
         return { x: ink.x, y: dy + ink.y, w: ink.w, h: ink.h };
       }
     };
-    const shared = { original, translation, ...voiceOf(items[0]), fontSize, fill, color: contrastColor(fill), area };
+    const shared = { original, translation, ...voiceOf(items[0]), fontSize, fill, color: contrastColor(fill), area, lettering };
     upper.push({ id: uid(), ...(await half(bottomPx, a, 0)), ...shared, seam: 'next' });
     lower.push({ id: uid(), ...(await half(topPx, b, at)), ...shared, seam: 'prev' });
     zones.push({ x: a.x, y: a.y, w: a.w, h: a.h });

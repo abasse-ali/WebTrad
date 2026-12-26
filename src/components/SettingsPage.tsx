@@ -309,7 +309,7 @@ function ReaderPage() {
               updateSettings({ font: e.target.value as FontId });
             }}
           >
-            {(['comic', 'sans', 'serif'] as FontId[]).map((f) => (
+            {(['auto', 'comic', 'sans', 'serif'] as FontId[]).map((f) => (
               <option key={f} value={f}>
                 {t(`settings.font.${f}`)}
               </option>

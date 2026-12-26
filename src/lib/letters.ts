@@ -24,12 +24,20 @@ export interface Letters {
   color: RGB;
   /** The outline drawn around the letters, how thick it is and, when it is a glow, how far it fades. */
   outline?: { color: RGB; width: number; glow?: number };
+  /** A second outline around the first: how far from the letters it goes. */
+  rim?: { color: RGB; width: number };
+  /** The shadow the letters cast, moved this far. */
+  shade?: { dx: number; dy: number; color: RGB };
   /** Tilt of the lines, in degrees clockwise. */
   angle: number;
   /** How far the letters lean right per unit of height (italic lettering), 0 when they stand upright. */
   slant: number;
+  /** The same as measured, however little: it means something once many letters agree on it. */
+  lean: number;
   /** 0 to 1: how many of the text's letters were found, how close to the box. */
   score: number;
+  /** No letter of the text is missing. */
+  whole: boolean;
   /** The place examined and, for each of its pixels, how far the nearest letter is (0 on a letter). */
   area: Box;
   far: Uint8Array;
@@ -153,12 +161,28 @@ interface Wanted {
   run: number;
   box: Box;
   taken: Box[];
+  /** The bubble they are in: what is outside it is not looked at. */
+  inside?: BubbleRegion;
+}
+
+/** Takes off a mask of `area` what is outside a bubble. */
+function onlyInside(on: Uint8Array, area: Box, r: BubbleRegion): void {
+  for (let y = 0; y < area.h; y++) {
+    const row = area.y + y - r.y;
+    const from = row >= 0 && row < r.h ? r.spans[row * 2] : -1;
+    const x0 = from < 0 ? area.w : Math.max(0, Math.min(area.w, from - area.x));
+    const x1 = from < 0 ? area.w : Math.max(x0, Math.min(area.w, r.spans[row * 2 + 1] + 1 - area.x));
+    on.fill(0, y * area.w, y * area.w + x0);
+    on.fill(0, y * area.w + x1, (y + 1) * area.w);
+  }
 }
 
 interface Reading {
   lines: Line[];
   height: number;
   score: number;
+  /** The same, less when lines of the box are left out: what two readings are compared by. */
+  rank: number;
   marks: Mark[];
   ids: Int32Array;
 }
@@ -270,22 +294,27 @@ function read(on: Uint8Array, w: number, h: number, want: Wanted): Reading | nul
   }
   if (lines.length === 0) return null;
   const midY = (l: Line, x: number) => l.box.y + l.box.h / 2 + l.slope * (x - (l.box.x + l.box.w / 2));
-  // Pieces of one line (a wide space): put back together.
+  // Pieces of one line (a wide space, or its small letters linked on one side
+  // and its tall ones on the other): put back together.
   lines.sort((a, b) => a.box.x - b.box.x);
+  // (Side by side, not one over the other: letters and their shadow.)
+  const beside = (a: Mark[], b: Mark[]) => !b.some((m) => a.some((o) => Math.min(m.x + m.w, o.x + o.w) - Math.max(m.x, o.x) > Math.min(m.w, o.w) * 0.6));
   for (let i = 0; i < lines.length; i++)
     for (let j = i + 1; j < lines.length; j++) {
       const a = lines[i];
       const b = lines[j];
       const gap = b.box.x - (a.box.x + a.box.w);
-      if (gap < 0 || gap > height * 2.6) continue;
-      const x = b.box.x;
-      if (Math.abs(midY(a, x) - midY(b, x)) > height * 0.4) continue;
-      const members = [...a.marks, ...b.marks];
+      if (gap > height * 2.6 || (gap < 0 && !beside(a.marks, b.marks))) continue;
+      const x = gap < 0 ? (b.box.x + Math.min(a.box.x + a.box.w, b.box.x + b.box.w)) / 2 : b.box.x;
+      if (Math.abs(midY(a, x) - midY(b, x)) > height * (gap < 0 ? 0.5 : 0.4)) continue;
+      const members = [...a.marks, ...b.marks].sort((p, q) => p.x - q.x);
       lines[i] = { marks: members, box: around(members), count: a.count + b.count, slope: slopeOf(members, height, caps) };
       lines.splice(j, 1);
       j = i;
     }
   // Lines stacked under one another, then the run of them that fits the text.
+  // (Among small letters the height most of them share is theirs, not a capital's.)
+  const below = height * (caps ? 2.7 : 3.5);
   const blocks: Line[][] = [];
   for (const l of lines.sort((a, b) => a.box.y + a.box.h / 2 - (b.box.y + b.box.h / 2))) {
     const block = blocks.find((k) =>
@@ -294,7 +323,7 @@ function read(on: Uint8Array, w: number, h: number, want: Wanted): Reading | nul
         if (overlap < Math.min(o.box.w, l.box.w) * 0.25) return false;
         const x = Math.max(o.box.x, l.box.x) + overlap / 2;
         const d = Math.abs(midY(l, x) - midY(o, x));
-        return d <= height * 2.7 && d >= height * 0.7;
+        return d <= below && d >= height * 0.7;
       }),
     );
     if (block) block.push(l);
@@ -335,7 +364,10 @@ function read(on: Uint8Array, w: number, h: number, want: Wanted): Reading | nul
         const single = 0.75 + (0.25 * Math.min(own, count)) / count;
         const level = 0.85 + (0.15 * run.reduce((a, l) => a + standing(l), 0)) / count;
         const score = fits(few, count) * single * level * (0.4 + 0.6 * near);
-        if (!best || score > best.score) best = { lines: run, height, score, marks, ids };
+        // Between two readings, the one that leaves out no line of the box (the
+        // first line of a letter, short and on the left, stayed in English).
+        const rank = score * (0.75 + 0.25 * Math.min(1, (b.h + height * 0.9) / box.h));
+        if (!best || rank > best.rank) best = { lines: run, height, score, rank, marks, ids };
       }
     }
   }
@@ -432,9 +464,10 @@ const gapOf = (a: RGB, b: RGB) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) 
 /**
  * Finds the letters of `text` around `box` (both in the pixels of `px`).
  * Null when nothing there looks enough like them. `taken` holds the lines
- * already given to other texts.
+ * already given to other texts, `inside` is the bubble they are in when it is
+ * known: the drawing around it is not looked at.
  */
-export function findLetters(px: Pixels, box: Box, text: string, taken: Box[] = []): Letters | null {
+export function findLetters(px: Pixels, box: Box, text: string, taken: Box[] = [], inside?: BubbleRegion): Letters | null {
   if (UNCOUNTED.test(text)) return null;
   const n = [...text.replace(/[^\p{L}\p{N}?!&%$#@+]/gu, '')].length;
   if (n < 2 || box.w < 6 || box.h < 5) return null;
@@ -455,8 +488,8 @@ export function findLetters(px: Pixels, box: Box, text: string, taken: Box[] = [
     const y = Math.max(0, Math.floor(box.y - my));
     const area = { x, y, w: Math.min(px.width, Math.ceil(box.x + box.w + mx)) - x, h: Math.min(px.height, Math.ceil(box.y + box.h + my)) - y };
     if (area.w < 8 || area.h < 8) return null;
-    const reading = bestReading(px, area, { n, size, caps, alone, tall, signs, run, box, taken });
-    if (reading && (!found || reading.score > found.reading.score)) found = { reading, area };
+    const reading = bestReading(px, area, { n, size, caps, alone, tall, signs, run, box, taken, inside });
+    if (reading && (!found || reading.rank > found.reading.rank)) found = { reading, area };
     if (!found || found.area !== area) continue;
     // Lines going on past the window, or letters missing: looked at in a wider one.
     const b = around(found.reading.lines.map((l) => l.box));
@@ -467,7 +500,7 @@ export function findLetters(px: Pixels, box: Box, text: string, taken: Box[] = [
   // Below that, as many marks of the drawing as a word has letters are often
   // taken for it: a short word above all.
   if (!found || found.reading.score < (n <= 10 ? 0.68 : 0.62)) return null;
-  return describe(px, found.area, found.reading, { n, size, caps, alone, tall, signs, run, box, taken });
+  return describe(px, found.area, found.reading, { n, size, caps, alone, tall, signs, run, box, taken, inside });
 }
 
 /**
@@ -546,10 +579,13 @@ function bestReading(px: Pixels, area: Box, asked: Wanted): Reading | null {
   const on = new Uint8Array(w * h);
   const attempt = (is: (i: number, p: number) => boolean) => {
     for (let r = 0, p = 0; r < h; r++) for (let c = 0, i = ((y + r) * W + x) * 4; c < w; c++, p++, i += 4) on[p] = is(i, p) ? 1 : 0;
+    if (asked.inside) onlyInside(on, area, asked.inside);
     const reading = read(on, w, h, want);
     if (!reading) return;
-    reading.score *= standsOut(px, area, reading);
-    if (!best || reading.score > best.score) best = reading;
+    const clear = standsOut(px, area, reading);
+    reading.score *= clear;
+    reading.rank *= clear;
+    if (!best || reading.rank > best.rank) best = reading;
   };
   const lum = (i: number) => light(data[i], data[i + 1], data[i + 2]);
   if (px.marks) {
@@ -836,7 +872,7 @@ export class Rays {
  * goes, with its glow or its soft edge, the way their shadow falls, and the
  * colour near them.
  */
-function surroundings(px: Pixels, area: Box, far: Uint8Array, height: number, color: RGB): { outline?: Letters['outline']; reach: number; shade?: { dx: number; dy: number }; near: RGB } {
+function surroundings(px: Pixels, area: Box, far: Uint8Array, height: number, color: RGB): { outline?: Letters['outline']; rim?: Letters['rim']; reach: number; shade?: { dx: number; dy: number }; near: RGB } {
   const depth = Math.max(8, Math.min(60, Math.round(height)));
   const rings = new Rings(px, area, far, depth);
   const outside = [Math.max(6, Math.round(depth * 0.6)), depth] as const;
@@ -907,9 +943,17 @@ function surroundings(px: Pixels, area: Box, far: Uint8Array, height: number, co
       while (end < Math.min(depth, d * 1.4) && gone[end - 1] < 0.95) end++;
     }
   }
+  // A second outline: past the first one, a colour of its own all along the letters.
+  let second: Letters['rim'];
+  if (outline && !outline.glow && all >= outline.width + Math.max(2, height * 0.06)) {
+    const from = Math.min(all, outline.width + 2);
+    const c = rings.median(from, Math.max(from, all - 1));
+    const same = rings.shares(c, 90);
+    if (gapOf(c, outline.color) > 90 && Math.min(same[from], same[Math.max(from, all - 1)]) > 0.6 && same[Math.min(depth, all + 2)] < same[from] - 0.2) second = { color: c, width: all };
+  }
   // (The outline's own soft edge: a pixel more.)
   const reach = Math.max(outline ? outline.width + 1 : 1, all, end) + Math.max(1, Math.round(height * 0.06));
-  return { outline, reach: Math.max(height >= 13 ? 3 : 2, reach), shade, near: rings.median(2, 4) };
+  return { outline, rim: second, reach: Math.max(height >= 13 ? 3 : 2, reach), shade, near: rings.median(2, 4) };
 }
 
 /**
@@ -984,6 +1028,22 @@ function softMarks(px: Pixels, area: Box, window: Box, mask: Uint8Array, color: 
   return out.filter((m) => m.n >= 2);
 }
 
+/** The colour of the shadow of letters: that of what is where they would be, moved, and is neither them nor their outline. */
+function shadeColor(px: Pixels, area: Box, mask: Uint8Array, { dx, dy }: { dx: number; dy: number }, outline: number): RGB | undefined {
+  const { w, h } = area;
+  const far = distances(mask, w, h);
+  const seen: number[][] = [[], [], []];
+  for (let y = Math.max(0, -dy); y < h - Math.max(0, dy); y++)
+    for (let x = Math.max(0, -dx); x < w - Math.max(0, dx); x++) {
+      const to = (y + dy) * w + x + dx;
+      if (!mask[y * w + x] || far[to] <= outline + 1) continue;
+      const i = ((area.y + y + dy) * px.width + area.x + x + dx) * 4;
+      for (let k = 0; k < 3; k++) seen[k].push(px.data[i + k]);
+    }
+  if (seen[0].length < 20) return undefined;
+  return seen.map((v) => v.sort((a, b) => a - b)[v.length >> 1]) as RGB;
+}
+
 /** The marks of a mask, and the way they go when moved by `dx`, `dy`: letters and their shadow. */
 function sweep(mask: Uint8Array, w: number, h: number, { dx, dy }: { dx: number; dy: number }): void {
   const from = mask.slice();
@@ -1002,7 +1062,7 @@ function sweep(mask: Uint8Array, w: number, h: number, { dx, dy }: { dx: number;
  * letters alone: strands of hair behind them made upright ones italic. 0 when
  * they stand upright, or lean as much one way as the other (an "A", a "W").
  */
-function slantOf(ids: Int32Array, w: number, lines: Line[], height: number): number {
+function slantOf(ids: Int32Array, w: number, lines: Line[], height: number): { slant: number; lean: number } {
   const sides: { u: number[]; v: number[] }[] = [];
   for (const l of lines) {
     const long = Math.hypot(1, l.slope);
@@ -1022,7 +1082,7 @@ function slantOf(ids: Int32Array, w: number, lines: Line[], height: number): num
       if (u.length >= 8) sides.push({ u, v });
     }
   }
-  if (sides.length < 4) return 0;
+  if (sides.length < 4) return { slant: 0, lean: 0 };
   const reach = Math.ceil(height * 6);
   const bins = new Float64Array(reach * 2 + 4);
   // (Shared between the columns around: upright, the sides fall right on them.)
@@ -1054,7 +1114,8 @@ function slantOf(ids: Int32Array, w: number, lines: Line[], height: number): num
   // The middle of those that do about as well.
   const good = tried.filter((t) => t.s > most * 0.985).map((t) => t.k);
   const lean = (good[0] + good[good.length - 1]) / 2;
-  return Math.abs(lean) > 0.1 && most > straight(0) * 1.015 && most > straight(-lean) * 1.12 ? Math.round(lean * 100) / 100 : 0;
+  const rounded = Math.round(lean * 100) / 100;
+  return { slant: Math.abs(lean) > 0.1 && most > straight(0) * 1.015 && most > straight(-lean) * 1.12 ? rounded : 0, lean: rounded };
 }
 
 /** The letters chosen, with their punctuation, their colours, their outline and their tilt. */
@@ -1085,7 +1146,7 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
   const median = (v: number[]) => v.sort((a, b) => a - b)[v.length >> 1] ?? 0;
   const color: RGB = [median(used[0]), median(used[1]), median(used[2])];
 
-  const { outline, reach, shade, near } = surroundings(px, area, distances(mask, w, h), height, color);
+  const { outline, rim, reach, shade, near } = surroundings(px, area, distances(mask, w, h), height, color);
   const boxes = lines.map((l) => l.box);
   const middleOf = (l: Line, x: number) => l.box.y + l.box.h / 2 + l.slope * (x - (l.box.x + l.box.w / 2));
   let missing = asked.n - lines.reduce((a, l) => a + l.count, 0);
@@ -1104,6 +1165,7 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
       if (missing <= 0) break;
       const on = new Uint8Array(w * h);
       for (let y = 0, p = 0; y < h; y++) for (let x = 0, i = ((area.y + y) * px.width + area.x) * 4; x < w; x++, p++, i += 4) on[p] = !mask[p] && eye(i, p) ? 1 : 0;
+      if (asked.inside) onlyInside(on, area, asked.inside);
       const more = marksOf(on, w, h);
       const fits = new Set<number>();
       for (const m of more.marks) {
@@ -1154,6 +1216,7 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
     for (let y = 1, p = w; y < h - 1; y++)
       for (let x = 0, at = (area.y + y) * px.width + area.x; x < w; x++, p++, at++)
         if (!mask[p] && (ids[p] || (seen[at] > 10 && apart(px.data, at * 4, color) < 110 && !mask[p - 1] && !mask[p + 1] && !mask[p - w] && !mask[p + w]))) on[p] = 1;
+    if (asked.inside) onlyInside(on, area, asked.inside);
     pool = marksOf(on, w, h);
   }
   const edged = (m: Mark, off: number) => {
@@ -1180,6 +1243,8 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
   const like = (m: Mark) => edged(m, 2) || (outline !== undefined && outline.width >= 2 && edged(m, 3));
   const small = pool.marks.filter((m) => !m.cut && m.n >= 2 && m.w <= height * 1.4 && m.h <= height * 1.5).sort((a, b) => a.x - b.x);
   const added = new Map<number, Mark>();
+  /** Several signs one after the other at an end of a line: the dots of the text. */
+  let dotted = false;
   for (const l of lines) {
     const end = l.box.x + l.box.w;
     let right = end;
@@ -1198,6 +1263,7 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
         right = Math.max(right, m.x + m.w);
       }
     }
+    if (after >= 2) dotted = true;
   }
   // Many more of them than the text has signs: the dots of a screen tone, all
   // taken off with the letters. The signs are then looked for where they go.
@@ -1211,7 +1277,9 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
   // letters: the dots under "!" and "?", the dots, commas and brackets on
   // both ends of the lines.
   // (Marks taken inside the lines may be bits of small broken letters.)
-  let expected = asked.signs - small.filter((m) => added.has(m.id) && !lines.some((l) => m.x >= l.box.x && m.x + m.w <= l.box.x + l.box.w)).length;
+  // (Among the letters of their own line, not under a longer one above.)
+  const among = (m: Mark) => lines.some((l) => m.x >= l.box.x && m.x + m.w <= l.box.x + l.box.w && Math.abs(m.y + m.h / 2 - middleOf(l, m.x + m.w / 2)) < height);
+  let expected = asked.signs - small.filter((m) => added.has(m.id) && !among(m)).length;
   const add = (m: SoftMark, count = 1) => {
     for (const p of m.pixels) mask[p] = 1;
     boxes.push(m);
@@ -1256,12 +1324,15 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
         const count = dots ? Math.max(1, Math.round(m.w / (m.h * 1.5))) : 1;
         add(m, count);
         taken += count;
+        if (taken >= 2) dotted = true;
         end = side > 0 ? Math.max(end, m.x + m.w) : Math.min(end, m.x);
       }
     }
   }
   // A line of its own of nothing but dots, above the letters or below them.
-  if (expected >= 2 && asked.run >= 2 && !lines.some((l) => l.slope)) {
+  // (Not when they were found at the end of a line: a bit of the bubble's rim
+  // above the text was taken for them.)
+  if (expected >= 2 && asked.run >= 2 && !dotted && !lines.some((l) => l.slope)) {
     const all = around(lines.map((l) => l.box));
     for (const window of [
       { x: all.x - height, y: all.y - height * 2.4, w: all.w + height * 2, h: height * 2.2 },
@@ -1283,6 +1354,7 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
       if (expected < 2) break;
     }
   }
+  const cast = shade && shadeColor(px, area, mask, shade, outline?.width ?? 0);
   if (shade) sweep(mask, w, h, shade);
   const far = distances(mask, w, h);
   const cover = coverOf(px, area, far, reach, height, lines, color, near, outline?.color);
@@ -1312,9 +1384,12 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
     height: Math.max(4, tall),
     color,
     outline,
+    rim,
+    shade: shade && cast ? { ...shade, color: cast } : undefined,
     angle: Math.round(angle * 10) / 10,
-    slant: slantOf(ids, w, lines, height),
+    ...slantOf(ids, w, lines, height),
     score: reading.score,
+    whole: missing <= 0,
     area,
     far,
     reach,

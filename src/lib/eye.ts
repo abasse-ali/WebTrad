@@ -1,4 +1,5 @@
 /** The network that finds letters (smallnets.ts), on a thread of its own: a page takes it a second or two. */
+import { bytesOf } from './bytes';
 import { logInfo, logWarn } from './log';
 import { canRunNets, LetterNet } from './smallnets';
 import type { Asked } from './smallnets.worker';
@@ -23,14 +24,7 @@ function stop(why: string): void {
 
 async function numbers(): Promise<ArrayBuffer> {
   const { default: address } = await import('../assets/eye.bin?url&inline');
-  const text = address.slice(address.indexOf(',') + 1);
-  // By the browser itself where it can: letter by letter, the screen stood still for a while.
-  const { fromBase64 } = Uint8Array as unknown as { fromBase64?: (text: string) => Uint8Array<ArrayBuffer> };
-  if (fromBase64) return fromBase64.call(Uint8Array, text).buffer;
-  const letters = atob(text);
-  const bytes = new Uint8Array(letters.length);
-  for (let i = 0; i < letters.length; i++) bytes[i] = letters.charCodeAt(i);
-  return bytes.buffer;
+  return bytesOf(address.slice(address.indexOf(',') + 1)).buffer;
 }
 
 function ask(worker: Worker, asked: Omit<Asked, 'id'>, transfer: Transferable[]): Promise<Uint8Array[]> {

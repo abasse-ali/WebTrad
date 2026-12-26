@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { facesNeeded, loadFaces } from './faces';
 import { fontsReady } from './fonts';
 import { canvasToBlob, context2d, createCanvas, decodeImage } from './image';
 import { drawLayouts, layoutBubble, type BubbleLayout } from './layout';
@@ -34,7 +35,7 @@ const COMPARE_BACKGROUND = '#111016';
  * right, as the reader's Compare view shows them.
  */
 async function renderCanvas(page: Page, target: string, mode: ExportMode = 'translated'): Promise<HTMLCanvasElement> {
-  await fontsReady();
+  await Promise.all([fontsReady(), loadFaces(facesNeeded(page.bubbles, getSettings().font))]);
   const bitmap = await decodeImage(page.blob);
   const compare = mode === 'compare';
   const fullWidth = compare ? bitmap.width * 2 + COMPARE_GAP : bitmap.width;
