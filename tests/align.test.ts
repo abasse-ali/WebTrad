@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { alignToBubbles } from '../src/lib/align';
-import { evenCutText } from '../src/lib/pipeline';
+import { evenCutText } from '../src/lib/vision';
 
 const box = (x: number, y: number, w: number, h: number) => ({ x, y, w, h });
 
@@ -26,7 +26,7 @@ describe('alignToBubbles', () => {
 
 describe('splitAtSentence', () => {
   it('cuts at the sentence end closest to the share', async () => {
-    const { splitAtSentence } = await import('../src/lib/pipeline');
+    const { splitAtSentence } = await import('../src/lib/vision');
     expect(splitAtSentence("YOONDA N'ARRÊTAIT PAS DE TE LOUER... JE NE M'ATTENDAIS PAS À ÇA.", 0.55)).toEqual([
       "YOONDA N'ARRÊTAIT PAS DE TE LOUER...",
       "JE NE M'ATTENDAIS PAS À ÇA.",

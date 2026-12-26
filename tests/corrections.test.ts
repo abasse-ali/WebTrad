@@ -9,7 +9,8 @@ const measuring = { font: '', measureText: (s: string) => ({ width: s.length * 0
 const page2d = Object.assign(new EventTarget(), { visibilityState: 'visible', documentElement: { dataset: {}, style: {} }, createElement: () => ({ getContext: () => measuring }) });
 vi.stubGlobal('document', page2d);
 
-const { alignOfLines, isLetteredCry, roomOnPage, shiftBubble, startChapter, stripsOf, translateLeftOut, withRoom } = await import('../src/lib/pipeline');
+const { roomOnPage, shiftBubble, startChapter, translateLeftOut } = await import('../src/lib/pipeline');
+const { alignOfLines, isLetteredCry, stripsOf, withRoom } = await import('../src/lib/vision');
 const { bandAround, covered } = await import('../src/lib/byhand');
 const { layoutBubble } = await import('../src/lib/layout');
 const { shownAt, twinChanges, twinsOf } = await import('../src/lib/seams');

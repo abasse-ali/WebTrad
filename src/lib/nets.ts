@@ -1,12 +1,12 @@
 /**
  * Where the letters of a page are, pixel by pixel, as a small network sees
  * them on the device (smallnets.ts), whatever they are drawn on and whatever
- * their colours. It works on a thread of its own.
+ * their colours. It works on a thread of its own (eye.ts).
  */
+import { app } from './appside';
 import type { Pixels } from './imageproc';
-import { canRunNets, LetterNet, STEP } from './smallnets';
-import type { Asked } from './smallnets.worker';
-import { logInfo, logWarn } from './log';
+import { logWarn } from './log';
+import { STEP } from './smallnets';
 import type { Box } from './text';
 
 /** For each pixel of the page, how sure it is of it (0 to 255). */
@@ -23,94 +23,9 @@ const MARGIN = 48;
 /** Letters are what it knows best from 12 to 100 pixels tall: a very wide page is looked at smaller. */
 const WIDEST = 1200;
 
-/** The network, on its thread or here: the two maps of a picture whose sides are multiples of `STEP`. */
-type Runner = (rgba: Uint8ClampedArray, w: number, h: number) => Promise<Uint8Array[]>;
-
 /** The last page looked at: it is read on the device, then its texts are put in place, a moment later. */
 let lastPage: { key: string; map: LetterMap } | undefined;
-let thread: Worker | null | undefined;
-let runner: Promise<Runner | null> | undefined;
-const waiting = new Map<number, { done: (maps: Uint8Array[]) => void; failed: (err: Error) => void }>();
-let last = 0;
-let idle: ReturnType<typeof setTimeout> | undefined;
-let busy = 0;
-
-function stop(why: string): void {
-  thread?.terminate();
-  thread = undefined;
-  lastPage = undefined;
-  runner = undefined;
-  for (const w of waiting.values()) w.failed(new Error(why));
-  waiting.clear();
-}
-
-/** Something is asked of the network: the memory it takes is given back once no page has needed it for a while. */
-async function using<T>(work: () => Promise<T>): Promise<T | null> {
-  busy++;
-  clearTimeout(idle);
-  try {
-    return await work();
-  } catch (err) {
-    logWarn('ocr', `Repérage fin des lettres impossible : ${(err as Error).message.slice(0, 160)}`);
-    // Started again for the next page.
-    stop('stopped');
-    return null;
-  } finally {
-    busy--;
-    if (busy === 0) idle = setTimeout(() => stop('idle'), 45_000);
-  }
-}
-
-async function numbers(): Promise<ArrayBuffer> {
-  const { default: address } = await import('../assets/eye.bin?url&inline');
-  return Uint8Array.from(atob(address.slice(address.indexOf(',') + 1)), (c) => c.charCodeAt(0)).buffer;
-}
-
-function ask(worker: Worker, asked: Omit<Asked, 'id'>, transfer: Transferable[]): Promise<Uint8Array[]> {
-  return new Promise((done, failed) => {
-    const id = ++last;
-    waiting.set(id, { done, failed });
-    worker.postMessage({ id, ...asked }, transfer);
-  });
-}
-
-async function start(): Promise<Runner | null> {
-  if (!canRunNets()) {
-    logInfo('ocr', 'Repérage fin des lettres indisponible sur cet appareil');
-    return null;
-  }
-  const file = await numbers();
-  if (thread === undefined && typeof Worker === 'function') {
-    try {
-      const { default: NetsWorker } = await import('./smallnets.worker?worker&inline');
-      thread = new NetsWorker();
-      thread.onmessage = (e: MessageEvent<{ id: number; maps?: Uint8Array[]; error?: string }>) => {
-        const w = waiting.get(e.data.id);
-        waiting.delete(e.data.id);
-        if (e.data.error) w?.failed(new Error(e.data.error));
-        else w?.done(e.data.maps ?? []);
-      };
-      thread.onerror = (e) => {
-        for (const w of waiting.values()) w.failed(new Error(e.message || 'worker'));
-        waiting.clear();
-      };
-    } catch (err) {
-      thread = null;
-      logWarn('ocr', `Pas de fil à part pour les lettres : ${(err as Error).message.slice(0, 120)}`);
-    }
-  }
-  if (thread) {
-    const worker = thread;
-    await ask(worker, { file }, [file]);
-    return (rgba, w, h) => ask(worker, { rgba, w, h }, [rgba.buffer as ArrayBuffer]);
-  }
-  const net = new LetterNet(file);
-  return async (rgba, w, h) => {
-    // (The screen first.)
-    await new Promise((done) => setTimeout(done, 0));
-    return net.run(rgba, w, h);
-  };
-}
+let forget: ReturnType<typeof setTimeout> | undefined;
 
 /** The pieces a page is cut in: what is looked at, and the part of it that is kept. */
 export function piecesOf(W: number, H: number): { x: number; y: number; w: number; h: number; keep: Box }[] {
@@ -177,16 +92,17 @@ function bigger(map: Uint8Array, w: number, h: number, W: number, H: number): Ui
   return out;
 }
 
-async function look(px: Pixels, r: Runner, areas: Box[] | undefined, signal?: AbortSignal): Promise<LetterMap | null> {
+async function look(px: Pixels, areas: Box[] | undefined, signal?: AbortSignal): Promise<LetterMap | null> {
   const { width: W, height: H, data } = px;
   const letters = new Uint8Array(W * H);
   const all = new Uint8Array(W * H);
   const pieces = piecesOf(W, H).filter(({ keep: k }) => !areas || areas.some((a) => a.x < k.x + k.w && a.x + a.w > k.x && a.y < k.y + k.h && a.y + a.h > k.y));
   // Two pieces on their way: one is cut out while the other is looked at.
   let next = 0;
+  let unable = false;
   const lane = async () => {
     while (next < pieces.length) {
-      if (signal?.aborted) return;
+      if (signal?.aborted || unable) return;
       const { x, y, w, h, keep } = pieces[next++];
       const rgba = new Uint8ClampedArray(w * h * 4);
       for (let v = 0; v < h; v++) {
@@ -196,7 +112,9 @@ async function look(px: Pixels, r: Runner, areas: Box[] | undefined, signal?: Ab
         // (Past the sides of the page, its last pixels go on.)
         for (let u = own; u < w; u++) rgba.copyWithin((v * w + u) * 4, (v * w + own - 1) * 4, (v * w + own) * 4);
       }
-      const [one, two] = await r(rgba, w, h);
+      const maps = await app().seeLetters(rgba, w, h);
+      if (!maps) return void (unable = true);
+      const [one, two] = maps;
       for (let v = keep.y; v < keep.y + keep.h; v++) {
         const from = (v - y) * w + keep.x - x;
         letters.set(one.subarray(from, from + keep.w), v * W + keep.x);
@@ -205,7 +123,7 @@ async function look(px: Pixels, r: Runner, areas: Box[] | undefined, signal?: Ab
     }
   };
   await Promise.all([lane(), lane()]);
-  return signal?.aborted ? null : { letters, all };
+  return signal?.aborted || unable ? null : { letters, all };
 }
 
 /**
@@ -217,9 +135,18 @@ export async function mapLetters(px: Pixels, areas?: Box[], signal?: AbortSignal
   if (areas && areas.length === 0) return null;
   const key = keyOf(px);
   if (lastPage?.key === key) return lastPage.map;
-  const map = await using(() => mapOf(px, areas, signal));
-  if (map && !areas) lastPage = { key, map };
-  return map;
+  try {
+    const map = await mapOf(px, areas, signal);
+    if (map && !areas) {
+      lastPage = { key, map };
+      clearTimeout(forget);
+      forget = setTimeout(() => (lastPage = undefined), 45_000);
+    }
+    return map;
+  } catch (err) {
+    logWarn('ocr', `Repérage fin des lettres impossible : ${(err as Error).message.slice(0, 160)}`);
+    return null;
+  }
 }
 
 /** What tells a page from another: its size, and a pixel here and there. */
@@ -230,12 +157,10 @@ function keyOf({ data, width, height }: Pixels): string {
 }
 
 async function mapOf(px: Pixels, areas?: Box[], signal?: AbortSignal): Promise<LetterMap | null> {
-  const r = await (runner ??= start());
-  if (!r) return null;
   const k = Math.min(1, WIDEST / px.width);
-  if (k > 0.9) return look(px, r, areas, signal);
+  if (k > 0.9) return look(px, areas, signal);
   const small = smaller(px, k);
-  const map = await look(small, r, areas?.map((a) => ({ x: a.x * k, y: a.y * k, w: a.w * k, h: a.h * k })), signal);
+  const map = await look(small, areas?.map((a) => ({ x: a.x * k, y: a.y * k, w: a.w * k, h: a.h * k })), signal);
   const back = (m: Uint8Array) => bigger(m, small.width, small.height, px.width, px.height);
   return map && { letters: back(map.letters), all: back(map.all) };
 }

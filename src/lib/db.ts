@@ -1,6 +1,8 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { Chapter, Page } from './types';
 
+export { uid } from './ids';
+
 /**
  * A page as stored. Its image is kept as raw bytes, not as a Blob: on iPhone
  * the blobs of the database are files that WebKit loses when the app is
@@ -164,6 +166,21 @@ async function getPagesOnce(chapterId: string): Promise<Page[]> {
   return pages.sort((a, b) => a.index - b.index);
 }
 
+/** The pages of a chapter from one number to another (from 0): the others are not read. */
+export function getPagesAt(chapterId: string, from: number, to: number): Promise<Page[]> {
+  return again(() => getPagesAtOnce(chapterId, from, to));
+}
+
+async function getPagesAtOnce(chapterId: string, from: number, to: number): Promise<Page[]> {
+  if (to < from) return [];
+  const database = await db();
+  const ids = (await database.get('chapters', chapterId))?.pageIds.slice(from, to + 1) ?? [];
+  const records = await Promise.all(ids.map((id) => database.get('pages', id)));
+  if (records.every((r, i) => r?.index === from + i)) return Promise.all((records as StoredPage[]).map(fromStored));
+  // (The list of the chapter does not say it.)
+  return (await getPagesOnce(chapterId)).filter((p) => p.index >= from && p.index <= to);
+}
+
 export function getPage(id: string): Promise<Page | undefined> {
   return again(() => getPageOnce(id));
 }
@@ -286,9 +303,4 @@ export async function clearAll(): Promise<void> {
   await tx.objectStore('pages').clear();
   await tx.done;
   emit(null);
-}
-
-export function uid(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
-  return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }

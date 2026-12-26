@@ -5,9 +5,11 @@
  * is given the shape of Tesseract's: everything after the reading (bubbles,
  * noise, layout) is the same for both.
  */
-import { context2d } from './image';
+import { app } from './appside';
+import { context2d, jpegOf } from './image';
+import { ANY_SCRIPT } from './languages';
 import { logInfo, logWarn } from './log';
-import { canReadText, readTextNatively, type NativeLine } from './native';
+import type { NativeLine } from './plugin';
 
 type Bbox = { x0: number; y0: number; x1: number; y1: number };
 
@@ -48,7 +50,7 @@ const LANGUAGES: Record<string, string[]> = {
   ind: ['id', 'en'],
   vie: ['vi'],
   tha: ['th'],
-  'kor+jpn+chi_sim': [],
+  [ANY_SCRIPT]: [],
 };
 
 /** Those written with our letters. */
@@ -168,10 +170,10 @@ export function asTesseract(lines: NativeLine[], lum: (x: number, y: number) => 
 /** The text of an image read by the iPhone (`lang`: Tesseract's name of the language); undefined when Tesseract has to do it. */
 export async function recogniseNatively(lang: string, canvas: HTMLCanvasElement): Promise<OcrResult | undefined> {
   const languages = LANGUAGES[lang];
-  if (!languages || refused.has(lang) || failures >= 3 || !canReadText()) return undefined;
+  if (!languages || refused.has(lang) || failures >= 3 || !app().prefs().canReadText) return undefined;
   try {
-    const image = canvas.toDataURL('image/jpeg', 0.92);
-    const lines = await readTextNatively(image.slice(image.indexOf(',') + 1), languages);
+    const image = await jpegOf(canvas, 0.92);
+    const lines = await app().readNatively(image.slice(image.indexOf(',') + 1), languages);
     failures = 0;
     if (!told) {
       told = true;

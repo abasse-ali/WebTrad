@@ -75,7 +75,21 @@ function clean(data: LogEntry['data']): LogEntry['data'] {
   return out;
 }
 
-export function log(level: LogLevel, cat: LogCategory, msg: string, data?: LogEntry['data']): void {
+export type LogLine = [level: LogLevel, cat: LogCategory, msg: string, data?: LogEntry['data']];
+
+/** Where the lines go instead of the log kept here: the thread of the pages sends them to the app. */
+let sink: ((line: LogLine) => void) | undefined;
+
+export function setLogSink(to: (line: LogLine) => void): void {
+  sink = to;
+}
+
+export function log(...line: LogLine): void {
+  if (sink) sink(line);
+  else writeLog(...line);
+}
+
+export function writeLog(level: LogLevel, cat: LogCategory, msg: string, data?: LogEntry['data']): void {
   entries.push({ t: Date.now(), level, cat, msg: redact(msg).slice(0, 500), data: clean(data) });
   if (entries.length > MAX) entries = entries.slice(-MAX);
   snapshot = entries.slice();

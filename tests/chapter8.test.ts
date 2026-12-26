@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { frenchSpacing } from '../src/lib/layout';
-import { shareInShape, shiftBubble } from '../src/lib/pipeline';
+import { shiftBubble } from '../src/lib/pipeline';
+import { shareInShape } from '../src/lib/vision';
 import type { Bubble } from '../src/lib/types';
 
 describe('Family with Benefits, chapter 8', () => {

@@ -1,5 +1,5 @@
-import { createWorker, type Worker } from 'tesseract.js';
-import { bitmapPixels, context2d, createCanvas, pixelsToCanvas, type DecodedImage } from './image';
+import { app } from './appside';
+import { bitmapPixels, context2d, createCanvas, jpegOf, pixelsToCanvas, toSend, type DecodedImage } from './image';
 import {
   cleanBubble,
   detectAllBubbles,
@@ -22,10 +22,9 @@ import {
   type BubbleRegion,
   type Pixels,
 } from './imageproc';
-import { sourceLanguage, type SourceLanguage } from './languages';
+import { ANY_SCRIPT, sourceLanguage, type SourceLanguage } from './languages';
 import { bangsAtEnd, isOnlyOutline, isWorthReading, textsSeen, type Seen, type SeenText } from './lettering';
 import { mapLetters, type LetterMap } from './nets';
-import { canReadText } from './native';
 import { recogniseNatively, type OcrResult } from './nativeocr';
 import {
   classifyScript,
@@ -75,72 +74,12 @@ export interface DetectedText {
   outlineColor?: string;
 }
 
-type StatusFn = (message: string, progress?: number) => void;
-let statusListener: StatusFn | null = null;
-
-/** Receives model download / OCR progress messages. */
-export function setOcrStatusListener(fn: StatusFn | null): void {
-  statusListener = fn;
-}
-
-// --- Tesseract workers ------------------------------------------------------
-
-interface ManagedWorker {
-  worker: Promise<Worker>;
-  queue: Promise<unknown>;
-}
-
-const workers = new Map<string, ManagedWorker>();
-
-function managed(lang: string): ManagedWorker {
-  let entry = workers.get(lang);
-  if (!entry) {
-    const worker = createWorker(lang, 1 /* OEM.LSTM_ONLY */, {
-      logger: (m) => {
-        if (m.status && m.status.startsWith('loading') && statusListener) statusListener(m.status, m.progress);
-      },
-    });
-    entry = { worker, queue: Promise.resolve() };
-    workers.set(lang, entry);
-    // Drop failed workers so the next call can retry (e.g. offline at first try).
-    worker.catch(() => workers.delete(lang));
-  }
-  return entry;
-}
-
 /** Page segmentation of vertical text, which the iPhone's recogniser does not read. */
 const VERTICAL = '5';
 
 /** Reads an image: with the iPhone's own recogniser in the app, else with Tesseract. */
 async function recognize(lang: string, image: HTMLCanvasElement, psm: string): Promise<OcrResult> {
-  return (psm !== VERTICAL && (await recogniseNatively(lang, image))) || recognizeOnWorker(lang, image, psm);
-}
-
-/** Runs one recognition on a worker, serialised with other jobs on that worker. */
-function recognizeOnWorker(lang: string, image: HTMLCanvasElement, psm: string): Promise<OcrResult> {
-  const entry = managed(lang);
-  const job = entry.queue.then(async () => {
-    const worker = await entry.worker;
-    await worker.setParameters({ tessedit_pageseg_mode: psm as never, preserve_interword_spaces: '1' });
-    return worker.recognize(image, {}, { blocks: true, text: false });
-  });
-  entry.queue = job.catch(() => undefined);
-  return job;
-}
-
-/** Stops a worker that is no longer needed (frees its memory). */
-async function releaseWorker(lang: string): Promise<void> {
-  const entry = workers.get(lang);
-  if (!entry) return;
-  workers.delete(lang);
-  await entry.queue;
-  (await entry.worker.catch(() => null))?.terminate();
-}
-
-export async function terminateOcr(): Promise<void> {
-  const all = [...workers.values()];
-  workers.clear();
-  await Promise.all(all.map(async (w) => (await w.worker.catch(() => null))?.terminate()));
+  return (psm !== VERTICAL && (await recogniseNatively(lang, image))) || app().readByTesseract(lang, await toSend(image), psm);
 }
 
 // --- helpers ------------------------------------------------------------------
@@ -461,7 +400,7 @@ export interface TextLook {
  * (signs, objects, sound effects…), the artwork repaired underneath.
  * `box` is in page pixels, `px` the page scaled by `scale`.
  */
-export function lookOfText(px: Pixels, box: Box, scale: number, fontSize: number, flat: boolean, rotation = 0): TextLook {
+export async function lookOfText(px: Pixels, box: Box, scale: number, fontSize: number, flat: boolean, rotation = 0): Promise<TextLook> {
   const scaled = { x: box.x * scale, y: box.y * scale, w: box.w * scale, h: box.h * scale };
   // Over artwork, look a little further out: right around outlined letters
   // there is only their outline.
@@ -591,7 +530,7 @@ export function lookOfText(px: Pixels, box: Box, scale: number, fontSize: number
       repaired = best;
     }
     if (repaired) {
-      look.patch = pixelsToCanvas(repaired).toDataURL('image/jpeg', 0.92);
+      look.patch = await jpegOf(pixelsToCanvas(repaired), 0.92);
       look.patchBox = { x: area.x / scale, y: area.y / scale, w: area.w / scale, h: area.h / scale };
     }
   } catch {
@@ -631,7 +570,7 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
   const claimed: Box[] = [];
   // Where its letters are, for the reader of the iPhone: shown each text on its
   // own it reads it right, when the one of the browser does better as before.
-  const letters = lang.vertical || !canReadText() ? null : mapLetters(px, undefined, opts.signal);
+  const letters = lang.vertical || !app().prefs().canReadText ? null : mapLetters(px, undefined, opts.signal);
 
   // 1. Speech bubbles.
   const shapes = detectAllBubbles(px);
@@ -711,7 +650,7 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
         if (area && area.w * area.h < box.w * box.h * 0.6) area = undefined;
       }
       // A big bright region holding artwork is treated like text over artwork.
-      const look = lookOfText(px, box, scale, fontSize, flat, rotation);
+      const look = await lookOfText(px, box, scale, fontSize, flat, rotation);
       if (flat) {
         look.fill = regionFill(px, region);
         if (look.color && contrastOf(look.color, look.fill) < 80) look.color = undefined;
@@ -726,7 +665,7 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
             { x: erase.x * scale - pad, y: erase.y * scale - pad, w: erase.w * scale + pad * 2, h: erase.h * scale + pad * 2 },
             look.fill,
           );
-          look.patch = pixelsToCanvas(cleaned.pixels).toDataURL('image/jpeg', 0.92);
+          look.patch = await jpegOf(pixelsToCanvas(cleaned.pixels), 0.92);
           look.patchBox = { x: cleaned.x / scale, y: cleaned.y / scale, w: cleaned.pixels.width / scale, h: cleaned.pixels.height / scale };
         } catch {
           /* the flat fill is used instead */
@@ -816,7 +755,7 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
       confidence,
       vertical,
       fontSize,
-      ...lookOfText(px, box, scale, fontSize, false, rotationOf(lineBoxes, vertical)),
+      ...(await lookOfText(px, box, scale, fontSize, false, rotationOf(lineBoxes, vertical))),
       rotation: rotationOf(lineBoxes, vertical),
       align: alignOf(lineBoxes, vertical),
     });
@@ -843,7 +782,7 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
         confidence: Math.min(a.confidence, b.confidence),
         vertical: false,
         fontSize: size,
-        ...lookOfText(px, box, scale, size, false, rotation),
+        ...(await lookOfText(px, box, scale, size, false, rotation)),
         rotation,
       };
       claimed.push(box);
@@ -873,7 +812,7 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
       for (const f of was) found.splice(found.indexOf(f), 1);
       const fontSize = t.letter / 0.72 / scale;
       const rotation = Math.abs(t.angle) >= 2.5 ? t.angle : undefined;
-      found.push({ box, text: res.text, confidence: res.confidence, vertical: false, fontSize, rotation, ...lookOfText(px, box, scale, fontSize, false, rotation), align: rotation ? undefined : alignOf(res.lines, false) });
+      found.push({ box, text: res.text, confidence: res.confidence, vertical: false, fontSize, rotation, ...(await lookOfText(px, box, scale, fontSize, false, rotation)), align: rotation ? undefined : alignOf(res.lines, false) });
     }
     return withoutTwins(found);
   }
@@ -900,7 +839,7 @@ export async function ocrPage(bitmap: DecodedImage, sourceCode: string, opts: Pa
     if (here.length > 0 && !readsBetter(res, box, here, rules)) continue;
     for (const f of here) found.splice(found.indexOf(f), 1);
     const fontSize = fontSizeOf(res.lines, false);
-    found.push({ box, text: res.text, confidence: res.confidence, vertical: false, fontSize, rotation: res.rotation, ...lookOfText(px, box, scale, fontSize, false, res.rotation), align: alignOf(res.lines, false) });
+    found.push({ box, text: res.text, confidence: res.confidence, vertical: false, fontSize, rotation: res.rotation, ...(await lookOfText(px, box, scale, fontSize, false, res.rotation)), align: alignOf(res.lines, false) });
   }
 
   return withoutTwins(found);
@@ -1248,13 +1187,6 @@ function slicePixels(px: Pixels, top: number, height: number): Pixels {
 
 // --- source language detection ---------------------------------------------------
 
-/**
- * Models loaded together only to identify the script. They also read Latin
- * letters well enough; adding `eng` makes Tesseract fail to load a bogus
- * sub-language when combined with jpn / chi_sim.
- */
-const DETECT_LANGS = 'kor+jpn+chi_sim';
-
 function letterCount(text: string): number {
   return Object.values(scriptStats(text)).reduce((a, b) => a + b, 0);
 }
@@ -1294,22 +1226,17 @@ export async function detectPageLanguage(bitmap: DecodedImage): Promise<string |
     .map((r) => pixelsToCanvas(maskedCrop(px, r).pixels));
   let text = '';
   for (const canvas of samples) {
-    text += ' ' + sampleText(await recognize(DETECT_LANGS, canvas, '6'));
+    text += ' ' + sampleText(await recognize(ANY_SCRIPT, canvas, '6'));
     if (classifyScript(text) && letterCount(text) >= 20) break;
   }
   if (!classifyScript(text)) {
     // No usable bubble: read the top of the page as sparse text.
     const tile = pixelsToCanvas(slicePixels(px, 0, Math.min(px.height, Math.round(TILE * scale))));
-    text += ' ' + sampleText(await recognize(DETECT_LANGS, tile, '11'));
+    text += ' ' + sampleText(await recognize(ANY_SCRIPT, tile, '11'));
   }
   const script = classifyScript(text);
   if (!script) return null;
   if (script === 'latin') return guessLatinLanguage(text);
   if (script === 'zh') return chooseChinese(samples);
   return script;
-}
-
-/** Frees the multi-language model once the language of a chapter is known. */
-export function finishLanguageDetection(): Promise<void> {
-  return releaseWorker(DETECT_LANGS);
 }
