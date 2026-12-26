@@ -140,6 +140,13 @@ describe('pages told by their texts to an AI that reads no image', () => {
     expect(out.direction?.lines[out.bubbles[0].id].tags).toBe('[cold]');
   });
 
+  it('the pages told with it are given at once to who waits, before the copies in hand follow', async () => {
+    const pages = [page('p1', ['Rex ?']), page('p2', ['Oui.'])];
+    const given: string[] = [];
+    await ensureDirection(pages[0], chapter, undefined, { later: [pages[1]], onPart: (d) => given.push(`${d.id} ${d.bubbles[0].speaker} ${needsDirection(d)}`) });
+    expect(given).toEqual(['p2 Rex false']);
+  });
+
   it('a failure leaves the other pages to their turn', async () => {
     const pages = [page('p1', ['Rex ?']), page('p2', ['Oui.'])];
     reply = () => new Error('AI endpoint HTTP 429 (rate limit)');
@@ -184,5 +191,23 @@ describe('pages told by their texts to an AI that reads no image', () => {
     await Promise.all(jobs);
     expect(order.indexOf('p3')).toBeLessThan(order.indexOf('p2'));
     expect(asked).toHaveLength(3);
+  });
+
+  // (Last: what it learns of the AI stays for the ones after it.)
+  it('an AI that answers for a few of many is asked for fewer at once', async () => {
+    const pages = Array.from({ length: 24 }, (_, i) => page(`p${i + 1}`, [i % 2 ? 'Plus tard.' : 'Rex, tu viens ?']));
+    reply = (text) => ({ lines: lines(text, (l, id) => (id > 2 ? undefined : /Rex/.test(l) ? { speaker: 'Mira' } : { speaker: 'Rex' })) });
+    const sizes = () => asked.map((a) => lines(a.text, () => ({})).length);
+    const ahead = (i: number) => ensureDirection(saved.get(`p${i + 1}`)!, chapter, undefined, { later: pages.slice(i + 1).map((p) => saved.get(p.id)!) });
+    await ahead(0);
+    await ahead(4);
+    // All at first, those left out once more; then fewer.
+    expect(sizes()).toEqual([11, 9, 6, 4]);
+    asked.length = 0;
+    await ahead(12);
+    await ahead(13);
+    // One page each time, answered in full.
+    expect(sizes()).toEqual([1, 1]);
+    expect(saved.get('p14')!.bubbles[0].speaker).toBe('Rex');
   });
 });

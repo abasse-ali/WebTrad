@@ -220,7 +220,7 @@ export interface Around {
   soon?: boolean;
   /** The text it is read from. */
   from?: string;
-  /** Told as soon as a part of the page is known. */
+  /** Told as soon as a part of the page is known, and of each page told with it. */
   onPart?: (page: Page) => void;
 }
 

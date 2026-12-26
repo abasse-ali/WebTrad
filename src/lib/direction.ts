@@ -57,6 +57,8 @@ const MAX_SOUNDS = 4;
  */
 const SOON = 6;
 const TOGETHER = 14;
+/** Fewer for an AI that answered for less than half of them (a small model gives up in the middle): then each page alone. */
+let bearable = TOGETHER;
 /** Lines given before them, with who said them, and after them, for the story only. */
 const BEFORE = 10;
 const AFTER = 4;
@@ -530,7 +532,7 @@ async function tell(draft: Draft, around: Around): Promise<void> {
 async function directTexts(first: Draft, chapter: Chapter, signal: AbortSignal, around: Around): Promise<string | undefined> {
   const flowing = chapter.layout !== 'manga' && chapter.layout !== 'comic';
   const left = first.items.filter((b) => !first.found.has(b.id));
-  const most = around.soon ? SOON : TOGETHER;
+  const most = Math.min(bearable, around.soon ? SOON : TOGETHER);
   // The pages after it told with it, as far as they are ready and not asked yet.
   const drafts = [first];
   let n = left.length;
@@ -559,13 +561,17 @@ async function directTexts(first: Draft, chapter: Chapter, signal: AbortSignal, 
     const parts =
       drafts.length > 1
         ? [drafts.flatMap((d) => (d === first ? left : d.items).map((b) => ({ d, b })))]
-        : partsOf([...left.slice(from), ...left.slice(0, from)], most).map((part) => part.map((b) => ({ d: first, b })));
+        : partsOf([...left.slice(from), ...left.slice(0, from)], Math.max(SOON, most)).map((part) => part.map((b) => ({ d: first, b })));
     let error: string | undefined;
     for (const [q, part] of parts.entries()) {
       if (part.length === 0) continue;
       try {
         const ask = (texts: Placeable[]) => askPart(texts, drafts, looks, chapter, signal, around, past, flowing);
         let lacking = await ask(part);
+        if (lacking.length * 2 > part.length && part.length > 2) {
+          bearable = part.length > SOON ? SOON : 1;
+          logInfo('voix', `L’IA a répondu pour ${part.length - lacking.length} texte(s) sur ${part.length} : ${bearable > 1 ? `${bearable} à la fois` : 'une page à la fois'} maintenant`);
+        }
         // Lines it left out (its answer was cut): asked once more, alone.
         if (lacking.length > 0 && lacking.length < part.length) lacking = await ask(lacking);
         if (lacking.length * 2 >= part.length) throw new Error('réponse sans aucune réplique');
@@ -578,7 +584,11 @@ async function directTexts(first: Draft, chapter: Chapter, signal: AbortSignal, 
       if (q < parts.length - 1) await tell(first, around);
     }
     // The pages told with it, those the AI answered for: the others wait for their turn.
-    for (const d of drafts.slice(1)) if (d.items.length === 0 || d.items.some((b) => d.found.has(b.id))) await save(d, chapter);
+    for (const d of drafts.slice(1)) {
+      if (d.items.length > 0 && !d.items.some((b) => d.found.has(b.id))) continue;
+      const done = await save(d, chapter);
+      around.onPart?.(done);
+    }
     return first.items.every((b) => first.found.has(b.id)) ? undefined : (error ?? 'réponse incomplète');
   } finally {
     asking.delete(first.page.id);
@@ -586,11 +596,11 @@ async function directTexts(first: Draft, chapter: Chapter, signal: AbortSignal, 
   }
 }
 
-/** Texts cut into parts of about `most`, none left with one or two. */
+/** Texts cut into parts of about `most` for the first one, none left with one or two. */
 function partsOf(items: Bubble[], most: number): Bubble[][] {
   const parts = [items.slice(0, most)];
   const rest = items.slice(most);
-  const n = Math.ceil(rest.length / TOGETHER);
+  const n = Math.ceil(rest.length / Math.max(SOON, bearable));
   for (let i = 0; i < n; i++) parts.push(rest.slice(Math.round((i * rest.length) / n), Math.round(((i + 1) * rest.length) / n)));
   return parts;
 }
