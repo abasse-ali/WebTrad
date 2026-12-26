@@ -138,9 +138,14 @@ export function mixDevicePick(title: string, b: Said, voices: VoiceInfo[]): Voic
   return { voice: v.voice, pitch: c!.pitch ?? 1, rate: roleOf(title, b).narrator ? 0.95 : 1, volume: 1 };
 }
 
-/** Which of Google's voices says a character: the hero's, the women's or the men's (a gender not told: the men's). */
+/**
+ * Which of Google's voices says a character: the hero's, the women's or the
+ * men's (a gender not told: the men's). A child has the women's, higher
+ * (tone.ts), as a dub gives them: a boy with a man's voice is no boy.
+ */
 export function groupOf(title: string, role: Role, member?: CastMember): VoiceRole {
   if (!role.unknown && role.key === heroKey(title)) return 'hero';
+  if (member?.age === 'child') return 'women';
   return (member?.gender ?? role.gender) === 'female' ? 'women' : 'men';
 }
 

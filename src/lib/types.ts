@@ -134,6 +134,8 @@ export interface Bubble {
   seam?: 'next' | 'prev';
   /** Who says it (from the AI), for reading aloud with that character's voice. */
   speaker?: string;
+  /** The reader said who says it: no AI changes it. */
+  told?: boolean;
   gender?: 'male' | 'female';
   kind?: 'dialogue' | 'thought' | 'narration' | 'sign';
   /**
@@ -158,8 +160,8 @@ export interface SoundCue {
 export interface PageDirection {
   /** Version of the direction (asked again when it changes). */
   v: number;
-  /** Delivery of each text, by bubble id: ElevenLabs audio tags ("[angry] [shouting]"). */
-  lines: Record<string, { tags?: string }>;
+  /** Delivery of each text, by bubble id: its tone ("[angry] [shouting]"), and how strong it is (1 to 3). */
+  lines: Record<string, { tags?: string; force?: number }>;
   sounds: SoundCue[];
   /** Background ambience id (sfx.ts), "none" for silence, undefined to keep the previous one. */
   ambience?: string;
@@ -293,6 +295,8 @@ export interface Settings {
   voiceEngine: VoiceEngine;
   /** Reading aloud goes on with the next chapter by itself. */
   voiceChain?: boolean;
+  /** Characters sharing a voice are each a little higher or lower (tone.ts); false: all alike. */
+  voiceTones?: boolean;
   eleven: ElevenSettings;
   /** NVIDIA key for the voices; empty: the one of the AI settings. */
   ttsNvidiaKey?: string;

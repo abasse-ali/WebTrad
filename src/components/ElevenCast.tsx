@@ -104,7 +104,7 @@ export function ElevenCast({ chapter, onClose, onPause }: { chapter: Chapter; on
                   title={t('reader.voice.cast.gender')}
                   onClick={() => {
                     const next = m.gender === 'female' ? 'male' : m.gender === 'male' ? undefined : 'female';
-                    updateMember(chapter.title, m.key, { gender: next, eleven: m.eleven?.chosen ? m.eleven : undefined }, m.label);
+                    updateMember(chapter.title, m.key, { gender: next, told: next !== undefined, eleven: m.eleven?.chosen ? m.eleven : undefined }, m.label);
                     refresh();
                   }}
                 >

@@ -254,7 +254,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                     title={t('reader.voice.cast.gender')}
                     onClick={() => {
                       const next = m.gender === 'female' ? 'male' : m.gender === 'male' ? undefined : 'female';
-                      updateMember(chapter.title, m.key, { gender: next, via: undefined, picked: undefined }, m.label);
+                      updateMember(chapter.title, m.key, { gender: next, told: next !== undefined, tone: undefined, via: undefined, picked: undefined }, m.label);
                       refresh();
                     }}
                   >

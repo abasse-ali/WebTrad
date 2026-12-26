@@ -8,16 +8,18 @@
  * no new sound is made under the reserve, and the device voices take over
  * when the credits are spent.
  */
+import { actedText, actingOf, type Acting } from './acting';
 import { NARRATOR, castOf, roleOf, updateMember, type CastMember, type Said } from './cast';
 import { getClip, hashKey, putClip, type ClipKind } from './clips';
 import { bestModel, credits, listTtsModels, myVoices, soundEffect, speech, takesTags, type Credits, type ElevenVoice } from './eleven';
 import { Lane, type Turn } from './lane';
 import { logInfo, logWarn } from './log';
 import { SPEAKER_GENDER, magpieLocale, nvidiaKey, speakersFor, synthesize, voiceName } from './magpie';
-import { googleKey, googleLimitReached, googleResting, googleSpeech, paceOf } from './google';
+import { googleKey, googleLimitReached, googleResting, googleSpeech } from './google';
 import { googleVoiceOf, mixChoice } from './mix';
 import { getSettings } from './settings';
 import { AMBIENCES, SOUNDS, clipKey } from './sfx';
+import { toneOf } from './tone';
 import type { Bubble, Chapter, Page } from './types';
 import { spokenText } from './voices';
 import { share, type Shared } from './wait';
@@ -385,13 +387,28 @@ export function googleReady(): boolean {
   return getSettings().voiceEngine !== 'device' && googleKey() !== '' && !googleLimitReached() && !googleResting();
 }
 
+/**
+ * How a line is acted by whoever says it: its tone, its lettering, and what
+ * makes that character's voice theirs. ElevenLabs acts by itself, and
+ * NVIDIA's voices have their own variants: theirs is only louder or softer.
+ */
+export function actingFor(chapter: Chapter, page: Page, b: Bubble, by: 'eleven' | 'magpie' | 'google' | 'device'): Acting {
+  const line = page.direction?.lines[b.id];
+  // Who says it tells more than the shape of its bubble: a box in the first person is a thought.
+  const role = roleOf(chapter.title, b);
+  const kind = role.narrator ? 'narration' : b.kind === 'narration' || b.kind === 'sign' ? 'thought' : b.kind;
+  const own = by === 'google' ? toneOf(chapter.title, b) : undefined;
+  const acting = actingOf({ tags: line?.tags, force: line?.force, kind, text: b.translation }, own);
+  return by === 'google' || by === 'device' ? acting : { ...acting, pitch: 1, pace: 1, gain: Math.sqrt(acting.gain) };
+}
+
 /** A line said by Google's voice of its speaker (the hero's, the women's, the men's), at the pace of its tone (made once, then kept). */
 export async function googleLine(chapter: Chapter, page: Page, b: Bubble, asked: Asked = {}): Promise<LineAudio> {
   const voice = googleVoiceOf(chapter.title, b);
-  const text = spokenText(b.translation, chapter.targetLang, chapter.title);
+  const text = actedText(spokenText(b.translation, chapter.targetLang, chapter.title), page.direction?.lines[b.id]?.tags);
   // At its own pace whatever the reading speed (given as it is played): another
   // speed had every line of the chapter made, and counted, once more.
-  const pace = paceOf(page.direction?.lines[b.id]?.tags, 1);
+  const { pace } = actingFor(chapter, page, b, 'google');
   const key = `line:${hashKey(`google|${voice}|${chapter.targetLang}|${pace}|${text}`)}`;
   return { key, bytes: await kept(key, 'line', lanes.google, () => googleSpeech(text, voice, chapter.targetLang, pace), asked) };
 }

@@ -1085,7 +1085,7 @@ function CastDialog({
               title={t('reader.voice.cast.gender')}
               onClick={() => {
                 const next = m.gender === 'female' ? 'male' : m.gender === 'male' ? undefined : 'female';
-                updateMember(chapter.title, m.key, { gender: next, voice: undefined, pitch: undefined });
+                updateMember(chapter.title, m.key, { gender: next, told: next !== undefined, voice: undefined, pitch: undefined });
                 refresh();
               }}
             >

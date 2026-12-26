@@ -80,7 +80,7 @@ export function MagpieCast({ chapter, onClose, onPause }: { chapter: Chapter; on
                 title={t('reader.voice.cast.gender')}
                 onClick={() => {
                   const next = m.gender === 'female' ? 'male' : m.gender === 'male' ? undefined : 'female';
-                  updateMember(chapter.title, m.key, { gender: next, magpie: m.magpie?.chosen ? m.magpie : undefined }, m.label);
+                  updateMember(chapter.title, m.key, { gender: next, told: next !== undefined, magpie: m.magpie?.chosen ? m.magpie : undefined }, m.label);
                   refresh();
                 }}
               >

@@ -5,7 +5,7 @@
  * character is kept in the series' cast (cast.ts).
  */
 import { NARRATOR, castOf, roleOf, updateMember } from './cast';
-import { spelledOut, withSays, writtenOut } from './pronounce';
+import { asSpoken, calmCapitals, heldSays, spelledOut, withSays, writtenOut } from './pronounce';
 import { withoutSites } from './text';
 import type { Bubble } from './types';
 
@@ -174,12 +174,17 @@ export function prosody(text: string, kind: Bubble['kind'], pick: Pick): Pick {
  * ("<LANCE FRÉNÉTIQUE>", said "inférieur à" otherwise) and of the game's
  * windows ("[NIV. 250]", taken for an acting note by ElevenLabs), a footnote's star,
  * a tilde, a site's address lettered over the bubble. The short forms of
- * games are written out in `lang`, and the words of the reader's list for the
- * series of `title` are said as they asked (pronounce.ts). Hearts, stars,
- * notes and arrows go too: they were said by their name ("cœur noir").
+ * games, the stutters and the cries are written as they are said in `lang`,
+ * and the names of the series of `title` too, the reader's own list first
+ * (pronounce.ts). Hearts, stars, notes and arrows go too: they were said by
+ * their name ("cœur noir").
  */
 export function spokenText(text: string, lang = '', title?: string): string {
-  let t = withoutSites(text)
+  const plain = withoutSites(text);
+  const said = plain.replace(/[^\p{L}]/gu, '');
+  const capitals = said.length > 1 && said === said.toLocaleUpperCase();
+  const own = heldSays(plain, title);
+  let t = own.text
     .replace(/[*~※•·‣▪]/g, '')
     .replace(/(?!°)[\p{So}\p{Sk}\u2190-\u21ff\ufe0f\u200d]/gu, ' ')
     .replace(/[\]】}|]\s*(?=[\p{L}\p{N}])/gu, ', ')
@@ -187,16 +192,15 @@ export function spokenText(text: string, lang = '', title?: string): string {
     .replace(/(?:\s*,)+/g, ',')
     .replace(/\s+/g, ' ')
     .trim();
-  const letters = t.replace(/[^\p{L}]/gu, '');
-  const capitals = letters.length > 1 && letters === letters.toLocaleUpperCase();
   if (lang) t = writtenOut(t, lang);
   if (capitals) {
     t = t.toLocaleLowerCase().replace(/(^|[.!?…]\s+)(\p{L})/gu, (_, a: string, b: string) => a + b.toLocaleUpperCase());
     // "i" alone is "I" in English.
     t = t.replace(/\bi\b/g, 'I');
     t = spelledOut(t);
-  }
-  return withSays(t, title);
+  } else if (lang) t = calmCapitals(t);
+  if (lang) t = asSpoken(t, lang);
+  return own.back(withSays(t, title, lang)).trim();
 }
 
 /**
