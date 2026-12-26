@@ -77,18 +77,16 @@ const WORDS = ['HOW LONG HAS IT BEEN', 'SINCE WE LAST MET BY', 'THE RIVER, MY FR
 const closest = (l: Look) => FACE_IDS[l.faces!.indexOf(Math.max(...l.faces!))];
 
 describe('how the original lettering looks', () => {
-  it('is told letter by letter: its face, its height, its width, its lines', () => {
-    for (const id of ['comic', 'serif', 'typed', 'heavy', 'sans'] as const) {
-      const look = measured(id, WORDS);
-      expect(closest(look), id).toBe(id);
-      expect(Math.abs(look.cap - 24), id).toBeLessThan(2);
-      const own = SIZES[id][SIZES[id].length - 1];
-      expect(Math.abs(look.wide! / own.wide - 1), id).toBeLessThan(0.12);
-      expect(Math.abs(look.ink! / own.ink - 1), id).toBeLessThan(0.25);
-      expect(Math.abs(look.lead! - 1.6), id).toBeLessThan(0.08);
-      expect(look.rows).toBe(3);
-      expect(look.caps).toBe(true);
-    }
+  it.each(['comic', 'serif', 'typed', 'heavy', 'sans'] as const)('is told letter by letter: its face, its height, its width, its lines (%s)', (id) => {
+    const look = measured(id, WORDS);
+    expect(closest(look)).toBe(id);
+    expect(Math.abs(look.cap - 24)).toBeLessThan(2);
+    const own = SIZES[id][SIZES[id].length - 1];
+    expect(Math.abs(look.wide! / own.wide - 1)).toBeLessThan(0.12);
+    expect(Math.abs(look.ink! / own.ink - 1)).toBeLessThan(0.25);
+    expect(Math.abs(look.lead! - 1.6)).toBeLessThan(0.08);
+    expect(look.rows).toBe(3);
+    expect(look.caps).toBe(true);
   });
 
   it('tells narrow letters from wide ones, light ones from heavy ones', () => {

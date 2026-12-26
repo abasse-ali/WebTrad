@@ -18,5 +18,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // The Mac that builds the app is several times slower than a computer: a test that reads pictures can take 10 s there.
+    testTimeout: 60_000,
   },
 });
