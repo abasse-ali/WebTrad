@@ -191,6 +191,12 @@ export function linesBefore(prev: Page | undefined, layout?: Chapter['layout']):
   return linesSaid(prev ? readable(prev.bubbles, layout).slice(-6) : []);
 }
 
+/** Keeps what the reader says of a bubble (who says it): on its page as it is now. */
+export async function tellWho(page: Page, id: string, to: Partial<Bubble>): Promise<void> {
+  const fresh = (await getPage(page.id)) ?? page;
+  await patchPage(page.id, { bubbles: fresh.bubbles.map((b) => (b.id === id ? { ...b, ...to } : b)) });
+}
+
 /** Lines with who said them, as they are told to the AI. */
 export function linesSaid(items: Bubble[]): string | undefined {
   if (items.length === 0) return undefined;

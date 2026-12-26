@@ -395,8 +395,9 @@ export function rememberVoices(title: string, said: { label: string; voice?: str
  * Two labels of one character (`older`, a description given before the story
  * named them; `name`, what they are called now): the older one points at the
  * name, which keeps the voices given under it unless it had its own.
+ * `told`: by the reader, who knows better than what keeps two names apart.
  */
-export function sameCharacter(title: string, older: string, name: string): void {
+export function sameCharacter(title: string, older: string, name: string, told = false): void {
   if (isNarrator(older) || isNarrator(name)) return;
   const store = load();
   const series = seriesKeyOf(title);
@@ -409,7 +410,7 @@ export function sameCharacter(title: string, older: string, name: string): void 
   const old = cast[a];
   const now = cast[b] ?? { label: sheetOf(series, name)?.names[0] ?? name, seen: 0 };
   applySheet(series, now);
-  if (apart(series, old, now)) return;
+  if (!told && apart(series, old, now)) return;
   cast[b] = joined(now, old);
   cast[a] = { label: old.label, seen: old.seen, gender: old.gender, sameAs: b };
   save(store);

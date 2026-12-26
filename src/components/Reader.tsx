@@ -988,9 +988,10 @@ export function Reader({ id }: { id: string }) {
         <ReadAloud chapter={chapter} pages={pages} fromStart={fromVoice.current} onClose={() => setVoiceOn(false)} />
       )}
 
-      {draft && selection && (
+      {draft && selection && chapter && (
         <BubbleSheet
           key={draft.id}
+          chapter={chapter}
           draft={draft}
           page={pages?.find((p) => p.id === selection.pageId)}
           layoutOptions={opts}

@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useT } from '../i18n';
-import { NARRATOR, castOf, heroKey, isNarrator, resetVoices, updateMember, type CastMember } from '../lib/cast';
+import { NARRATOR, castOf, heroKey, isNarrator, resetVoices, sameCharacter, updateMember, type CastMember } from '../lib/cast';
 import { elevenKey, googleSample, magpieSample, sampleAudio, voiceOf } from '../lib/dub';
 import { CHIRP_VOICES, googleKey, roleVoice, type VoiceRole } from '../lib/google';
 import { SPEAKER_GENDER, nvidiaKey } from '../lib/magpie';
-import { googleVoiceOf, nativeSpeakers, naturalVoices } from '../lib/mix';
+import { googleVoiceOf, groupOf, nativeSpeakers, naturalVoices } from '../lib/mix';
 import { getSettings, updateSettings } from '../lib/settings';
 import { ownReference, setVoiceReference, sheetReference } from '../lib/sheets';
 import { decode, playEffect, unlockStage } from '../lib/stage';
@@ -13,6 +13,7 @@ import { loadVoices, speak, stopSpeaking, voicesFor, type VoiceInfo } from '../l
 import { initial } from './Cover';
 import { VoicePicker } from './ElevenCast';
 import { Icon } from './Icon';
+import { SaidLine, type SaidNow } from './SaidBy';
 import { Sheet } from './Sheet';
 
 type Member = CastMember & { key: string };
@@ -30,7 +31,7 @@ const ROLES: VoiceRole[] = ['hero', 'women', 'men'];
  * The reference of the series' voices ("the anime, season 1") is told to the
  * AI when it describes how new characters sound.
  */
-export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClose: () => void; onPause: () => void }) {
+export function MixCast({ chapter, said, onClose, onPause }: { chapter: Chapter; said?: SaidNow; onClose: () => void; onPause: () => void }) {
   const t = useT();
   const [cast, setCast] = useState<Member[]>(() => castOf(chapter.title));
   const [device, setDevice] = useState<VoiceInfo[]>([]);
@@ -45,6 +46,8 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
   const hasGoogle = googleKey() !== '' && getSettings().voiceEngine === 'mix';
   // Settings changed here (the voices of the roles): shown again.
   const [, setRolesShown] = useState(0);
+  /** The one this character turns out to be. */
+  const [same, setSame] = useState('');
 
   useEffect(() => {
     onPause();
@@ -66,7 +69,7 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
   /** Google's voice of a character when it is their group's (not one chosen for them). */
   const groupVoice = (m: Member): string | undefined =>
     hasGoogle && m.key !== NARRATOR && !m.picked ? googleVoiceOf(chapter.title, { speaker: m.label, gender: m.gender, kind: 'dialogue' }) : undefined;
-  const roleName = (m: Member) => t(m.key === hero ? 'mix.role.hero' : m.gender === 'female' ? 'mix.role.women' : 'mix.role.men');
+  const roleName = (m: Member) => t(`mix.role.${groupOf(chapter.title, { key: m.key, narrator: false, unknown: false, gender: m.gender }, m)}`);
   const sourceOf = (m: Member): string => {
     const group = groupVoice(m);
     if (group) return `Google · ${group} (${roleName(m)})`;
@@ -149,6 +152,16 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
           </button>
         }
       >
+        {said && (
+          <SaidLine
+            chapter={chapter}
+            bubble={said.bubble}
+            onChange={(to) => {
+              said.onChange(to);
+              refresh();
+            }}
+          />
+        )}
         <label className="field">
           <span>{t('mix.ref')}</span>
           <input
@@ -231,6 +244,20 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
               })}
             </ul>
             <p className="muted small">{t('mix.roles.hint')}</p>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={getSettings().voiceTones !== false}
+                onChange={(e) => {
+                  updateSettings({ voiceTones: e.target.checked });
+                  setRolesShown((n) => n + 1);
+                }}
+              />
+              <span>
+                {t('mix.tones')}
+                <small className="block muted">{t('mix.tones.hint')}</small>
+              </span>
+            </label>
           </>
         ) : (
           <p className="muted small">{t('mix.roles.noKey')}</p>
@@ -268,7 +295,13 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
                   {m.picked ? ` · ${t('mix.picked')}` : ''}
                 </span>
                 <span className="eleven-actions">
-                  <button className="btn small" onClick={() => setPicking(m)}>
+                  <button
+                    className="btn small"
+                    onClick={() => {
+                      setSame('');
+                      setPicking(m);
+                    }}
+                  >
                     {t('eleven.change')}
                   </button>
                   <button
@@ -292,6 +325,36 @@ export function MixCast({ chapter, onClose, onPause }: { chapter: Chapter; onClo
 
       {picking && !elevenOpen && (
         <Sheet title={t('eleven.pick.title', { name: nameOf(picking) })} subtitle={picking.voiceDesc} onClose={() => setPicking(null)}>
+            {picking.key !== NARRATOR && members.length > 2 && (
+              <div className="field">
+                <span>{t('mix.same')}</span>
+                <div className="same-as">
+                  <select value={same} aria-label={t('mix.same')} onChange={(e) => setSame(e.target.value)}>
+                    <option value="">{t('mix.same.none')}</option>
+                    {members
+                      .filter((m) => m.key !== NARRATOR && m.key !== picking.key)
+                      .map((m) => (
+                        <option key={m.key} value={m.key}>
+                          {m.label}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    className="btn primary"
+                    disabled={!same}
+                    onClick={() => {
+                      const to = members.find((m) => m.key === same);
+                      if (to) sameCharacter(chapter.title, picking.label, to.label, true);
+                      setPicking(null);
+                      refresh();
+                    }}
+                  >
+                    {t('mix.same.do')}
+                  </button>
+                </div>
+                <small className="muted">{t('mix.same.hint')}</small>
+              </div>
+            )}
             {googleKey() !== '' && (
               <>
                 <h3>{t('mix.pick.google')}</h3>

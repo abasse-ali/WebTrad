@@ -118,10 +118,15 @@ describe('pages told by their texts to an AI that reads no image', () => {
 
   it('a long page is told part by part, from the text it is read from', async () => {
     const p = page('p1', Array.from({ length: 26 }, (_, i) => (i % 2 ? `Oui, ${i}.` : `Rex, ${i} ?`)));
-    const parts: number[] = [];
-    const out = await ensureDirection(p, chapter, undefined, { soon: true, from: p.bubbles[10].id, onPart: (x) => parts.push(x.bubbles.filter((b) => b.speaker).length) });
+    const parts: Page[] = [];
+    const out = await ensureDirection(p, chapter, undefined, { soon: true, from: p.bubbles[10].id, onPart: (x) => parts.push(x) });
     expect(asked[0].text).toContain('1. Oui, 9.');
-    expect(parts[0]).toBe(6);
+    // What is known of it is told, and nothing else; none of it is kept.
+    expect(parts[0].bubbles.filter((b) => b.speaker)).toHaveLength(6);
+    expect(parts[0].direction?.partial).toBe(true);
+    expect(Object.keys(parts[0].direction!.lines)).toEqual(p.bubbles.slice(9, 15).map((b) => b.id));
+    expect(saved.get('p1')!.direction!.partial).toBeUndefined();
+    expect(Object.keys(out.direction!.lines)).toHaveLength(26);
     expect(out.bubbles.every((b) => b.speaker)).toBe(true);
     expect(out.bubbles.filter((b) => b.speaker === 'Mira')).toHaveLength(13);
   });

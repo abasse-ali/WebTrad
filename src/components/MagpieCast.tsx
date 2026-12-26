@@ -7,12 +7,13 @@ import { decode, playEffect, unlockStage } from '../lib/stage';
 import type { Chapter } from '../lib/types';
 import { initial } from './Cover';
 import { Icon } from './Icon';
+import { SaidLine, type SaidNow } from './SaidBy';
 import { Sheet } from './Sheet';
 
 type Member = CastMember & { key: string };
 
 /** The characters of the series and their NVIDIA voices: each can be given another one, and heard. */
-export function MagpieCast({ chapter, onClose, onPause }: { chapter: Chapter; onClose: () => void; onPause: () => void }) {
+export function MagpieCast({ chapter, said, onClose, onPause }: { chapter: Chapter; said?: SaidNow; onClose: () => void; onPause: () => void }) {
   const t = useT();
   const [cast, setCast] = useState<Member[]>(() => castOf(chapter.title));
   const [speakers, setSpeakers] = useState<MagpieVoices>({});
@@ -65,6 +66,16 @@ export function MagpieCast({ chapter, onClose, onPause }: { chapter: Chapter; on
         </button>
       }
     >
+      {said && (
+        <SaidLine
+          chapter={chapter}
+          bubble={said.bubble}
+          onChange={(to) => {
+            said.onChange(to);
+            refresh();
+          }}
+        />
+      )}
       <ul className="cast-list">
         {members.map((m) => (
           <li key={m.key}>

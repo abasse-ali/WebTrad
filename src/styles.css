@@ -3748,6 +3748,62 @@ li + li > .choice::before {
   width: 40px;
 }
 
+/* The names said another way that the app found by itself. */
+.say-auto {
+  list-style: none;
+  margin: 4px 0 18px;
+  padding: 0;
+}
+
+.say-auto li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 48px;
+}
+
+.say-auto li > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.say-auto .icon-btn {
+  width: 40px;
+}
+
+/* The line being said, and who says it. */
+.said-line {
+  margin: 0 0 22px;
+  padding: 15px 16px;
+  border-radius: 20px;
+  background: var(--solid);
+  --field: var(--fill);
+}
+
+.said-line > p {
+  margin: 0 0 13px;
+  font-weight: 600;
+  line-height: 1.38;
+}
+
+.said-line .field {
+  margin: 0;
+}
+
+.said-new {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.same-as {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
 /* The characters and their voices. */
 .cast-list {
   list-style: none;
@@ -3833,6 +3889,10 @@ li + li > .choice::before {
   grid-template-areas:
     'dot name gender'
     'voice voice actions';
+}
+
+.eleven-cast .chip {
+  justify-self: end;
 }
 
 .eleven-voice {
