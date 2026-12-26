@@ -22,34 +22,51 @@ export interface LogEntry {
 
 const KEY = 'webtrad.log.v1';
 const MAX = 2000;
+/**
+ * The last lines are kept apart, this many at most: a translating chapter
+ * logs a lot, and the whole log was written again every second.
+ */
+const TAIL_KEY = 'webtrad.log.tail';
+const TAIL = 150;
 
-function load(): LogEntry[] {
+function stored(key: string): LogEntry[] {
   try {
-    const raw = localStorage.getItem(KEY);
-    const list = raw ? (JSON.parse(raw) as LogEntry[]) : [];
-    return Array.isArray(list) ? list.slice(-MAX) : [];
+    const list = JSON.parse(localStorage.getItem(key) ?? '[]') as LogEntry[];
+    return Array.isArray(list) ? list : [];
   } catch {
     return [];
   }
 }
 
-let entries: LogEntry[] = typeof localStorage === 'undefined' ? [] : load();
-let snapshot: readonly LogEntry[] = entries.slice();
+let entries: LogEntry[] = typeof localStorage === 'undefined' ? [] : [...stored(KEY), ...stored(TAIL_KEY)].slice(-MAX);
+/** The lines not in the main part yet. */
+let tail: LogEntry[] = typeof localStorage === 'undefined' ? [] : stored(TAIL_KEY);
+/** The log as the screen that shows it sees it: made again only when it looks. */
+let snapshot: readonly LogEntry[] | null = null;
 const listeners = new Set<() => void>();
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
+function write(): void {
+  if (tail.length <= TAIL) return localStorage.setItem(TAIL_KEY, JSON.stringify(tail));
+  localStorage.setItem(KEY, JSON.stringify(entries));
+  localStorage.removeItem(TAIL_KEY);
+  tail = [];
+}
+
 function save(): void {
   if (saveTimer) return;
-  // Written at most once a second: a translating chapter logs a lot.
+  // At most once a second.
   saveTimer = setTimeout(() => {
     saveTimer = null;
     try {
-      localStorage.setItem(KEY, JSON.stringify(entries));
+      write();
     } catch {
       // Storage full: keep the most recent half.
       entries = entries.slice(-Math.floor(MAX / 2));
       try {
         localStorage.setItem(KEY, JSON.stringify(entries));
+        localStorage.removeItem(TAIL_KEY);
+        tail = [];
       } catch {
         /* the log lives in memory only */
       }
@@ -90,9 +107,12 @@ export function log(...line: LogLine): void {
 }
 
 export function writeLog(level: LogLevel, cat: LogCategory, msg: string, data?: LogEntry['data']): void {
-  entries.push({ t: Date.now(), level, cat, msg: redact(msg).slice(0, 500), data: clean(data) });
-  if (entries.length > MAX) entries = entries.slice(-MAX);
-  snapshot = entries.slice();
+  const entry: LogEntry = { t: Date.now(), level, cat, msg: redact(msg).slice(0, 500), data: clean(data) };
+  entries.push(entry);
+  tail.push(entry);
+  // (Shortened a good bit at a time.)
+  if (entries.length > MAX * 1.1) entries = entries.slice(-MAX);
+  snapshot = null;
   listeners.forEach((l) => l());
   save();
 }
@@ -103,10 +123,12 @@ export const logError = (cat: LogCategory, msg: string, data?: LogEntry['data'])
 
 export function clearLog(): void {
   entries = [];
-  snapshot = [];
+  tail = [];
+  snapshot = null;
   listeners.forEach((l) => l());
   try {
     localStorage.removeItem(KEY);
+    localStorage.removeItem(TAIL_KEY);
   } catch {
     /* ignore */
   }
@@ -118,7 +140,7 @@ export function useLog(): readonly LogEntry[] {
       listeners.add(l);
       return () => listeners.delete(l);
     },
-    () => snapshot,
+    () => (snapshot ??= entries.slice(-MAX)),
   );
 }
 

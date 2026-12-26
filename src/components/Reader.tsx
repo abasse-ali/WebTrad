@@ -588,7 +588,8 @@ export function Reader({ id }: { id: string }) {
     quick && !quick.error ? t('reader.now.import') : null,
   ].filter((x) => x !== null);
   if (downloading) doing.push(doing.length > 0 ? `↓ ${downloading.chapter ?? '…'}` : t('reader.now.download', { n: downloading.chapter ?? '…' }));
-  const hasNote = editing || (Boolean(column) && !running && (pending > 0 || chapter?.raw === true || report !== undefined));
+  // (A chapter downloaded ahead is about to be translated: nothing to propose.)
+  const hasNote = editing || (Boolean(column) && !running && !chapter?.deferred && (pending > 0 || chapter?.raw === true || report !== undefined));
   // What went wrong is said even with the bars away.
   const failure = report && /stopped|failed/.test(report.key) ? t(report.key, report.vars) : null;
   useEffect(() => {

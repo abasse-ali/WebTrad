@@ -2881,6 +2881,13 @@ li + li > .choice::before {
   border-radius: 22px;
   font-size: 0.87rem;
   text-align: center;
+  transition: opacity 0.2s ease;
+}
+
+/* (Hung lower than the bar: moved up with it, the end of it stayed on the page being read.) */
+.reader-top.hidden:not(:has(:focus-visible)) .reader-note {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .reader-note:has(> .btn:only-child) {
