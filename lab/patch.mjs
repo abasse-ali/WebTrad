@@ -10,5 +10,6 @@ writeFileSync(p, s);
 const q = 'src/lib/ocr.ts';
 let o = readFileSync(q, 'utf8');
 const say = (a, b) => { if (!o.includes(a)) throw new Error('absent : ' + a); o = o.replace(a, b); };
-say('    const res = await recognizeBlock(cutOut(px, map, seen, t, shown), lang, false, minConfidence, 1, 0, 0, true);\n', "    const res = await recognizeBlock(cutOut(px, map, seen, t, shown), lang, false, minConfidence, 1, 0, 0, true);\n    console.log('DBG lu', [t.x, t.y, t.w, t.h].map(Math.round).join(','), t.marks + 'm', 'h' + Math.round(t.letter), shown, Math.round(res?.confidence ?? 0), JSON.stringify(res?.text ?? ''), 'avant', JSON.stringify(was.map((w) => w.text)));\n");
+say('    const raw = await read(t, shown);\n', "    const raw = await read(t, shown);\n    console.log('DBG lu', [t.x, t.y, t.w, t.h].map(Math.round).join(','), t.marks + 'm', 'h' + Math.round(t.letter), shown, Math.round(raw?.confidence ?? 0), JSON.stringify(raw?.text ?? ''), 'avant', JSON.stringify(was.map((w) => w.text)));\n");
+say('    const res = raw && (await mended(raw));\n', "    const res = raw && (await mended(raw));\n    if (res !== raw) console.log('DBG repris', JSON.stringify(raw?.text), '->', JSON.stringify(res?.text));\n");
 writeFileSync(q, o);

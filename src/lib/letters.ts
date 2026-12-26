@@ -10,6 +10,7 @@
  */
 import { heal } from './heal';
 import type { BubbleRegion, Pixels } from './imageproc';
+import type { LetterMap } from './nets';
 import type { Box } from './text';
 
 export type RGB = [number, number, number];
@@ -555,7 +556,7 @@ function bestReading(px: Pixels, area: Box, asked: Wanted): Reading | null {
     // Among what the network takes for lettering only: nothing of the drawing
     // is left to be taken for letters, whatever its colour.
     const { letters, all } = px.marks;
-    const ours = (i: number) => all[i >> 2] > LETTERING;
+    const ours = (i: number) => all[i >> 2] > FAINT;
     let n = 0;
     for (let r = inner.y; r < inner.y + inner.h; r++) for (let c = inner.x; c < inner.x + inner.w; c++) if (all[r * W + c] > LETTERING) n++;
     if (n > inner.w * inner.h * 0.03) {
@@ -1263,7 +1264,7 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
   }
   if (shade) sweep(mask, w, h, shade);
   const far = distances(mask, w, h);
-  const cover = coverOf(px, area, far, reach, height);
+  const cover = coverOf(px, area, far, reach, height, lines, color, outline?.color ?? near);
   const onPage = (b: Box): Box => ({ x: b.x + area.x, y: b.y + area.y, w: b.w, h: b.h });
   // The tilt all the lines agree on.
   const long = lines.filter((l) => l.count >= 4 && l.box.w >= height * 3);
@@ -1302,47 +1303,142 @@ function describe(px: Pixels, area: Box, reading: Reading, asked: Wanted): Lette
 
 /** From how sure the network is that a pixel was drawn with letters it is taken for it (of 255). */
 const LETTERING = 100;
+/** …and from how sure it may be, when it is of their colour. */
+const FAINT = 40;
 
 /**
  * How far each pixel is from what goes away with the letters. Their outline,
  * their shadow and their glow are what the network sees drawn with them; when
- * it does not see this text, all that is within `reach` of its letters.
+ * it does not see this text, or takes what is behind it for lettering too (the
+ * dots of a tone), all that is within `reach` of its letters.
  */
-function coverOf(px: Pixels, area: Box, far: Uint8Array, reach: number, height: number): Uint8Array {
+function coverOf(px: Pixels, area: Box, far: Uint8Array, reach: number, height: number, lines: readonly Line[], color: RGB, rim: RGB): Uint8Array {
+  const seen = px.marks && seenAround(px, px.marks, area, far, height, lines, color, rim);
+  if (seen) return seen;
+  const out = new Uint8Array(area.w * area.h);
+  for (let p = 0; p < out.length; p++) out[p] = Math.max(0, far[p] - reach);
+  return out;
+}
+
+/** The same from what the network sees, null when it cannot be trusted there. `own`: how far each pixel is from the letters read. */
+function seenAround(px: Pixels, seen: LetterMap, area: Box, own: Uint8Array, height: number, lines: readonly Line[], color: RGB, rim: RGB): Uint8Array | null {
   const { w, h } = area;
-  const out = new Uint8Array(w * h);
-  const all = px.marks?.all;
-  if (all) {
-    const near = Math.max(reach + 2, Math.round(height * 1.3));
-    const on = new Uint8Array(w * h);
-    let letters = 0;
-    let seen = 0;
-    for (let y = 0, p = 0; y < h; y++)
-      for (let x = 0, q = (area.y + y) * px.width + area.x; x < w; x++, p++, q++) {
-        const is = all[q] > LETTERING;
-        if (far[p] === 0) {
-          letters++;
-          if (is) seen++;
-          on[p] = 1;
-        } else if (is && far[p] <= near) on[p] = 1;
-      }
-    if (seen >= letters * 0.7) {
-      // What is joined to the letters, and the dots and accents right beside
-      // them: not a sound drawn close by.
-      const { marks, ids } = marksOf(on, w, h);
-      const least = new Uint8Array(marks.length + 1).fill(255);
-      for (let p = 0; p < on.length; p++) if (on[p] && far[p] < least[ids[p]]) least[ids[p]] = far[p];
-      const ours = new Uint8Array(marks.length + 1);
-      for (const m of marks) ours[m.id] = least[m.id] === 0 || (m.w <= height && m.h <= height && least[m.id] <= height * 0.6) ? 1 : 0;
-      for (let p = 0; p < on.length; p++) on[p] = ours[ids[p]];
-      const from = distances(on, w, h);
-      // (Their soft edges, and what the compression of the picture spread.)
-      const edge = height >= 12 ? 2 : 1;
-      for (let p = 0; p < out.length; p++) out[p] = Math.max(0, from[p] - edge);
-      return out;
+  const strokes = new Uint8Array(w * h);
+  const sure = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const from = (area.y + y) * px.width + area.x;
+    strokes.set(seen.letters.subarray(from, from + w), y * w);
+    sure.set(seen.all.subarray(from, from + w), y * w);
+  }
+  let count = 0;
+  let met = 0;
+  const rest = new Uint8Array(w * h);
+  for (let p = 0; p < own.length; p++) {
+    if (own[p] === 0) {
+      count++;
+      if (sure[p] > LETTERING) met++;
+    } else if (own[p] > 1 && own[p] <= height * 2 && strokes[p] > 128) rest[p] = 1;
+  }
+  if (met < count * 0.7) return null;
+  // More strokes than the letters read. Beside their lines and of their colour
+  // they are of this text: a bracket, a dot, one joined to the drawing. The
+  // others are lines of the drawing (a mouth, speed lines), and what is around
+  // those is no outline of the letters.
+  const { marks, ids } = marksOf(rest, w, h);
+  const least = new Uint8Array(marks.length + 1).fill(255);
+  const deep = new Uint8Array(marks.length + 1);
+  const like = new Int32Array(marks.length + 1);
+  // (A thin stroke is mostly soft edge: between their colour and what is around.)
+  const way = [0, 1, 2].map((k) => rim[k] - color[k]);
+  const long = Math.max(1, way.reduce((a, v) => a + v * v, 0));
+  const isLike = (i: number) => {
+    const t = Math.max(0, Math.min(1, way.reduce((a, v, k) => a + (px.data[i + k] - color[k]) * v, 0) / long));
+    return apart(px.data, i, color) < 110 || (t < 0.7 && way.reduce((a, v, k) => a + Math.abs(px.data[i + k] - color[k] - t * v), 0) < 60);
+  };
+  for (let y = 0, p = 0; y < h; y++)
+    for (let x = 0; x < w; x++, p++) {
+      const id = ids[p];
+      if (!id) continue;
+      least[id] = Math.min(least[id], own[p]);
+      deep[id] = Math.max(deep[id], own[p]);
+      if (isLike(((area.y + y) * px.width + area.x + x) * 4)) like[id]++;
+    }
+  const mask = new Uint8Array(w * h);
+  const drawn = new Uint8Array(w * h);
+  const kind = new Uint8Array(marks.length + 1);
+  const rows = lines.map(({ box, slope }) => ({ box: { ...box }, middle: (x: number) => box.y + box.h / 2 + slope * (x - box.x - box.w / 2) }));
+  const isSmall = (m: Mark) => Math.max(m.w, m.h) <= height * 0.45;
+  const rowOf = (m: Mark) => {
+    const x = m.x + m.w / 2;
+    const y = m.y + m.h / 2;
+    return rows.find(
+      ({ box, middle }) =>
+        m.x < box.x + box.w + height * 0.9 && m.x + m.w > box.x - height * 0.9 && ((y > box.y - height * 0.3 && y < box.y + box.h + height * 0.3) || Math.abs(y - middle(x)) < height * 0.7),
+    );
+  };
+  // (One after the other: the bracket is beside the letter that was missed.)
+  for (let more = true; more; ) {
+    more = false;
+    for (const m of marks) {
+      if (kind[m.id] || like[m.id] < m.n * 0.5 || m.h > height * 2.3) continue;
+      const row = rowOf(m);
+      if (!row && !(isSmall(m) && least[m.id] <= height * 0.7)) continue;
+      kind[m.id] = 1;
+      if (!row) continue;
+      const end = Math.max(row.box.x + row.box.w, m.x + m.w);
+      row.box.x = Math.min(row.box.x, m.x);
+      row.box.w = end - row.box.x;
+      more = true;
     }
   }
-  for (let p = 0; p < out.length; p++) out[p] = Math.max(0, far[p] - reach);
+  for (const m of marks) if (!kind[m.id] && ((deep[m.id] > 2 && m.n > 5 && like[m.id] < m.n * 0.25) || (deep[m.id] > 4 && !rowOf(m) && !isSmall(m)))) kind[m.id] = 2;
+  for (let p = 0; p < mask.length; p++) {
+    if (own[p] === 0 || kind[ids[p]] === 1) mask[p] = 1;
+    else if (kind[ids[p]] === 2) drawn[p] = 1;
+  }
+  const far = distances(mask, w, h);
+  const other = kind.includes(2) ? distances(drawn, w, h) : null;
+  // How far their outline goes: to where little of what is that far from them
+  // is seen as drawn with them.
+  const most = Math.min(200, Math.max(10, Math.round(height * 1.4)));
+  const all = new Int32Array(most + 1);
+  const with_ = new Int32Array(most + 1);
+  const on = new Uint8Array(w * h);
+  for (let p = 0; p < on.length; p++) {
+    const d = far[p];
+    if (d > most) continue;
+    all[d]++;
+    if (d > 0 && (sure[p] <= LETTERING || (other && (other[p] === 0 || (d > 2 && other[p] <= d))))) continue;
+    with_[d]++;
+    on[p] = 1;
+  }
+  const share = (d: number) => with_[d] / Math.max(1, all[d]);
+  let whole = 0;
+  while (whole < most && share(whole + 1) >= 0.9) whole++;
+  let end = whole;
+  while (end < most && share(end + 1) >= 0.2) end++;
+  if (end >= most * 0.9) return null;
+  end = Math.max(2, end + 1);
+  for (let p = 0; p < on.length; p++) {
+    if (far[p] > end) on[p] = 0;
+    else if (far[p] <= whole) on[p] = 1;
+  }
+  // (Joined to the letters: not a sound drawn close by.)
+  const parts = marksOf(on, w, h);
+  const near = new Uint8Array(parts.marks.length + 1).fill(255);
+  for (let p = 0; p < on.length; p++) if (on[p]) near[parts.ids[p]] = Math.min(near[parts.ids[p]], far[p]);
+  for (let p = 0; p < on.length; p++) if (on[p] && near[parts.ids[p]] > 0) on[p] = 0;
+  // What they close in is of them too.
+  const free = new Uint8Array(w * h);
+  for (let p = 0; p < on.length; p++) free[p] = on[p] ? 0 : 1;
+  const holes = marksOf(free, w, h);
+  const wide = new Uint8Array(holes.marks.length + 1);
+  for (let p = 0; p < on.length; p++) if (free[p]) wide[holes.ids[p]] = Math.max(wide[holes.ids[p]], far[p]);
+  const closed = new Set(holes.marks.filter((m) => !m.cut && wide[m.id] <= end).map((m) => m.id));
+  for (let p = 0; p < on.length; p++) if (free[p] && closed.has(holes.ids[p])) on[p] = 1;
+  // (Their soft edges, and what the compression of the picture spread.)
+  const out = distances(on, w, h);
+  for (let p = 0; p < out.length; p++) if (out[p]) out[p]--;
   return out;
 }
 

@@ -142,11 +142,13 @@ const footAt = (r: Row, x: number) => r.foot + r.slope * x;
  * does not stand on their line. (A dash is much lower.)
  */
 function withoutStrays(row: Row): Row {
-  if (row.marks.length < 4) return row;
-  const stray = (m: Mark) =>
-    m.w > row.letter * 1.5 && m.h > row.letter * 0.35 && m.h < row.letter * 0.85 && Math.abs(footAt(row, m.x + m.w / 2) + (Math.abs(row.slope) * m.w) / 2 - m.y - m.h) > row.letter * 0.3;
-  const strays = row.marks.filter(stray).length;
-  return strays === 0 || strays > row.marks.length / 3 ? row : rowOf(row.marks.filter((m) => !stray(m)));
+  const { letter } = row;
+  const odd = row.marks.filter((m) => m.w > letter * 1.5 && m.h > letter * 0.35 && m.h < letter * 0.85);
+  if (odd.length === 0 || row.marks.length - odd.length < 3) return row;
+  // (Their line is that of the others: a short one would lean towards them.)
+  const line = rowOf(row.marks.filter((m) => !odd.includes(m)));
+  const strays = odd.filter((m) => Math.abs(footAt(line, m.x + m.w / 2) + (Math.abs(line.slope) * m.w) / 2 - m.y - m.h) > letter * 0.3);
+  return strays.length === 0 ? row : strays.length === odd.length ? line : rowOf(row.marks.filter((m) => !strays.includes(m)));
 }
 
 /** Whether a mark alone on its line is no word of the text whose letters `r` are, drawn apart from one another: wide and low, it is a part of the drawing too. */
@@ -217,20 +219,34 @@ export function textsSeen(map: LetterMap, W: number, H: number): Seen {
       }
   }).map((g) => g.map((i) => rows[i]));
   const out: SeenText[] = [];
-  for (const t of texts) {
+  // Their dots and commas, those of big letters too: a mark alone, or a few
+  // ("…"), far smaller than the letters beside it.
+  const few = texts.filter((t) => t.length === 1 && t[0].marks.length <= 4).map((t) => t[0].marks);
+  const dots = [...small, ...few.flat()].sort((a, b) => a.x - b.x);
+  const among = new Set(few.filter((l) => l.length > 1).flat());
+  const taken = new Set<Mark>();
+  for (const t of texts.sort((a, b) => Math.max(...b.map((r) => r.tall)) - Math.max(...a.map((r) => r.tall)))) {
+    if (t.every((r) => r.marks.every((m) => taken.has(m)))) continue;
     const marks = t.flatMap((r) => r.marks);
     const letter = middle(t.flatMap((r) => r.marks.map(() => r.tall)));
     const long = t.reduce((a, b) => (b.w > a.w ? b : a));
     const box = around(marks);
-    // The dots and commas beside its letters.
-    for (const m of small) {
-      if (m.x + m.w < box.x - letter || m.x > box.x + box.w + letter || m.y + m.h < box.y - letter * 0.4 || m.y > box.y + box.h + letter * 0.4) continue;
-      const near = t.some((r) => {
-        const x = m.x + m.w / 2;
+    const ends = t.map((r) => r.x + r.w);
+    for (const m of dots) {
+      if (taken.has(m) || marks.includes(m) || m.h > letter * 0.5 || m.w > letter * 0.8) continue;
+      // (Not a word in small letters beside big ones.)
+      if (among.has(m) && (Math.max(m.w, m.h) > letter * 0.32 || Math.max(m.w, m.h) > Math.min(m.w, m.h) * 2 || m.n < m.w * m.h * 0.5)) continue;
+      if (m.x + m.w < box.x - letter || m.y + m.h < box.y - letter * 0.4 || m.y > box.y + box.h + letter * 0.4) continue;
+      const x = m.x + m.w / 2;
+      const at = t.findIndex((r, i) => {
         const up = footAt(r, x) - m.y - m.h / 2;
-        return x > r.x - letter * 0.9 && x < r.x + r.w + letter * 0.9 && up > -letter * 0.35 && up < letter * 1.4;
+        return x > r.x - letter * 0.9 && x < ends[i] + letter * 0.9 && up > -letter * 0.35 && up < letter * 1.4;
       });
-      if (near) marks.push(m);
+      if (at < 0) continue;
+      marks.push(m);
+      if (marks.length > 2) taken.add(m);
+      // (The dots of "…", one after the other.)
+      ends[at] = Math.max(ends[at], Math.min(m.x + m.w, t[at].x + t[at].w + letter * 2.5));
     }
     out.push({
       ...around(marks),
@@ -248,6 +264,73 @@ export function textsSeen(map: LetterMap, W: number, H: number): Seen {
 
 /** Whether a text seen is worth reading on its own: not a dot, a comma or a speck of the drawing. */
 export const isWorthReading = (t: SeenText): boolean => (t.marks >= 3 ? t.letter >= 7 : t.marks === 2 && t.letter >= 11 && t.w >= t.letter * 1.1);
+
+/**
+ * The "!" that close a text, by their shape: a narrow stem over a dot. (Tilted
+ * or outlined, the recogniser takes them for letters: "RUNI", "STOP ITA".)
+ * How many they are, and their marks.
+ */
+export function bangsAtEnd({ ids, width }: Seen, map: LetterMap, t: SeenText): { count: number; marks: number[] } {
+  const L = t.letter;
+  const found = { count: 0, marks: [] as number[] };
+  if (L < 14) return found;
+  const [cos, sin] = [Math.cos((t.angle * Math.PI) / 180), Math.sin((t.angle * Math.PI) / 180)];
+  // Its marks seen with their lines level: `v` goes down them, `u` along.
+  const own = new Set(t.which);
+  const pixels = new Map<number, { u: number; v: number; sure: number }[]>();
+  for (let y = t.y; y < t.y + t.h; y++)
+    for (let x = t.x; x < t.x + t.w; x++) {
+      const p = y * width + x;
+      if (!own.has(ids[p])) continue;
+      const list = pixels.get(ids[p]) ?? [];
+      if (list.length === 0) pixels.set(ids[p], list);
+      list.push({ u: x * cos + y * sin, v: y * cos - x * sin, sure: map.letters[p] });
+    }
+  const marks = [...pixels].map(([id, list]) => {
+    let [u0, u1, v0, v1] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const { u, v } of list) {
+      u0 = Math.min(u0, u);
+      u1 = Math.max(u1, u);
+      v0 = Math.min(v0, v);
+      v1 = Math.max(v1, v);
+    }
+    return { id, list, u0, u1, v0, v1 };
+  });
+  const tall = marks.filter((m) => m.v1 - m.v0 > L * 0.5);
+  if (tall.length === 0) return found;
+  const lowest = Math.max(...tall.map((m) => m.v1));
+  const last = tall.filter((m) => m.v1 > lowest - L * 0.85).sort((a, b) => b.u1 - a.u1);
+  for (const m of last) {
+    // How wide it is on each of its rows: a stem is narrow on all of them, leaning or not.
+    const rows = new Map<number, { from: number; to: number; ink: number }>();
+    for (const { u, v, sure } of m.list) {
+      const r = Math.round(v - m.v0);
+      const row = rows.get(r);
+      if (!row) rows.set(r, { from: u, to: u, ink: sure });
+      else {
+        row.from = Math.min(row.from, u);
+        row.to = Math.max(row.to, u);
+        row.ink += sure;
+      }
+    }
+    const all = [...rows].sort((a, b) => a[0] - b[0]).map(([, r]) => r);
+    if (middle(all.map((r) => r.to - r.from + 1)) > L * 0.32 || Math.max(...all.map((r) => r.to - r.from + 1)) > L * 0.42) break;
+    // Its dot: apart under it, or joined to it by a neck.
+    const beside = (d: { u0: number; u1: number }) => Math.abs((d.u0 + d.u1) / 2 - (m.u0 + m.u1) / 2);
+    const under = marks
+      .filter((d) => d !== m && d.v1 - d.v0 < L * 0.45 && d.u1 - d.u0 < L * 0.45 && d.v0 > m.v1 - 1 && d.v1 < m.v1 + L * 0.6 && beside(d) < L * 0.3 && !found.marks.includes(d.id))
+      .sort((a, b) => beside(a) - beside(b))
+      .slice(0, 1);
+    const body = middle(all.slice(0, Math.ceil(all.length * 0.6)).map((r) => r.ink));
+    const low = all.slice(Math.floor(all.length * 0.55), Math.ceil(all.length * 0.92)).map((r) => r.ink);
+    const end = Math.max(...all.slice(Math.floor(all.length * 0.8)).map((r) => r.ink));
+    const neck = Math.min(...low);
+    if (under.length === 0 && !(neck < body * 0.68 && end > neck * 1.25)) break;
+    found.count++;
+    found.marks.push(m.id, ...under.map((d) => d.id));
+  }
+  return found;
+}
 
 /**
  * Whether a shape taken for a bubble is only the thick outline drawn around

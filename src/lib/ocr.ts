@@ -23,7 +23,7 @@ import {
   type Pixels,
 } from './imageproc';
 import { sourceLanguage, type SourceLanguage } from './languages';
-import { isOnlyOutline, isWorthReading, textsSeen, type Seen, type SeenText } from './lettering';
+import { bangsAtEnd, isOnlyOutline, isWorthReading, textsSeen, type Seen, type SeenText } from './lettering';
 import { mapLetters, type LetterMap } from './nets';
 import { recogniseNatively, type OcrResult } from './nativeocr';
 import {
@@ -1020,14 +1020,27 @@ export async function readSeen(px: Pixels, map: LetterMap, seen: Seen, t: SeenTe
   const rules = rulesFor(lang);
   const before = was.map((f) => lettersIn(f.text, rules)).join('');
   const readings: { letters: string; res: RecognizedText }[] = [];
+  const read = (text: SeenText, shown: Shown) => recognizeBlock(cutOut(px, map, seen, text, shown), lang, false, minConfidence, 1, 0, 0, true);
+  // The "!" its marks end with, when the reading ends with no sign at all: it
+  // took them for letters, or left them out. The rest is read without them.
+  const bangs = isLatin(rules) ? bangsAtEnd(seen, map, t) : { count: 0, marks: [] };
+  const closed = (text: string) => bangs.count === 0 || /[!?.…)\]"”»]\s*$/.test(text);
+  let bare: Promise<RecognizedText | null> | undefined;
+  const mended = async (res: RecognizedText): Promise<RecognizedText> => {
+    if (closed(res.text)) return res;
+    const rest = await (bare ??= read({ ...t, which: t.which.filter((id) => !bangs.marks.includes(id)) }, 'plain'));
+    const [all, some] = [lettersIn(res.text, rules), lettersIn(rest?.text ?? '', rules)];
+    return rest && some.length > 0 && all.startsWith(some) && all.length - some.length <= bangs.count * 2 ? { ...rest, text: rest.text.replace(/[^\p{L}\p{N}]+$/u, '') + '!'.repeat(bangs.count) } : res;
+  };
   for (const shown of ['page', 'plain', 'letters'] as const) {
     // (Nothing at all twice over: leaves, windows, a far crowd.)
     if (shown === 'letters' && !before && readings.length === 0) return null;
-    const res = await recognizeBlock(cutOut(px, map, seen, t, shown), lang, false, minConfidence, 1, 0, 0, true);
+    const raw = await read(t, shown);
+    const res = raw && (await mended(raw));
     if (!res || res.vertical || (plausibility(res.text, rules) < 0.75 && !isLikelyLettering(res.text))) continue;
     const letters = lettersIn(res.text, rules);
     if (letters.length < 2) continue;
-    if (before && letters === before) return was.length === 1 ? null : res;
+    if (before && letters === before) return was.length === 1 && closed(was[0].text) ? null : res;
     const same = readings.find((r) => r.letters === letters);
     // (Twice a small part of the text, while the page read whole gave as many
     // signs as there are marks: that one is right.)
