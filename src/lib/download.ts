@@ -64,21 +64,62 @@ interface Slot extends Candidate {
   got?: ImageGot;
 }
 
-/** The width of most pages of a chapter. */
+/** The width of most pages of a chapter; 0 when what has that width would not make one page, put together (a logo, a banner). */
 export function usualWidth(sizes: { width: number; height: number }[]): number {
   const rows = new Map<number, number>();
   for (const s of sizes) if (s.width >= 300) rows.set(s.width, (rows.get(s.width) ?? 0) + s.height);
-  return [...rows].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0;
+  return [...rows].filter(([width, height]) => height >= width * 0.6).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0;
 }
 
+/** Wider than this for its height, an image is a banner or a logo, however big it is (two pages side by side: 1.5). */
+const BANNER = 3;
+
 /**
- * Icons and ads are small. A low image as wide as the other pages is a slice
- * of the strip (websites cut a webtoon anywhere): it was taken for an icon,
- * and a line of dialogue disappeared with it.
+ * Icons and ads are small, banners and logos low. A low image as wide as the
+ * other pages is a slice of the strip (websites cut a webtoon anywhere): it
+ * was taken for an icon, and a line of dialogue disappeared with it.
  */
 export function isPageSize(size: { width: number; height: number }, usual: number): boolean {
   if (size.width < 300 || size.height < LEAST_HEIGHT) return false;
-  return size.height >= 300 || Math.abs(size.width - usual) <= Math.max(2, usual * 0.02);
+  return (size.height >= 300 && size.width <= size.height * BANNER) || Math.abs(size.width - usual) <= Math.max(2, usual * 0.02);
+}
+
+/** The sizes of the pages of a chapter, as its record keeps them. */
+export const sizesOf = ({ sizes = [] }: { sizes?: number[] }) => Array.from({ length: sizes.length >> 1 }, (_, i) => ({ width: sizes[i * 2], height: sizes[i * 2 + 1] }));
+
+/** A chapter that holds what its page showed (the logo of the website, a banner, one page at most): the chapter itself never came. */
+export function isShell(sizes: { width: number; height: number }[]): boolean {
+  const usual = usualWidth(sizes);
+  return sizes.length > 0 && sizes.length < 3 && sizes.some((s) => !isPageSize(s, usual));
+}
+
+/** One or two images are a whole chapter when they make a strip: that many times higher than wide, put together. */
+const STRIP = 4;
+
+/**
+ * Downloads the pages of a chapter. When hardly anything of them is a page
+ * (the logo of the website, one page of a reader that shows them one at a
+ * time) and the page of the website holds another list, that one is the
+ * chapter.
+ */
+export async function downloadFound(candidates: Candidate[], other: Candidate[] | undefined, options: DownloadOptions): Promise<Downloaded> {
+  let first: Downloaded = { images: [], missing: [] };
+  let refused: unknown;
+  try {
+    first = await downloadPages(candidates, options);
+  } catch (err) {
+    // (The pages themselves refused: a logo in their place would be worse than nothing.)
+    if (options.signal?.aborted || !other || other.length <= candidates.length) throw err;
+    refused = err;
+  }
+  if (!other || first.images.length >= 3 || first.images.reduce((sum, i) => sum + i.height! / i.width!, 0) >= STRIP) return first;
+  const second = await downloadPages(other, options).catch((err) => {
+    if (options.signal?.aborted || refused) throw refused ?? err;
+    return first;
+  });
+  if (second.images.length <= first.images.length) return first;
+  logInfo('import', `${first.images.length} page(s) seulement parmi les images affichées : la liste du lecteur du site en donne ${second.images.length}`);
+  return second;
 }
 
 export async function downloadPages(candidates: Candidate[], { proxy, signal, onProgress, further = true, usual = [], waits = WAITS }: DownloadOptions): Promise<Downloaded> {

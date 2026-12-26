@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatBytes, useT, type MessageKey } from '../i18n';
 import { useChapter, useDismiss } from '../hooks';
+import { chapterName } from '../lib/chaptername';
 import { completeChapter, completeOnOpen, forgetMissing, gapsIn, useCompletion } from '../lib/complete';
 import { deleteChapter, getPage, patchChapter, patchPage, uid } from '../lib/db';
 import { downloadBlob, exportChapter, renderPage, safeName, type ExportFormat, type ExportMode } from '../lib/exporter';
@@ -624,10 +625,6 @@ export function Reader({ id }: { id: string }) {
   }
 
   const named = chapter && seriesOf(chapter.title);
-  const nameOf = (c: Chapter) => {
-    const { number } = seriesOf(c.title);
-    return number !== null ? t('library.series.chapter', { number }) : c.title;
-  };
   // Back to the page of the series when the chapter has one, else to the library.
   const seriesKey = named?.key;
   const home = seriesKey && (siblings.previous || siblings.next) ? `/series/${encodeURIComponent(`s:${seriesKey}`)}` : '/';
@@ -645,7 +642,9 @@ export function Reader({ id }: { id: string }) {
     return (
       <div className="page-hole" role="status">
         <strong>{t('missing.here', { n: list.length })}</strong>
-        <span className="muted small">{completion.running ? t('missing.trying') : t('missing.text')}</span>
+        <span className="muted small">
+          {!completion.running ? t('missing.text') : completion.done > 0 ? t('missing.getting', { done: completion.done, total: completion.total }) : t('missing.trying')}
+        </span>
         {interactive && (
           <span className="row gap">
             <button className="btn small primary" disabled={completion.running} onClick={() => void completeChapter(id).catch(() => undefined)}>
@@ -710,7 +709,7 @@ export function Reader({ id }: { id: string }) {
             ) : (
               named && named.key && named.number !== null && <small>{named.name}</small>
             )}
-            <strong>{named && named.key && named.number !== null ? t('library.series.chapter', { number: named.number }) : (chapter?.title ?? '…')}</strong>
+            <strong>{chapter && named?.key ? chapterName(t, chapter.title) : (chapter?.title ?? '…')}</strong>
           </button>
           <div className="glass-group">
             {!editing && (
@@ -873,7 +872,7 @@ export function Reader({ id }: { id: string }) {
                   </span>
                   <span className="stack">
                     <span>{t('reader.end.next')}</span>
-                    <strong>{nameOf(siblings.next)}</strong>
+                    <strong>{chapterName(t, siblings.next.title)}</strong>
                   </span>
                   <span className="play-disc">
                     <Icon name="play" size={24} />

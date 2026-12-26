@@ -853,13 +853,17 @@ final class BrowserViewController: UIViewController, WKNavigationDelegate, WKUID
       [...document.querySelectorAll('a[href]')].find((a) =>
         /(^|[\\s_-])next/i.test(a.className + ' ' + a.id) ||
         /^\\s*(next|suivant|chapitre suivant|next chapter|다음|次|下一)/i.test(a.textContent || ''));
-    const next = nx && /^https?:/.test(nx.href) ? nx.href : '';
+    // (A button that leads to its own page, "#/next/": there is no other chapter.)
+    const next = nx && /^https?:/.test(nx.href) && nx.href.split('#')[0] !== location.href.split('#')[0] ? nx.href : '';
     // A chapter: at least 3 images of one kind that fill the screen (the
     // covers of other series, in a grid, do not), or a strip in one or two
     // very long ones. The number of the server and of the folder may change.
     const kinds = {};
     for (const u of wide) { const f = u.slice(0, u.lastIndexOf('/') + 1).replace(/\\d+/g, '#'); kinds[f] = (kinds[f] || 0) + 1; }
-    const ready = Object.values(kinds).some((n) => n >= 3) || (wide.size > 0 && page.scrollHeight > innerHeight * 12);
+    // The list of the pages, when the reader of the website keeps it in a script: it can show them one at a time.
+    const scripts = [...document.scripts].map((s) => s.textContent || '').filter((t) => /\\.(jpe?g|png|webp|avif)/i.test(t)).join('\\n').slice(0, 2000000);
+    const listed = /(["'])[^"'\\s]+\\.(jpe?g|png|webp|avif)[^"'\\s]*\\1(\\s*,\\s*(["'])[^"'\\s]+\\.(jpe?g|png|webp|avif)[^"'\\s]*\\4){4,}/i.test(scripts);
+    const ready = Object.values(kinds).some((n) => n >= 3) || (wide.size > 0 && (listed || page.scrollHeight > innerHeight * 12));
     // The website's check, in the language of the phone ("Un instant…"): taken
     // for a page without a chapter, it ended the download of a series.
     const blocked = /^(just a moment|attention required|access denied|checking your browser|ddos-guard|un instant|un momento|um momento|einen moment)/i.test(document.title.trim()) ||
@@ -867,8 +871,6 @@ final class BrowserViewController: UIViewController, WKNavigationDelegate, WKUID
     const cv = document.querySelector('meta[property="og:image"],meta[name="twitter:image"]');
     let cover = '';
     try { cover = cv && cv.content ? new URL(cv.content, location.href).href : ''; } catch (e) {}
-    // The list of the pages, when the reader of the website keeps it in a script.
-    const scripts = [...document.scripts].map((s) => s.textContent || '').filter((t) => /\\.(jpe?g|png|webp|avif)/i.test(t)).join('\\n').slice(0, 2000000);
     return JSON.stringify({ images, title: document.title, page: location.href, next, ready, blocked, cover, scripts });
     """
 

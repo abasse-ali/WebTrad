@@ -261,18 +261,24 @@ async function savePagesOnce(pages: Page[]): Promise<void> {
 }
 
 /**
- * Pages put into a chapter: `order` is the whole chapter with them. All in
- * one transaction: a chapter is never left with two pages of the same number.
+ * Pages put into a chapter: `order` is the whole chapter with them, `gone`
+ * the ones they replace. All in one transaction: a chapter is never left
+ * with two pages of the same number.
  */
-export function addPages(chapterId: string, added: Page[], order: string[]): Promise<void> {
-  return again(() => addPagesOnce(chapterId, added, order));
+export function addPages(chapterId: string, added: Page[], order: string[], gone: string[] = []): Promise<void> {
+  return again(() => addPagesOnce(chapterId, added, order, gone));
 }
 
-async function addPagesOnce(chapterId: string, added: Page[], order: string[]): Promise<void> {
+async function addPagesOnce(chapterId: string, added: Page[], order: string[], gone: string[]): Promise<void> {
   const records = await Promise.all(added.map(toStored));
   const database = await db();
   const tx = database.transaction(['chapters', 'pages'], 'readwrite');
   const store = tx.objectStore('pages');
+  let leaving = 0;
+  for (const id of gone) {
+    if ((await store.get(id))?.status === 'done') leaving++;
+    await store.delete(id);
+  }
   for (const r of records) await store.put({ ...r, chapterId, index: Math.max(0, order.indexOf(r.id)) });
   const sizes: number[] = [];
   for (let cursor = await store.index('chapterId').openCursor(chapterId); cursor; cursor = await cursor.continue()) {
@@ -283,10 +289,11 @@ async function addPagesOnce(chapterId: string, added: Page[], order: string[]): 
   const chapter = await tx.objectStore('chapters').get(chapterId);
   if (chapter) {
     const done = added.filter((p) => p.status === 'done').length;
-    const stats = chapter.stats && { ...chapter.stats, total: order.length, done: chapter.stats.done + done };
+    const stats = chapter.stats && { ...chapter.stats, total: order.length, done: Math.max(0, chapter.stats.done - leaving) + done };
     await tx.objectStore('chapters').put({ ...chapter, pageIds: order, sizes, ...(stats ? { stats } : {}) });
   }
   await tx.done;
+  gone.forEach((id) => standing.get(chapterId)?.delete(id));
   added.forEach((p) => stands({ ...p, chapterId }));
   emit(chapterId);
 }

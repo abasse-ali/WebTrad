@@ -2879,9 +2879,15 @@ li + li > .choice::before {
   margin: 0 auto;
   padding: 5px 6px 5px 14px;
   border-radius: 22px;
+  /* (Over a white page and its letters: through thinner glass, neither text could be read.) */
+  background: rgb(44 44 46 / 0.94);
   font-size: 0.87rem;
   text-align: center;
   transition: opacity 0.2s ease;
+}
+
+.reader-note .row {
+  justify-content: center;
 }
 
 /* (Hung lower than the bar: moved up with it, the end of it stayed on the page being read.) */

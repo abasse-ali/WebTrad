@@ -103,4 +103,17 @@ describe('groupBySeries', () => {
     expect(seriesOf('Read Tower of God Chapter 12 Online')).toEqual({ key: 'tower of god', name: 'Tower of God', number: 12 });
     expect(seriesOf('One Shot').name).toBe('One Shot');
   });
+  it('tells the volumes from the chapters', () => {
+    expect(seriesOf('Hero Saga - Volume 3')).toEqual({ key: 'hero saga - volume', name: 'Hero Saga', number: 3, volume: true });
+    for (const title of ['Hero Saga : Tome 3', 'Hero Saga vol. 3', 'Hero Saga T03', 'Hero Saga Volume 3']) expect(seriesOf(title)).toMatchObject({ name: 'Hero Saga', number: 3, volume: true });
+    // Chapters, and names that only look like it.
+    expect(seriesOf('Hero Saga Vol. 3 Chapter 21').volume).toBeUndefined();
+    expect(seriesOf('Hero Saga - Chapitre 21').volume).toBeUndefined();
+    expect(seriesOf('Boost 3')).toEqual({ key: 'boost', name: 'Boost', number: 3 });
+    expect(seriesOf('Volume 3').name).toBe('Volume');
+    // They never mix: volume 2 does not follow chapter 1.
+    const list = [{ id: 'a', title: 'Hero Saga - Chapitre 1' }, { id: 'b', title: 'Hero Saga - Volume 1' }, { id: 'c', title: 'Hero Saga - Volume 2' }];
+    expect(neighbours(list, list[0])).toEqual({ previous: undefined, next: undefined });
+    expect(neighbours(list, list[1]).next).toBe(list[2]);
+  });
 });

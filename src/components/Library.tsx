@@ -5,6 +5,7 @@ import { deleteChapter } from '../lib/db';
 import { forgetResult, lookForNew, newChapter, useFresh } from '../lib/fresh';
 import { cancelChapter, useJobs, type JobState } from '../lib/pipeline';
 import { clearPosition, getLastRead, loadPosition, usePositionChanges, type ReadingPosition } from '../lib/progress';
+import { chapterName } from '../lib/chaptername';
 import { groupBySeries, neighbours, seriesOf, type SeriesGroup } from '../lib/series';
 import { useSettings } from '../lib/settings';
 import { useChapters } from '../lib/shelf';
@@ -235,7 +236,7 @@ export function Library({ onAdd }: { onAdd: (tab: AddTab) => void }) {
           <span className="hero-text">
             <strong>{heroSeries.name}</strong>
             <span>
-              {heroSeries.number !== null ? t('library.series.chapter', { number: heroSeries.number }) : hero.chapter.title}
+              {chapterName(t, hero.chapter.title)}
               {hero.ratio > 0.01 && ` · ${Math.round(hero.ratio * 100)} %`}
             </span>
             {hero.ratio > 0.01 && (
@@ -319,13 +320,14 @@ function SeriesTile({
   const read = items.filter((c) => positions.get(c.id)?.finished).length;
   const pos = positions.get(latest.id);
   const ratio = single ? (pos?.finished ? 1 : (pos?.ratio ?? 0)) : read / items.length;
-  const { number } = seriesOf(latest.title);
+  const { number, volume } = seriesOf(latest.title);
+  const count = (n: number) => t(volume ? 'library.series.count.volume' : 'library.series.count', { count: n });
   const states = items.map((c) => chapterState(c, jobs.get(c.id), positions.get(c.id)));
   const busy = states.find((s) => s.tone === 'busy');
   const wrong = states.find((s) => s.tone === 'error');
   const parts = single
-    ? [number !== null ? t('library.series.chapter', { number }) : t('library.series.count', { count: 1 }), pos?.finished ? t('library.read') : '']
-    : [t('library.series.count', { count: items.length }), read < items.length ? t('library.unread', { n: items.length - read }) : t('library.read')];
+    ? [number !== null ? chapterName(t, latest.title) : count(1), pos?.finished ? t('library.read') : '']
+    : [count(items.length), read < items.length ? t('library.unread', { n: items.length - read }) : t('library.read')];
   return (
     <li className="cover-item">
       <a href={seriesHref(group)} className="cover-link">
