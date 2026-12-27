@@ -2,237 +2,220 @@
  * The colours of a page in black and white, from what the network says of it
  * (smallnets.ts, TintNet). It tells how likely each shade is, place by place,
  * twice as coarsely as the page it is given, and hesitates here and there. A
- * colourist fills what the lines close: the likelihoods are spread as far as
- * the lines let them go, the likeliest shade of each place is taken, then the
- * colours are carried up to the very lines.
+ * colourist fills what the lines close with one colour: the likelihoods are
+ * spread as far as the lines let them go, a hue is drawn by lot among the likely
+ * ones of each place (tinthues.ts, tintluck.ts), then the colours are carried up
+ * to the very lines. (The heavy loops: tools/colour/loops.ts, by tintloops.ts.)
  *
  * What comes out is a layer to multiply the page by: the black lines stay
  * black, the paper of the bubbles stays white, and the drawing is untouched.
  */
-import { SHADES, type Told } from './smallnets';
+import { SHADES, TRAITS, type Told } from './smallnets';
+import { HUES, huesOf, RGB_TABLES, type Hues } from './tinthues';
+import { Desk, EACH, KINDS } from './tintloops';
+import { learned, lotsOf, parted, truesOf, type Known } from './tintluck';
 
-/** How far the likelihoods go where no line stops them (places, squared). */
-const FAR = 700;
-/** How much a line stops them. */
-const STOPS = 16;
-/** Greys that differ by less than this do not. */
-const TONE = 0.05;
-/** The likeliest shades above all: the mean of all of them would be a grey brown. */
-const SHARP = 3;
+export type { Known } from './tintluck';
 
-/** Each map of `n` numbers a place smoothed along the rows then the columns; `across`, `down`: how free the way is to the next place. */
-export function spreadOut(u: Float32Array, n: number, w: number, h: number, across: Float32Array, down: Float32Array, far: number, times = 3): void {
-  // (Fast global smoothing: each row, each column, solved exactly; less and less far each time.)
-  const all = 4 ** times - 1;
-  const c = new Float32Array(Math.max(w, h * w));
-  for (let t = 1; t <= times; t++) {
-    const l = (1.5 * 4 ** (times - t) * far) / all;
-    for (let y = 0; y < h; y++) {
-      const row = y * w;
-      let before = 0;
-      for (let x = 0, i = row * n; x < w; x++, i += n) {
-        const a = x > 0 ? l * across[row + x - 1] : 0;
-        const b = x < w - 1 ? l * across[row + x] : 0;
-        const k = 1 / (1 + a + b - a * before);
-        c[x] = before = b * k;
-        if (x === 0) for (let m = 0; m < n; m++) u[i + m] *= k;
-        else for (let m = 0; m < n; m++) u[i + m] = (u[i + m] + a * u[i + m - n]) * k;
-      }
-      for (let x = w - 2, i = (row + x) * n; x >= 0; x--, i -= n) {
-        const k = c[x];
-        for (let m = 0; m < n; m++) u[i + m] += k * u[i + m + n];
-      }
-    }
-    const r = w * n;
-    for (let y = 0; y < h; y++)
-      for (let x = 0, p = y * w, i = p * n; x < w; x++, p++, i += n) {
-        const a = y > 0 ? l * down[p - w] : 0;
-        const b = y < h - 1 ? l * down[p] : 0;
-        const k = 1 / (1 + a + b - (y > 0 ? a * c[p - w] : 0));
-        c[p] = b * k;
-        if (y === 0) for (let m = 0; m < n; m++) u[i + m] *= k;
-        else for (let m = 0; m < n; m++) u[i + m] = (u[i + m] + a * u[i + m - r]) * k;
-      }
-    for (let y = h - 2; y >= 0; y--)
-      for (let x = 0, p = y * w, i = p * n; x < w; x++, p++, i += n) {
-        const k = c[p];
-        for (let m = 0; m < n; m++) u[i + m] += k * u[i + m + r];
-      }
+/** How far what a place knows goes where no line stops it (places, squared): one hue for what the lines close. */
+const WHOLE = 5000;
+/** What the lines close speaks for itself from the first to the last of these sizes (places), and wholly between the two others: a face in a field is no field. */
+const ALONE = [40, 120, 1500, 4000];
+/** A place is never surer than this that something is not of a hue. */
+const DOUBT = 0.01;
+/** What a place says of itself counts for the rest of this: a thing is told by all it is seen of on the page. */
+const TOGETHER = 0.85;
+/** How far a colour goes once chosen. */
+const SOFT = 24;
+/** What has a colour with this likelihood, whichever it is, has one: the many it could have do not lose, one by one, against white. More is asked of what its artist left blank than of what they made grey. */
+const COLOURED = 0.4;
+const BLANK = 0.7;
+/** What white and greys lose then. */
+const LOSES = 6;
+/** A hue this much less likely than the likeliest one is not drawn. */
+const LEAST = 0.4;
+/** How much likelihood weighs against luck (1: hues are drawn as often as they are likely). */
+const SURE = 1.25;
+/** What is this likely to be of one hue is of it, whatever the luck: a sky, a tree. */
+const CERTAIN = 0.6;
+/** A hand left white is worse than a white sleeve that is not: the colours of skins count as this much likelier (a logarithm). */
+const BODY = 0.75;
+/** What is a skin with this likelihood is one. */
+const FLESH = 0.3;
+/** What is a skin with this likelihood may be one: a cream or a pale pink is then its colour. Elsewhere they are nearly white, and leave their place to others. */
+const WARM = 0.24;
+/** It has a colour with this much less likelihood than the rest: a hand left white looks unfinished. */
+const SOONER = 0.1;
+/** The colour of a skin is for skins: a wall, a shirt loses this for it. */
+const BARE = 1;
+/** A hue is as bright as what could be there is on the whole, times this: a wall that could be cream or grey is no bright green, a jacket that could be red or blue is one of them for good. */
+const LIVELY = 1.25;
+/** A deep colour is made lighter, for the drawing to be read under it: what is under this is brought up, `LEFT` of the way being left. */
+const DEEP = 0.8;
+const LEFT = 0.75;
+/** No colour is louder than about this. */
+const LOUD = 0.24;
+/** A cream or a yellow looks khaki in the shade: how much it turns to brown there, as a colourist would have it. */
+const TURNS = 2.5;
+
+/** Two places next to each other this free of any line are one. */
+const FREE = 0.7;
+/** In what the lines close, a place takes the hue most of it has when that one is there this likely beside its own: a wall is of one colour. */
+const YIELDS = 0.25;
+/** A place this little sure of its colour is as good as black: it takes that of what is around it. */
+const BLACK = 0.03;
+
+/** How alike what a place shows and a kind of things are, to share its luck. */
+const CLOSE = 0.06;
+/** The likelihood (its logarithm) of a hue there is none of on a page, then of what is no hue at all. */
+const NEVER = -40;
+const NOTHING = -1000;
+
+/** The rules, in the order tools/colour/loops.ts knows them by. */
+const RULES = [BODY, COLOURED, BLANK, LOSES, Math.log(LEAST), SURE, CERTAIN, FLESH, BARE, LIVELY, TOGETHER, Math.log(YIELDS), DEEP, LEFT, LOUD, FREE, BLACK, DOUBT, CLOSE, WARM, SOONER];
+
+/** The colours a page is made with: the luck of its series, and what is known of it. */
+export interface Drawn {
+  luck: number;
+  known: Known;
+  /** The picture (RGBA) when it has colours: it is not painted, but looked at to know those of its series (tintstudy.ts). */
+  own?: Uint8ClampedArray;
+}
+
+const within = (v: number, none: number, all: number) => Math.min(1, Math.max(0, (v - none) / (all - none)));
+
+/** What the loops know the hues by, where they work: how near white each is, how much that of a skin, how bright, how light, how near white on a skin; then their mean shades. */
+function putHues(desk: Desk, { count, pale, skin, mean }: Hues): { hues: number; means: number } {
+  const hues = desk.all(5 * HUES);
+  const means = desk.all(4 * HUES, 1);
+  const [each, all] = [desk.floats(hues, 5 * HUES), desk.floats(means, 4 * HUES)];
+  for (let f = 0; f < count; f++) {
+    const [L, a, b] = mean.subarray(f * 3, f * 3 + 3);
+    for (const [i, v] of [within(pale[f], 0.05, 0.6), skin[f], Math.hypot(a, b), L, within(pale[f], 0.3, 0.7)].entries()) each[i * HUES + f] = v;
+    all.set([L, a, b], f * 4);
   }
+  return { hues, means };
 }
 
-/** The lightest grey within `r` places, then the darkest of those: the page without its lines. */
-function withoutLines(g: Float32Array, w: number, h: number, r: number): Float32Array {
-  const pass = (from: Float32Array, across: boolean, most: boolean) => {
-    const to = new Float32Array(w * h);
-    const [n, step, lines, next] = across ? [w, 1, h, w] : [h, w, w, 1];
-    for (let l = 0; l < lines; l++)
-      for (let i = 0, p = l * next; i < n; i++, p += step) {
-        let v = from[p];
-        for (let k = Math.max(-r, -i); k <= Math.min(r, n - 1 - i); k++) {
-          const o = from[p + k * step];
-          if (most ? o > v : o < v) v = o;
-        }
-        to[p] = v;
-      }
-    return to;
-  };
-  return pass(pass(pass(pass(g, true, true), false, true), true, false), false, false);
+/** The shades each hue is made of, one hue after the other: where those of each start, which they are, how much each is of it. */
+function putShades(desk: Desk, { count, of, much }: Hues): { starts: number; list: number; amount: number } {
+  const its = Array.from({ length: HUES }, (_, f): [number, number][] => (f < count ? [...of.keys()].filter((i) => of[i] === f && much[i] > 0).map((i) => [i >> 1, much[i]]) : []));
+  const starts = [0];
+  for (const all of its) starts.push(starts[starts.length - 1] + all.length);
+  return { starts: desk.putCounts(starts), list: desk.putCounts(its.flat().map(([k]) => k)), amount: desk.put(its.flat().map(([, v]) => v)) };
 }
 
-/** How free the way is from a place to the next ones: a line, or a black area, closes it. */
-function ways(g: Float32Array, w: number, h: number, r: number): { ink: Float32Array; across: Float32Array; down: Float32Array } {
-  const tone = withoutLines(g, w, h, r);
-  const ink = new Float32Array(w * h);
-  for (let p = 0; p < ink.length; p++) ink[p] = Math.min(1, Math.max(0, tone[p] - g[p] - TONE) + Math.max(0, 0.3 - g[p]) * 2);
-  const across = new Float32Array(w * h);
-  const down = new Float32Array(w * h);
-  for (let y = 0, p = 0; y < h; y++)
-    for (let x = 0; x < w; x++, p++) {
-      if (x < w - 1) across[p] = Math.exp(-STOPS * (Math.max(ink[p], ink[p + 1]) + Math.max(0, Math.abs(tone[p] - tone[p + 1]) - TONE)));
-      if (y < h - 1) down[p] = Math.exp(-STOPS * (Math.max(ink[p], ink[p + w]) + Math.max(0, Math.abs(tone[p] - tone[p + w]) - TONE)));
-    }
-  return { ink, across, down };
-}
-
-const inverse = (m: number[]): number[] => {
-  const [a, b, c, d, e, f, g, h, i] = m;
-  const [A, B, C] = [e * i - f * h, f * g - d * i, d * h - e * g];
-  const k = 1 / (a * A + b * B + c * C);
-  return [A * k, (c * h - b * i) * k, (b * f - c * e) * k, B * k, (a * i - c * g) * k, (c * d - a * f) * k, C * k, (b * g - a * h) * k, (a * e - b * d) * k];
-};
-/** OKLab → cone responses (their cube roots) → linear light. */
-const TO_CONES = inverse([0.2104542553, 0.793617785, -0.0040720468, 1.9779984951, -2.428592205, 0.4505937099, 0.0259040371, 0.7827717662, -0.808675766]);
-const TO_LIGHT = inverse([0.4122214708, 0.5363325363, 0.0514459929, 0.2119034982, 0.6806995451, 0.1073969566, 0.0883024619, 0.2817188376, 0.6299787005]);
-/** Linear light → 0…255. */
-const SRGB = Uint8ClampedArray.from({ length: 4097 }, (_, i) => 255 * (i / 4096 <= 0.0031308 ? (i / 4096) * 12.92 : 1.055 * (i / 4096) ** (1 / 2.4) - 0.055));
-
-export function toRgb(L: number, a: number, b: number, out: Uint8ClampedArray, at: number): void {
-  const l = (TO_CONES[0] * L + TO_CONES[1] * a + TO_CONES[2] * b) ** 3;
-  const m = (TO_CONES[3] * L + TO_CONES[4] * a + TO_CONES[5] * b) ** 3;
-  const s = (TO_CONES[6] * L + TO_CONES[7] * a + TO_CONES[8] * b) ** 3;
-  for (let c = 0; c < 3; c++) {
-    const v = TO_LIGHT[c * 3] * l + TO_LIGHT[c * 3 + 1] * m + TO_LIGHT[c * 3 + 2] * s;
-    out[at + c] = SRGB[v <= 0 ? 0 : v >= 1 ? 4096 : (v * 4096 + 0.5) | 0];
-  }
-}
-
-/** Strands nearer to each other than this are of one head (places). */
-const HEAD = 7;
-/** How black a head of black hair is, at least; one drawn with lines alone is half as black at most. */
-const BLACK = 0.08;
-/** The shines of black hair (OKLab). */
-const SHINE = [0.89, -0.005, -0.022];
-
-/**
- * Black hair is drawn with white shines, wide ones at times, that the network
- * takes for blond hair. Where what it says is blond holds much black, it is
- * given the cool shade of such shines.
- */
-function blackHair(lab: Float32Array, g: Float32Array, w: number, h: number): void {
-  const blond = new Float32Array(w * h);
-  for (let p = 0; p < blond.length; p++) {
-    const a = lab[p * 3 + 1];
-    const b = lab[p * 3 + 2];
-    if (g[p] > 0.3 && b > 0.034 && a < b * 0.34 && a > b * -0.4) blond[p] = 1;
-  }
-  // Whole heads, their black strands with them.
-  const heads = withoutLines(blond, w, h, HEAD);
-  const head: number[] = [];
-  const add = (p: number) => {
-    if (!heads[p]) return;
-    heads[p] = 0;
-    head.push(p);
-  };
-  for (let start = 0; start < heads.length; start++) {
-    head.length = 0;
-    add(start);
-    let black = 0;
-    for (let i = 0; i < head.length; i++) {
-      const p = head[i];
-      const x = p % w;
-      if (g[p] < 0.2) black++;
-      if (x > 0) add(p - 1);
-      if (x < w - 1) add(p + 1);
-      if (p >= w) add(p - w);
-      if (p < heads.length - w) add(p + w);
-    }
-    if (black > head.length * BLACK) for (const p of head) if (blond[p]) lab.set(SHINE, p * 3);
-  }
-}
-
-/** The layer of colour of a page `w`×`h` (RGBA), from what the network said of it. */
-export function paint(grey: Uint8Array, w: number, h: number, { w: cw, h: ch, likely }: Told, shades: Float32Array): Uint8ClampedArray<ArrayBuffer> {
+/** The layer of colour of a page `w`×`h` (RGBA), from what the network said of it (which is worked on in place), then what is known of its series. */
+export function paint(grey: Uint8Array, w: number, h: number, told: Told, shades: Float32Array, { luck, known }: Drawn): { layer: Uint8ClampedArray<ArrayBuffer>; known: Known } {
+  const { w: cw, h: ch } = told;
   const cells = cw * ch;
+  const desk = new Desk(told);
+  const { loops, said } = desk;
+  const all = huesOf(shades);
+  const { count, pale } = all;
+  const rules = desk.put(RULES);
+  const { hues, means } = putHues(desk, all);
+  /** What each loop needs for itself. */
+  const aside = desk.take(2 * w * h + 4 * w + 1024);
+
   // The page as coarse as what was said of it.
-  const g = new Float32Array(cells);
-  for (let y = 0, p = 0; y < ch; y++) for (let x = 0; x < cw; x++, p++) {
-    const i = y * 2 * w + x * 2;
-    g[p] = (grey[i] + grey[i + 1] + grey[i + w] + grey[i + w + 1]) / 1020;
+  const page = desk.putBytes(grey);
+  const [g, ink, across, down, sure] = Array.from({ length: 5 }, () => desk.take(cells));
+  loops.greys(page, w, h, 1, g);
+  loops.ways(g, cw, ch, 3, ink, across, down, aside);
+  // What is black, or on a line, says little of the colours around.
+  loops.sureOf(g, ink, cells, BLACK, sure);
+
+  // How likely each shade is, then each hue.
+  const [one, other] = [0, 1].map((i) => desk.putBytes(Uint8Array.from({ length: SHADES }, (_, k) => all.of[k * 2 + i])));
+  const much = desk.put(Float32Array.from({ length: SHADES }, (_, k) => all.much[k * 2]));
+  const whole = desk.take(cells * EACH);
+  const share = desk.all(HUES);
+  loops.weigh(said, cells, g, sure, one, other, much, DOUBT, whole, share);
+  // (White is always the first hue; one there is next to nothing of is left out, unless something of this series has it.)
+  const shares = desk.floats(share, count);
+  const total = shares.reduce((x, y) => x + y, 0);
+  const possible = truesOf(known, all);
+  const kept = Array.from(shares, (v, f) => f === 0 || v > total * 0.001 || possible.has(f));
+  const none = desk.put(Array.from({ length: HUES }, (_, f) => (f >= count ? NOTHING : kept[f] ? 0 : NEVER)));
+
+  // What the lines close taken as a whole: a place that hesitates weighs nothing beside one that is sure.
+  const area = desk.take(cells);
+  const areas = loops.areas(cw, ch, across, down, sure, FREE, area);
+  const [first, some, most, last] = ALONE;
+  const alone = desk.all(areas);
+  const heard = desk.take(Math.ceil(cells / first) * EACH);
+  loops.hear(whole, cells, area, areas, first, last, alone, heard);
+  loops.spread(whole, EACH, cw, ch, across, down, WHOLE, 3, aside);
+  loops.answer(whole, cells, area, first, some, most, last, alone, heard);
+
+  // The kinds of things there are on the page (not its paper).
+  const ninth = Math.ceil(cw / 3) * Math.ceil(ch / 3);
+  const looked = desk.take(ninth);
+  const seen = desk.take(ninth * TRAITS);
+  const weight = desk.take(ninth);
+  const many = desk.all(1);
+  const looks = loops.look(g, ink, cw, ch, whole, desk.put(Array.from({ length: HUES }, (_, f) => (kept[f] ? pale[f] : 0))), looked, seen, weight, many);
+  const kindsAt = desk.take(KINDS * TRAITS);
+  const sorts = loops.kindsOf(seen, weight, desk.count(many), kindsAt, aside);
+  const kinds = desk.floats(kindsAt, sorts * TRAITS).slice();
+  const by = desk.take((TRAITS + 2) * KINDS);
+  loops.turned(kindsAt, sorts, by);
+  // How likely each hue is for each kind, all its places together.
+  const tables = desk.all(3 * KINDS * HUES);
+  const [luckAt, truthAt, togetherAt] = [0, 1, 2].map((t) => tables + t * KINDS * HUES * 4);
+  const places = desk.all(KINDS);
+  const tones = desk.all(KINDS);
+  if (sorts) loops.gather(looks, looked, whole, by, sorts, togetherAt, tones, places);
+  const together = desk.floats(togetherAt, KINDS * HUES);
+  const [had, tone] = [desk.floats(places, sorts), desk.floats(tones, sorts)].map((v) => v.slice());
+  for (let c = 0; c < sorts; c++) for (let f = 0; f < HUES; f++) together[c * HUES + f] = kept[f] ? together[c * HUES + f] / Math.max(1, had[c]) : NEVER;
+  // The luck of each; things unlike each other are given unlike hues. (What is mostly paper takes none from the others.)
+  const lots = lotsOf(kinds, all, luck, known);
+  const like = desk.take(HUES);
+  const its = desk.take(HUES);
+  const chose = desk.take(4);
+  parted(kinds, had.map((v, c) => v * (1 - Math.exp(together[c * HUES]))), all, lots, (c) => {
+    desk.floats(like, HUES).set(Array.from({ length: HUES }, (_, f) => (f < count ? together[c * HUES + f] + lots.truth[c * count + f] : NOTHING)));
+    desk.floats(its, count).set(lots.luck.subarray(c * count, (c + 1) * count));
+    loops.draw(like, its, tone[c] / Math.max(1, had[c]), hues, rules, chose);
+    return desk.count(chose);
+  });
+  for (let c = 0; c < sorts; c++) {
+    desk.floats(luckAt + c * HUES * 4, count).set(lots.luck.subarray(c * count, (c + 1) * count));
+    desk.floats(truthAt + c * HUES * 4, count).set(lots.truth.subarray(c * count, (c + 1) * count));
   }
-  // Chances, and the shades that count on this page.
-  const chance = new Float32Array(cells * SHADES);
-  const share = new Float64Array(SHADES);
-  for (let p = 0, i = 0; p < cells; p++, i += SHADES) {
-    let top = -Infinity;
-    for (let k = 0; k < SHADES; k++) if (likely[i + k] > top) top = likely[i + k];
-    let sum = 0;
-    for (let k = 0; k < SHADES; k++) {
-      const d = likely[i + k] - top;
-      if (d > -9) sum += chance[i + k] = Math.exp(d);
-    }
-    for (let k = 0; k < SHADES; k++) share[k] += chance[i + k] /= sum;
-  }
-  const kept = [...share.keys()].filter((k) => share[k] > cells * 0.0015);
-  const n = kept.length;
-  const { ink, across, down } = ways(g, cw, ch, 3);
-  const u = new Float32Array(cells * n);
-  for (let p = 0, o = 0; p < cells; p++) {
-    // What is black, or on a line, says nothing of the colours around.
-    const sure = Math.min(1, Math.max(0.02, (g[p] - 0.2) * 1.6)) * Math.exp(-6 * ink[p]);
-    for (let m = 0; m < n; m++, o++) u[o] = chance[p * SHADES + kept[m]] * sure;
-  }
-  spreadOut(u, n, cw, ch, across, down, FAR);
-  // One colour for each place.
-  const lab = new Float32Array(cells * 3);
-  for (let p = 0, i = 0; p < cells; p++, i += n) {
-    let top = 1e-30;
-    for (let m = 0; m < n; m++) if (u[i + m] > top) top = u[i + m];
-    let L = 0, a = 0, b = 0, sum = 0;
-    for (let m = 0; m < n; m++) {
-      const r = u[i + m] / top;
-      if (r < 0.05) continue;
-      const v = r ** SHARP;
-      sum += v;
-      L += v * shades[kept[m] * 3];
-      a += v * shades[kept[m] * 3 + 1];
-      b += v * shades[kept[m] * 3 + 2];
-    }
-    lab[p * 3] = L / sum;
-    lab[p * 3 + 1] = a / sum;
-    lab[p * 3 + 2] = b / sum;
-  }
-  blackHair(lab, g, cw, ch);
-  // At the size of the page: up to the lines, on each side of them.
-  const fine = new Float32Array(w * h);
-  for (let i = 0; i < fine.length; i++) fine[i] = grey[i] / 255;
-  const near = ways(fine, w, h, 4);
-  const v = new Float32Array(w * h * 4);
-  for (let y = 0, p = 0; y < h; y++)
-    for (let x = 0; x < w; x++, p++) {
-      const c = Math.min(ch - 1, y >> 1) * cw + Math.min(cw - 1, x >> 1);
-      const sure = Math.max(1e-4, Math.exp(-9 * (near.ink[p] + ink[c])));
-      v[p * 4] = lab[c * 3] * sure;
-      v[p * 4 + 1] = lab[c * 3 + 1] * sure;
-      v[p * 4 + 2] = lab[c * 3 + 2] * sure;
-      v[p * 4 + 3] = sure;
-    }
-  spreadOut(v, 4, w, h, near.across, near.down, 6, 2);
-  const out = new Uint8ClampedArray(w * h * 4);
-  for (let i = 0; i < out.length; i += 4) {
-    const s = 1 / v[i + 3];
-    toRgb(v[i] * s, v[i + 1] * s, v[i + 2] * s, out, i);
-    out[i + 3] = 255;
-  }
-  return out;
+
+  // The hue of each place, as likelihood and the luck of what it is have it. (Where no line parts them, places next to each other have the same.)
+  const as = desk.take(cells);
+  const worked = desk.take(cells);
+  const stands = desk.take(cells);
+  const n = loops.parts(cw, ch, across, down, sure, FREE, as, worked, stands);
+  const likes = desk.take(n * HUES);
+  const chosen = desk.take(n * 4);
+  loops.choose(n, worked, whole, by, sorts, tables, hues, none, rules, likes, chosen, aside);
+  // What the lines close is of the hue most of it has; then its shade.
+  const given = desk.all(KINDS * HUES);
+  const lab = desk.take(cells * 4);
+  const { starts, list, amount } = putShades(desk, all);
+  const four = desk.put(Float32Array.from({ length: SHADES * 4 }, (_, i) => (i % 4 < 3 ? shades[(i >> 2) * 3 + (i % 4)] : 1)));
+  loops.shade(n, worked, stands, area, areas, desk.all(areas * HUES), likes, chosen, said, four, starts, list, amount, means, rules, given, lab);
+  loops.lay(cells, as, sure, g, TURNS, lab);
+  loops.spread(lab, 4, cw, ch, across, down, SOFT, 3, aside);
+  // What is seen on some of the page at least is worth remembering.
+  const hue = Array.from({ length: sorts }, (_, c) => {
+    const mine = desk.floats(given + c * HUES * 4, count);
+    return mine.reduce((x, y) => x + y, 0) > cells * 0.0004 ? all.at[mine.indexOf(Math.max(...mine))] : undefined;
+  });
+
+  // The colours at the size of the page: up to its lines, on each side of them.
+  const fine = Array.from({ length: 4 }, () => desk.take(w * h));
+  loops.greys(page, w, h, 0, fine[0]);
+  loops.ways(fine[0], w, h, 4, fine[1], fine[2], fine[3], aside);
+  const v = desk.take(w * h * 4);
+  loops.finer(lab, ink, w, h, fine[1], v);
+  loops.spread(v, 4, w, h, fine[2], fine[3], 6, 2, aside);
+  const layer = desk.take(w * h);
+  loops.toRgb(v, w * h, desk.putBytes(RGB_TABLES), layer);
+  return { layer: new Uint8ClampedArray(desk.bytes(layer, w * h * 4)), known: learned(known, kinds, hue) };
 }

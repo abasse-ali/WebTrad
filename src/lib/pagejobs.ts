@@ -10,7 +10,8 @@ import { looksOn } from './looks';
 import { numberedStrip } from './numbered';
 import { detectPageLanguage, ocrPage, ocrRegion, type PageOcrOptions } from './ocr';
 import type { Box } from './text';
-import { greyPage, tintPage } from './tintpage';
+import type { Drawn } from './tint';
+import { greyPage, studyPage, tintPage } from './tintpage';
 import type { Bubble } from './types';
 import { cutAtEnd, guardRows, hasLettering, joinCut, rowBusy, showsLetters, visionPage, type VisionOptions } from './vision';
 
@@ -86,7 +87,8 @@ export const pageJobs = {
   thumbnail: (image: DecodedImage) => thumbnailOf(image),
   cover: (image: DecodedImage, _signal: AbortSignal, width: number) => coverOf(image, width),
   grey: (image: DecodedImage) => greyPage(image),
-  tint: (image: DecodedImage, signal: AbortSignal, erased: Erased[]) => tintPage(image, signal, erased),
+  tint: (image: DecodedImage, signal: AbortSignal, erased: Erased[], drawn: Drawn) => tintPage(image, signal, erased, drawn),
+  study: (image: DecodedImage, signal: AbortSignal, drawn: Drawn) => studyPage(image, signal, drawn),
   cutAtEnd: async (image: DecodedImage) => cutAtEnd(image),
   joinCut: (image: DecodedImage, signal: AbortSignal, chapter: ChapterOf, at: number, first: { height: number; bubbles: Bubble[] }, context?: string) => joinCut(image, chapter, signal, at, first, context),
 };

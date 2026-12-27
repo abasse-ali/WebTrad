@@ -46,7 +46,7 @@ const COMPARE_BACKGROUND = '#111016';
  */
 async function renderCanvas(page: Page, chapter: Chapter, mode: ExportMode): Promise<HTMLCanvasElement> {
   await Promise.all([fontsReady(), loadFaces(facesNeeded(page.bubbles, getSettings().font))]);
-  const layer = chapter.grey && inColour(chapter.title) ? (await coloursOf(page).catch(() => undefined))?.layer : undefined;
+  const layer = chapter.grey && inColour(chapter.title) ? (await coloursOf(page, chapter.title).catch(() => undefined))?.layer : undefined;
   const colours = layer ? await pictureOf(layer).catch(() => undefined) : undefined;
   const bitmap = await decodeImage(page.blob);
   const { width, height } = bitmap;

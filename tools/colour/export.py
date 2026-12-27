@@ -2,6 +2,7 @@
 import sys
 import numpy as np, torch
 from net import ColourNet, Conv, Rep
+from shades import adjusted
 
 saved = torch.load(sys.argv[1], map_location='cpu'); net = ColourNet().eval(); net.load_state_dict(saved['net'])
 layers = []
@@ -31,5 +32,5 @@ for w, b in layers:
     s[s == 0] = 1; q = np.round(q / s.reshape(oc // 8, 8, k * k).transpose(0, 2, 1)[:, :, None]); s = s.T.astype(np.float32)
     out += b.tobytes() + s.tobytes() + (q if k == 1 else np.delete(q, 4, 1)).astype(np.int8).tobytes(); out += b'\0' * (-len(out) % 4)
     if k == 3: out += q[:, 4].astype(np.int16).tobytes()
-out += saved['shades'].numpy().astype(np.float32).tobytes()
+out += adjusted(saved['shades'].numpy()).tobytes()
 open(sys.argv[2], 'wb').write(out); print(len(layers), 'layers', len(out) // 1024, 'KB')

@@ -1,15 +1,20 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { inColour, paintAll, paintOrder, samples, setInColour, TINT_V } from '../src/lib/colour';
+import { inColour, luckOf, LUCKS, otherColours, paintAll, paintOrder, samples, setInColour, TINT_V } from '../src/lib/colour';
 import type { Pixels } from '../src/lib/imageproc';
 import { erasedOf, type Erased } from '../src/lib/layout';
 import { updateSettings } from '../src/lib/settings';
-import { canRunNets, SHADES, STEP, TintNet, type Told } from '../src/lib/smallnets';
-import { paint } from '../src/lib/tint';
+import { canRunNets, SHADES, STEP, TintNet, TRAITS, type Told } from '../src/lib/smallnets';
+import { paint as painted, type Known } from '../src/lib/tint';
+import { trueOnes } from '../src/lib/tintluck';
+import { study } from '../src/lib/tintstudy';
 import { isGrey, plan } from '../src/lib/tintpage';
 import type { Bubble, Page } from '../src/lib/types';
 
 const NEVER = new AbortController().signal;
+/** A series, and its luck. */
+const TITLE = 'Kage - Chapitre 3';
+const LUCK = luckOf(TITLE);
 
 /** A picture, its colour given place by place. */
 function picture(width: number, height: number, at: (x: number, y: number) => [number, number, number]): Pixels {
@@ -72,24 +77,28 @@ describe('the pieces a page is coloured by', () => {
   });
 });
 
-/** Shades for the tests: white, a blue, an orange, a blond; all the others grey, and never told. */
+/** The layer of a page, with a luck and nothing known of its series. */
+const paint = (grey: Uint8Array, w: number, h: number, said: Told, shades: Float32Array, luck = 1, known: Known = new Float32Array(0)) => painted(grey, w, h, said, shades, { luck, known }).layer;
+
+/** Shades for the tests: white, a blue, an orange, a skin, a green, a red, a purple; all the others grey, and never told. */
+const [WHITE, BLUE, ORANGE, SKIN, GREEN, RED, PURPLE] = [0, 1, 2, 3, 4, 5, 6];
 const shadesOf = () => {
   const s = new Float32Array(SHADES * 3);
-  s.set([1, 0, 0, 0.6, -0.05, -0.15, 0.75, 0.07, 0.13, 0.9, 0.005, 0.08]);
-  for (let k = 4; k < SHADES; k++) s[k * 3] = 0.5;
+  s.set([1, 0, 0, 0.6, -0.05, -0.15, 0.75, 0.07, 0.13, 0.92, 0.02, 0.035, 0.7, -0.13, 0.1, 0.6, 0.2, 0.1, 0.55, 0.12, -0.15]);
+  for (let k = 7; k < SHADES; k++) s[k * 3] = 0.5;
   return s;
 };
 
-/** What the network says of a page, one shade a place (-1: it does not know). */
-function told(w: number, h: number, at: (x: number, y: number) => number): Told {
-  const likely = new Float32Array((w / 2) * (h / 2) * SHADES);
-  for (let y = 0, i = 0; y < h / 2; y++) for (let x = 0; x < w / 2; x++, i += SHADES) {
-    const k = at(x * 2, y * 2);
-    likely.fill(-20, i, i + SHADES);
-    if (k < 0) likely.fill(0, i, i + 3);
-    else likely[i + k] = 0;
+/** What the network says of a page: the shades it hesitates between at each place, and which thing is there (one kind when not said). */
+function told(w: number, h: number, at: (x: number, y: number) => readonly number[], thing: (x: number, y: number) => number = () => 0): Told {
+  const each = SHADES + TRAITS;
+  const said = new Float32Array((w / 2) * (h / 2) * each);
+  for (let y = 0, i = 0; y < h / 2; y++) for (let x = 0; x < w / 2; x++, i += each) {
+    said.fill(-20, i, i + SHADES);
+    for (const k of at(x * 2, y * 2)) said[i + k] = 0;
+    said[i + SHADES + thing(x * 2, y * 2)] = 1;
   }
-  return { w: w / 2, h: h / 2, likely };
+  return { w: w / 2, h: h / 2, said };
 }
 
 describe('the colours of a page', () => {
@@ -99,7 +108,8 @@ describe('the colours of a page', () => {
   const rim = (x: number, y: number) => Math.abs(Math.hypot(x - 22, y - 24) - 14) < 1.6;
   const grey = new Uint8Array(W * H).map((_, i) => (line(i % W) || rim(i % W, Math.floor(i / W)) ? 0 : 255));
   // The network only knows a few places of each.
-  const layer = paint(grey, W, H, told(W, H, (x, y) => (Math.hypot(x - 22, y - 24) < 8 ? 0 : x < 20 && y > 60 ? 1 : x > 70 && y > 60 ? 2 : -1)), shadesOf());
+  const knows = (x: number, y: number) => (Math.hypot(x - 22, y - 24) < 8 ? [WHITE] : x < 20 && y > 60 ? [BLUE] : x > 70 && y > 60 ? [ORANGE] : [WHITE, BLUE, ORANGE]);
+  const layer = paint(grey, W, H, told(W, H, knows, (x) => (x < 48 ? 0 : 1)), shadesOf());
   const at = (x: number, y: number) => [...layer.subarray((y * W + x) * 4, (y * W + x) * 4 + 3)];
   const apart = (a: number[], b: number[]) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
 
@@ -108,10 +118,24 @@ describe('the colours of a page', () => {
       const [blue, orange] = [at(4, y), at(90, y)];
       expect(blue[2] - blue[0]).toBeGreaterThan(20);
       expect(orange[0] - orange[2]).toBeGreaterThan(20);
-      // One flat colour on each side, as far as the line.
-      for (const x of [20, 30, 44]) expect(apart(at(x, y), blue), `${x}, ${y}`).toBeLessThan(16);
-      for (const x of [53, 62, 75]) expect(apart(at(x, y), orange), `${x}, ${y}`).toBeLessThan(16);
+      // One colour on each side, as far as the line (a little softer where the network was less sure).
+      for (const x of [20, 30, 44]) expect(apart(at(x, y), blue), `${x}, ${y}`).toBeLessThan(36);
+      for (const x of [53, 62, 75]) expect(apart(at(x, y), orange), `${x}, ${y}`).toBeLessThan(36);
+      expect(at(44, y)[2] - at(44, y)[0]).toBeGreaterThan(20);
+      expect(at(53, y)[0] - at(53, y)[2]).toBeGreaterThan(20);
     }
+  });
+
+  it('are its own for a small thing in a big one, through a thin line', () => {
+    // A face in a field, that could be of a skin or white; the field is surely green.
+    const S = 320;
+    const face = (x: number, y: number) => Math.hypot(x - 160, y - 160);
+    const thin = new Uint8Array(S * S).map((_, i) => (Math.abs(face(i % S, Math.floor(i / S)) - 16) < 0.6 ? 120 : face(i % S, Math.floor(i / S)) < 16 ? 245 : 215));
+    const field = paint(thin, S, S, told(S, S, (x, y) => (face(x, y) < 16 ? [WHITE, SKIN] : [GREEN]), (x, y) => (face(x, y) < 16 ? 0 : 1)), shadesOf());
+    const [r, g] = field.subarray((160 * S + 160) * 4);
+    expect(r).toBeGreaterThan(g);
+    const [r2, g2] = field.subarray((160 * S + 60) * 4);
+    expect(g2 - r2).toBeGreaterThan(20);
   });
 
   it('leave the paper of a bubble white', () => {
@@ -119,21 +143,139 @@ describe('the colours of a page', () => {
   });
 });
 
-describe('hair', () => {
-  /** A head of hair told blond on a white page, drawn with strands of ink that wide, every ten places. */
-  const hair = (strand: number) => {
-    const [w, h] = [128, 128];
-    const inside = (x: number, y: number) => Math.hypot(x - 64, y - 64) < 40;
-    const grey = new Uint8Array(w * h).map((_, i) => (inside(i % w, Math.floor(i / w)) && (i % w) % 10 < strand ? 0 : 255));
-    const layer = paint(grey, w, h, told(w, h, (x, y) => (inside(x, y) ? 3 : 0)), shadesOf());
-    // The middle of the light between two strands.
-    const at = (64 * w + 67) * 4;
-    return layer[at] - layer[at + 2];
+describe('the colours nothing on a page tells', () => {
+  // Two panels. In each a face, sure, and the same jacket, that could be of many colours; in the second one, another jacket too.
+  const [W, H] = [192, 128];
+  const panel = (x: number) => (x < 94 ? 0 : x < 98 ? -1 : 1);
+  const rows = (y: number) => (y < 40 ? 'face' : y < 44 ? 'line' : y < 84 ? 'jacket' : y < 88 ? 'line' : 'other');
+  const grey = new Uint8Array(W * H).map((_, i) => (panel(i % W) < 0 || rows(Math.floor(i / W)) === 'line' ? 0 : 230));
+  const ANY = [BLUE, ORANGE, GREEN, RED, PURPLE];
+  const coloured = (luck: number) => {
+    const said = told(W, H, (_, y) => (rows(y) === 'face' ? [SKIN] : ANY), (x, y) => (rows(y) === 'face' ? 0 : rows(y) === 'jacket' ? 1 : panel(x) === 0 ? 1 : 2));
+    const layer = paint(grey, W, H, said, shadesOf(), luck);
+    const at = (x: number, y: number) => [...layer.subarray((y * W + x) * 4, (y * W + x) * 4 + 3)];
+    return { faces: [at(40, 20), at(150, 20)], jackets: [at(40, 64), at(150, 64)], other: at(150, 108) };
+  };
+  const lucks = Array.from({ length: 16 }, (_, i) => coloured(i * 7919 + 1));
+  const apart = (a: number[], b: number[]) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+
+  it('are drawn once for a garment, wherever it is', () => {
+    for (const { jackets: [a, b] } of lucks) expect(apart(a, b)).toBeLessThan(6);
+  });
+
+  it('are others with another luck, but those it is sure of', () => {
+    const looks = new Set(lucks.map(({ jackets: [a] }) => a.map((v) => Math.round(v / 40)).join()));
+    expect(looks.size).toBeGreaterThanOrEqual(3);
+    for (const { faces } of lucks) for (const face of faces) expect(apart(face, lucks[0].faces[0])).toBeLessThan(6);
+  });
+
+  it('are not those of every garment', () => {
+    expect(lucks.filter(({ jackets: [a], other }) => apart(a, other) > 60).length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('are the same each time the page is made', () => {
+    expect(coloured(5)).toEqual(coloured(5));
+  });
+
+  /** The colour of a place alone, of one tone, when these are the shades it may be of. */
+  const CREAM = 7;
+  const place = (tone: number, likely: [shade: number, much: number][], luck = 1) => {
+    const shades = shadesOf();
+    shades.set([0.96, 0.006, 0.054], CREAM * 3);
+    shades.set([0.8, 0.055, 0.075], SKIN * 3);
+    const said = told(32, 32, () => []);
+    for (let i = 0; i < said.said.length; i += SHADES + TRAITS) for (const [k, v] of likely) said.said[i + k] = Math.log(v);
+    return [...paint(new Uint8Array(32 * 32).fill(tone), 32, 32, said, shades, luck).subarray(16 * 33 * 4, 16 * 33 * 4 + 3)];
   };
 
-  it('drawn with lines is blond, and black with white shines when much of it is black', () => {
-    expect(hair(1)).toBeGreaterThan(40);
-    expect(hair(4)).toBeLessThan(0);
+  it('are those of a skin where there may be a hand; a wall is no cream', () => {
+    for (let luck = 1; luck < 9; luck++) {
+      // Left blank by its artist, it is more likely white than anything else: it is no white hand.
+      const hand = place(255, [[WHITE, 0.45], [CREAM, 0.3], [SKIN, 0.25]], luck);
+      expect(hand[0] - hand[2]).toBeGreaterThan(20);
+      // Nearly white is no colour for what was made grey: it has the other one.
+      const wall = place(160, [[WHITE, 0.3], [CREAM, 0.4], [GREEN, 0.3]], luck);
+      expect(wall[1] - wall[0]).toBeGreaterThan(20);
+    }
+  });
+
+  it('are browner in the shade when they are yellowish, not khaki', () => {
+    const [light, shade] = [250, 140].map((tone) => place(tone, [[CREAM, 1]]));
+    // From red to blue, where green stands: high for a yellow, half way for a brown.
+    const yellow = ([r, g, b]: number[]) => (g - b) / (r - b);
+    expect(yellow(light)).toBeGreaterThan(0.6);
+    expect(yellow(shade)).toBeLessThan(0.55);
+    // Any other colour stays what it is.
+    const [blue, shaded] = [250, 140].map((tone) => place(tone, [[BLUE, 1]]));
+    expect(apart(blue, shaded)).toBeLessThan(6);
+  });
+
+  it('stay those they were on the pages before', () => {
+    // The same jacket on three pages; on the next ones the network leans a little to another shade.
+    const page = (luck: number, known: Known, more?: number) => {
+      const said = told(W, H, (_, y) => (rows(y) === 'face' ? [SKIN] : ANY), (_, y) => (rows(y) === 'face' ? 0 : 1));
+      if (more !== undefined) for (let i = 0; i < said.said.length; i += SHADES + TRAITS) if (said.said[i + BLUE] === 0) said.said[i + more] += 1.5;
+      const made = painted(grey, W, H, said, shadesOf(), { luck, known });
+      const at = (64 * W + 40) * 4;
+      return { jacket: [...made.layer.subarray(at, at + 3)], known: made.known };
+    };
+    let changed = 0;
+    for (let luck = 1; luck < 9; luck++) {
+      const first = page(luck, new Float32Array(0));
+      expect(first.known.length).toBeGreaterThan(0);
+      for (const more of ANY) {
+        const next = page(luck, first.known, more);
+        expect(apart(next.jacket, first.jacket)).toBeLessThan(18);
+        // Known already: nothing more to remember.
+        expect(next.known.length).toBe(first.known.length);
+        if (apart(page(luck, new Float32Array(0), more).jacket, first.jacket) > 40) changed++;
+      }
+    }
+    expect(changed).toBeGreaterThan(3);
+  });
+
+  it('are those a picture in colour shows, whatever the luck', () => {
+    // On the cover the first jacket is red, in the light then in the shade; the other one is blue.
+    const cover = new Uint8ClampedArray(W * H * 4);
+    for (let i = 0; i < W * H; i++) {
+      const [x, y] = [i % W, Math.floor(i / W)];
+      const light = y < 64 ? 1 : 0.6;
+      cover.set(panel(x) < 0 ? [0, 0, 0, 255] : panel(x) === 0 ? [215 * light, 60 * light, 70 * light, 255] : [70 * light, 130 * light, 225 * light, 255], i * 4);
+    }
+    const known = study(cover, W, told(W, H, () => ANY, (x) => (panel(x) === 0 ? 1 : 2)), shadesOf(), new Float32Array(0));
+    expect(known.length).toBeGreaterThan(0);
+    expect(trueOnes(known)).toEqual(known);
+    let changed = 0;
+    for (let luck = 1; luck < 9; luck++) {
+      // The network finds green much likelier there: the cover knows better.
+      const page = (k: Known) => {
+        const said = told(W, H, () => ANY, (x) => (panel(x) === 0 ? 1 : 2));
+        for (let i = 0; i < said.said.length; i += SHADES + TRAITS) said.said[i + GREEN] += 1.5;
+        const { layer, known: after } = painted(grey, W, H, said, shadesOf(), { luck, known: k });
+        return { red: [...layer.subarray((64 * W + 40) * 4, (64 * W + 40) * 4 + 3)], blue: [...layer.subarray((64 * W + 150) * 4, (64 * W + 150) * 4 + 3)], after };
+      };
+      const { red, blue, after } = page(known);
+      expect(red[0] - red[2]).toBeGreaterThan(40);
+      expect(red[0] - red[1]).toBeGreaterThan(40);
+      expect(blue[2] - blue[0]).toBeGreaterThan(40);
+      expect(trueOnes(after).length).toBe(known.length);
+      if (apart(page(new Float32Array(0)).red, red) > 40) changed++;
+    }
+    expect(changed).toBeGreaterThan(3);
+  });
+
+  it('are remembered for so many things and no more', () => {
+    let known: Known = new Float32Array(0);
+    const blank = new Uint8Array(32 * 32).fill(230);
+    // Ninety small pages, on each of them another thing.
+    for (let p = 0; p < 90; p++) {
+      const said = told(32, 32, () => ANY);
+      const [a, b] = [(p * 2.39996) % (2 * Math.PI), ((p * 0.7548) % 1) * Math.PI];
+      for (let i = 0; i < said.said.length; i += SHADES + TRAITS) said.said.set([Math.cos(a), Math.sin(a) * Math.cos(b), Math.sin(a) * Math.sin(b), Math.cos(p), Math.sin(p * 1.7), Math.cos(p * 2.3), Math.sin(p * 3.1), Math.cos(p * 5.3)], i + SHADES);
+      known = painted(blank, 32, 32, said, shadesOf(), { luck: 3, known }).known;
+    }
+    expect(known.length / (TRAITS + 4)).toBeGreaterThan(20);
+    expect(known.length / (TRAITS + 4)).toBeLessThanOrEqual(64);
   });
 });
 
@@ -181,11 +323,16 @@ describe('the network that colours', () => {
     }
   });
 
-  it.runIf(net)('says the same thing twice, whatever was looked at in between', () => {
+  it.runIf(net)('says the same thing twice, whatever was looked at, or painted where it works, in between', () => {
     const page = (n: number) => new Uint8Array(64 * 96).map((_, i) => (i % n < 3 ? 10 : 230));
-    const first = net!.run(page(17), 64, 96);
+    const says = () => net!.run(page(17), 64, 96);
+    const first = says().said.slice();
+    const layer = paint(page(17), 64, 96, says(), net!.shades);
+    expect(says().said).toEqual(first);
     net!.run(page(23), 96, 64);
-    expect(net!.run(page(17), 64, 96)).toEqual(first);
+    expect(says().said).toEqual(first);
+    // The painter does the same in a memory of its own.
+    expect(paint(page(17), 64, 96, { w: 32, h: 48, said: first }, net!.shades)).toEqual(layer);
   });
 });
 
@@ -200,10 +347,10 @@ describe('the painter', () => {
   });
 
   it('follows the reader, and leaves out the pages that have their colours', async () => {
-    const pages = [0, 1, 2, 3, 4, 5].map((i) => pageOf(i, i === 1 ? { tint: { v: TINT_V } } : i === 4 ? { tint: { v: TINT_V - 1, layer: 'old' } } : {}));
+    const pages = [0, 1, 2, 3, 4, 5].map((i) => pageOf(i, i === 1 ? { tint: { v: TINT_V } } : i === 4 ? { tint: { v: TINT_V - 1, layer: 'old', luck: LUCK } } : {}));
     let current = 0;
     const done: number[] = [];
-    const able = await paintAll(() => pages, () => current, NEVER, async (p) => {
+    const able = await paintAll(() => pages, () => current, TITLE, NEVER, async (p) => {
       done.push(p.index);
       if (done.length === 1) current = 4;
       return { v: TINT_V };
@@ -215,12 +362,12 @@ describe('the painter', () => {
   it('gives up on a device that cannot, not for one page', async () => {
     const pages = [...Array(9).keys()].map((i) => pageOf(i));
     const tried = vi.fn(async (p: Page) => (p.index === 1 ? undefined : { v: TINT_V }));
-    expect(await paintAll(() => pages, () => 0, NEVER, tried)).toBe(true);
+    expect(await paintAll(() => pages, () => 0, TITLE, NEVER, tried)).toBe(true);
     expect(tried).toHaveBeenCalledTimes(9);
     const never = vi.fn(async () => {
       throw new Error('no memory');
     });
-    expect(await paintAll(() => pages, () => 0, NEVER, never)).toBe(false);
+    expect(await paintAll(() => pages, () => 0, TITLE, NEVER, never)).toBe(false);
     expect(never).toHaveBeenCalledTimes(3);
   });
 
@@ -234,9 +381,9 @@ describe('the painter', () => {
       marks.push(kept.get('webtrad.colour.busy'));
       return { v: TINT_V };
     };
-    expect(await again.paintAll(() => [pageOf(0), pageOf(1)], () => 0, NEVER, paint)).toBe(false);
+    expect(await again.paintAll(() => [pageOf(0), pageOf(1)], () => 0, TITLE, NEVER, paint)).toBe(false);
     expect(marks).toEqual([]);
-    expect(await again.paintAll(() => [pageOf(0), pageOf(1)], () => 0, NEVER, paint)).toBe(true);
+    expect(await again.paintAll(() => [pageOf(0), pageOf(1)], () => 0, TITLE, NEVER, paint)).toBe(true);
     // Kept only while a page is being coloured.
     expect(marks).toEqual(['1', '1']);
     expect(kept.size).toBe(0);
@@ -246,7 +393,7 @@ describe('the painter', () => {
   it('stops when the chapter is left', async () => {
     const stop = new AbortController();
     const seen: number[] = [];
-    await paintAll(() => [pageOf(0), pageOf(1)], () => 0, stop.signal, async (p) => {
+    await paintAll(() => [pageOf(0), pageOf(1)], () => 0, TITLE, stop.signal, async (p) => {
       seen.push(p.index);
       stop.abort();
       return undefined;
@@ -260,7 +407,7 @@ describe('a page whose texts are translated', () => {
   /** A text on the drawing, repaired under it. */
   const onArt = { patch: 'data:image/jpeg;base64,AAAA', patchBox: { x: 90, y: 190, w: 100, h: 50 } };
   const inBubble = { area: { x: 80, y: 180, w: 120, h: 70 }, fill: '#fdfefd' };
-  const translated = (index: number, bubble: Bubble, more: Partial<Page> = {}) => pageOf(index, { width: 800, height: 1200, bubbles: [bubble], tint: { v: TINT_V, layer: 'old' }, ...more });
+  const translated = (index: number, bubble: Bubble, more: Partial<Page> = {}) => pageOf(index, { width: 800, height: 1200, bubbles: [bubble], tint: { v: TINT_V, layer: 'old', luck: LUCK }, ...more });
 
   it('is looked at as it is shown, without its original letters', () => {
     const page = { width: 800, height: 1200 };
@@ -290,7 +437,7 @@ describe('a page whose texts are translated', () => {
       translated(6, text()),
     ];
     const done: number[] = [];
-    await paintAll(() => pages, () => 0, NEVER, async (p) => (done.push(p.index), { v: TINT_V }));
+    await paintAll(() => pages, () => 0, TITLE, NEVER, async (p) => (done.push(p.index), { v: TINT_V }));
     expect(done).toEqual([0, 5, 6]);
   });
 
@@ -298,26 +445,77 @@ describe('a page whose texts are translated', () => {
     const looked: Erased[][] = [];
     const kept: Partial<Page>[] = [];
     vi.resetModules();
-    vi.doMock('../src/lib/pagework', () => ({ greyPage: async () => true, tintPage: async (_: Page, erased: Erased[]) => (looked.push(erased), 'new') }));
+    vi.doMock('../src/lib/pagework', () => ({ greyPage: async () => true, tintPage: async (_: Page, erased: Erased[]) => (looked.push(erased), { layer: 'new', known: new Float32Array(0) }) }));
     vi.doMock('../src/lib/db', async (original) => ({ ...(await original<object>()), patchPage: async (_: string, patch: Partial<Page>) => void kept.push(patch) }));
     const { coloursOf } = await import('../src/lib/colour');
     const page = translated(0, text(onArt));
-    const tint = await coloursOf(page);
-    expect(tint).toMatchObject({ v: TINT_V, layer: 'new', of: expect.any(Number) });
+    const tint = await coloursOf(page, TITLE);
+    expect(tint).toMatchObject({ v: TINT_V, layer: 'new', luck: LUCK, of: expect.any(Number) });
     expect(kept).toEqual([{ tint }]);
     expect(looked).toEqual([[expect.objectContaining({ patch: onArt.patch })]]);
     // Not made again, for the same page nor for its record read again.
-    await coloursOf(page);
-    await coloursOf({ ...page, tint });
+    await coloursOf(page, TITLE);
+    await coloursOf({ ...page, tint }, TITLE);
     expect(looked).toHaveLength(1);
     // The text was read again, elsewhere: they are.
-    await coloursOf({ ...page, tint, bubbles: [text({ ...onArt, patchBox: { ...onArt.patchBox, y: 240 } })] });
+    await coloursOf({ ...page, tint, bubbles: [text({ ...onArt, patchBox: { ...onArt.patchBox, y: 240 } })] }, TITLE);
     expect(looked).toHaveLength(2);
     // A page with no text on its drawing says nothing.
-    expect(await coloursOf(pageOf(3))).toEqual({ v: TINT_V, layer: 'new' });
+    expect(await coloursOf(pageOf(3), TITLE)).toEqual({ v: TINT_V, layer: 'new', luck: LUCK });
     vi.doUnmock('../src/lib/pagework');
     vi.doUnmock('../src/lib/db');
     vi.resetModules();
+  });
+});
+
+describe('the luck of a series', () => {
+  beforeEach(() => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v), removeItem: (k: string) => kept.delete(k) });
+  });
+
+  it('is that of all its chapters, and changes when other colours are asked', () => {
+    const tried = LUCKS.map(() => {
+      const luck = luckOf('Kage - Chapitre 3');
+      expect(luckOf('Kage - Chapitre 41')).toBe(luck);
+      otherColours('Kage - Chapitre 3');
+      return luck;
+    });
+    // (All of them, before the first one comes back.)
+    expect(new Set(tried)).toEqual(new Set(LUCKS));
+    expect(luckOf('Kage - Chapitre 3')).toBe(tried[0]);
+  });
+
+  it('is not that of the other series', () => {
+    const many = new Set(Array.from({ length: 40 }, (_, i) => luckOf(`Essai ${String.fromCharCode(65 + (i % 26))}${i} - Chapitre 1`)));
+    expect(many.size).toBeGreaterThan(LUCKS.length / 2);
+  });
+
+  it('goes with what is known of its colours, forgotten when others are asked', async () => {
+    const given: Known[] = [];
+    vi.resetModules();
+    vi.doMock('../src/lib/pagework', () => ({
+      greyPage: async () => true,
+      tintPage: async (_: Page, __: Erased[], { known }: { known: Known }) => (given.push(known), { layer: 'new', known: Float32Array.from([...known, 0.12345]) }),
+    }));
+    vi.doMock('../src/lib/db', async (original) => ({ ...(await original<object>()), patchPage: async () => undefined }));
+    const colour = await import('../src/lib/colour');
+    await colour.coloursOf(pageOf(0), TITLE);
+    await colour.coloursOf(pageOf(1), 'Kage - Chapitre 4');
+    await colour.coloursOf(pageOf(2), 'Autre - Chapitre 1');
+    colour.otherColours(TITLE);
+    await colour.coloursOf(pageOf(3), TITLE);
+    expect(given.map((k) => [...k].map((v) => Math.round(v * 1000) / 1000))).toEqual([[], [0.123], [], []]);
+    vi.doUnmock('../src/lib/pagework');
+    vi.doUnmock('../src/lib/db');
+    vi.resetModules();
+  });
+
+  it('is that of the colours of its pages, or they are made again', async () => {
+    const pages = [pageOf(0, { tint: { v: TINT_V, layer: 'old', luck: LUCK } }), pageOf(1, { tint: { v: TINT_V, layer: 'old', luck: LUCK + 1 } }), pageOf(2, { tint: { v: TINT_V } })];
+    const done: number[] = [];
+    await paintAll(() => pages, () => 0, TITLE, NEVER, async (p) => (done.push(p.index), { v: TINT_V }));
+    expect(done).toEqual([1]);
   });
 });
 

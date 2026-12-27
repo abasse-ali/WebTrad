@@ -144,7 +144,7 @@ export class PagesThread {
     }
     if (name === 'readNatively') return app.readNatively(rest[0], rest[1]);
     if (name === 'readByTesseract') return app.readByTesseract(rest[0], rest[1], rest[2]);
-    if (name === 'seeColours') return app.seeColours(rest[0], rest[1], rest[2]);
+    if (name === 'seeColours') return app.seeColours(rest[0], rest[1], rest[2], rest[3]);
     return app.seeLetters(rest[0], rest[1], rest[2]);
   }
 
