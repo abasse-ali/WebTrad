@@ -3,7 +3,7 @@
  * numbered in red beside its bubble, the tails of the bubbles prolonged by an
  * arrow towards the one who speaks.
  */
-import { context2d, createCanvas, jpegOf, type DecodedImage } from './image';
+import { context2d, createCanvas, drawPart, jpegOf, type DecodedImage } from './image';
 import { tailsOf, type Tail } from './tails';
 import type { Box } from './text';
 
@@ -15,7 +15,7 @@ export async function numberedStrip(image: DecodedImage, places: Box[]): Promise
   const k = Math.min(1, MAX_SIDE / Math.max(image.width, image.height));
   const canvas = createCanvas(image.width * k, image.height * k);
   const c = context2d(canvas);
-  c.drawImage(image.source, 0, 0, image.width, image.height, 0, 0, canvas.width, canvas.height);
+  drawPart(c, image, { x: 0, y: 0, w: image.width, h: image.height }, { x: 0, y: 0, w: canvas.width, h: canvas.height });
   // The tails of the bubbles, found on the image as it is (before anything is drawn on it).
   const tails = new Map<Box, Tail[]>();
   try {

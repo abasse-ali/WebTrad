@@ -4,7 +4,7 @@
  */
 import { app } from './appside';
 import { bytesOf } from './bytes';
-import { bitmapPixels, context2d, createCanvas, decodeImage, jpegOf, type DecodedImage } from './image';
+import { bitmapPixels, context2d, createCanvas, decodeImage, drawPart, jpegOf, type DecodedImage } from './image';
 import type { Pixels } from './imageproc';
 import type { Erased } from './layout';
 import { STEP } from './smallnets';
@@ -92,7 +92,7 @@ function rowsOf(image: DecodedImage, w: number, at: number, own: number, tall: n
   const canvas = createCanvas(w, own);
   const c = context2d(canvas);
   c.imageSmoothingQuality = 'high';
-  c.drawImage(image.source, 0, at * k, image.width, own * k, 0, 0, w, own);
+  drawPart(c, image, { x: 0, y: at * k, w: image.width, h: own * k }, { x: 0, y: 0, w, h: own });
   c.setTransform(1 / k, 0, 0, 1 / k, 0, -at);
   after?.(c);
   const rgba = new Uint8ClampedArray(w * tall * 4);

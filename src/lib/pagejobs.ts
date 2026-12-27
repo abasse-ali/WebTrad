@@ -4,7 +4,7 @@
  * app's.
  */
 import type { ChapterOf } from './appside';
-import { bitmapPixels, context2d, coverOf, createCanvas, decodeImage, thumbnailOf, type DecodedImage } from './image';
+import { bitmapPixels, context2d, coverOf, createCanvas, decodeImage, drawPart, thumbnailOf, type DecodedImage } from './image';
 import type { Erased } from './layout';
 import { looksOn } from './looks';
 import { numberedStrip } from './numbered';
@@ -45,7 +45,7 @@ export async function drawn(parts: Part[], size?: { width: number; height: numbe
     const image = await opened(file);
     try {
       const rows = Math.min(h ?? image.height, image.height - from);
-      c.drawImage(image.source, 0, from, image.width, rows, 0, at, size.width, rows);
+      drawPart(c, image, { x: 0, y: from, w: image.width, h: rows }, { x: 0, y: at, w: size.width, h: rows });
     } finally {
       image.close();
     }
@@ -56,7 +56,7 @@ export async function drawn(parts: Part[], size?: { width: number; height: numbe
 /** Some rows of a picture, as a picture of their own. */
 export function cutFrom(image: DecodedImage, top: number, height: number): DecodedImage {
   const canvas = createCanvas(image.width, height);
-  context2d(canvas).drawImage(image.source, 0, top, image.width, height, 0, 0, image.width, height);
+  drawPart(context2d(canvas), image, { x: 0, y: top, w: image.width, h: height }, { x: 0, y: 0, w: image.width, h: height });
   return canvasPicture(canvas);
 }
 
