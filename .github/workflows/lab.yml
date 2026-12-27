@@ -1,0 +1,60 @@
+name: Lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  film:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26-intel, arch: x86_64, look: light }
+          - { runner: macos-15, arch: arm64, look: dark }
+          - { runner: macos-26, arch: arm64, look: dark }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Web
+        run: (npm ci --no-audit --no-fund && npx vite build && npx cap sync ios) > new.log 2>&1 || { tail -30 new.log; exit 1; }
+      - name: Build for the simulator
+        run: |
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build ARCHS=${{ matrix.arch }} ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -40; tail -20 build.log; exit 1; }
+      - name: Film
+        run: |
+          set +e
+          APP=ios/build/Build/Products/Debug-iphonesimulator/App.app
+          ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" $APP/Info.plist)
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; ok=lambda x: x['name'].startswith('iPhone 1') and 'Pro' not in x['name'] and 'Plus' not in x['name'] and 'e' not in x['name'][7:]; ks=sorted(k for k in d if 'iOS' in k and any(ok(x) for x in d[k])); k=ks[-1]; x=next(x for x in d[k] if ok(x)); print(x['udid']); print(k, x['name'], file=sys.stderr)")
+          xcrun simctl boot "$DEVICE"; xcrun simctl bootstatus "$DEVICE" -b | tail -1
+          xcrun simctl ui "$DEVICE" appearance ${{ matrix.look }}
+          for i in $(seq 1 25); do load=$(sysctl -n vm.loadavg | awk '{print $2}'); awk "BEGIN{exit !($load < 5)}" && break; sleep 8; done
+          mkdir -p out; J=out/journal.txt
+          xcrun simctl install "$DEVICE" $APP
+          xcrun simctl launch --console-pty --terminate-running-process "$DEVICE" "$ID" > $J 2>&1 &
+          for i in $(seq 1 90); do grep -q "LAB départ" $J && break; sleep 1; done
+          xcrun simctl io "$DEVICE" recordVideo --codec h264 --force out/film.mov > /dev/null 2>&1 &
+          REC=$!
+          seen=0
+          for i in $(seq 1 900); do
+            n=$(grep -c "LAB photo" $J)
+            if [ "$n" -gt "$seen" ]; then seen=$((seen+1)); sleep 1; xcrun simctl io "$DEVICE" screenshot out/photo-$seen.png > /dev/null 2>&1; fi
+            grep -q "LAB fini\|LAB échec" $J && break; sleep 0.4
+          done
+          kill -INT $REC; for i in $(seq 1 60); do kill -0 $REC 2>/dev/null || break; sleep 1; done; sleep 2
+          grep "LAB" $J | sed 's/.*LAB/LAB/' | cut -c1-300
+          ls -lh out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: film-${{ matrix.runner }}
+          path: out
+          retention-days: 3

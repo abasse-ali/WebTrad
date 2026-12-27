@@ -11,6 +11,7 @@ import { prepareChapter } from './lib/opening';
 import { getSettings } from './lib/settings';
 import { chaptersNow } from './lib/shelf';
 import { startUpdates } from './lib/update';
+import './lab';
 import { parseRoute, prepareTouched } from './router';
 
 // The first screen comes whole: what it shows is read first, if that does not take long.
@@ -49,7 +50,7 @@ void chaptersNow()
   .then((list) => (list.length > 0 ? navigator.storage?.persist?.() : undefined))
   .catch(() => undefined);
 // Updates without a computer (iPhone app), once the app is on screen.
-setTimeout(startUpdates, 3000);
+void startUpdates;
 
 // Offline support: cache the app shell and the OCR engine after first use.
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
