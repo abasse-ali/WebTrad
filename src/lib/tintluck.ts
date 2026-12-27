@@ -121,7 +121,7 @@ export interface Lots {
   held: Float32Array;
 }
 
-export function lotsOf(kinds: Float32Array, { count, at: stands }: Hues, seed: number, known: Known): Lots {
+export function lotsOf(kinds: Float32Array, { count, at: stands }: Pick<Hues, 'count' | 'at'>, seed: number, known: Known): Lots {
   const sorts = kinds.length / TRAITS;
   const luck = new Float32Array(sorts * count);
   const truth = new Float32Array(sorts * count);
@@ -146,10 +146,6 @@ export function lotsOf(kinds: Float32Array, { count, at: stands }: Hues, seed: n
   return { luck, truth, held };
 }
 
-/** What a hue loses for the next things once given to some that take a third of the page. */
-const CROWD = 8;
-/** Two things as alike as this may well be of one hue. */
-const UNLIKE = 0.85;
 /** Hues nearer than this are much the same. */
 const NEAR = 0.06;
 
@@ -157,18 +153,22 @@ const NEAR = 0.06;
  * Things unlike each other are given unlike hues, as a colourist does: a
  * uniform is not that of the cupboards behind it. Those known already choose
  * first, then the biggest ones; what a hue taken loses is taken from its luck.
- * `size`: how much of the page each kind is; `choose`: the hue one would have.
+ * `size`: how much of the page each kind is; `crowd`: what a hue loses for the
+ * next things once given to some that take a third of the page, then how alike
+ * two of them are to share it as if they were one, and how unlike to lose all
+ * that; `choose`: the hue one would have.
  */
-export function parted(kinds: Float32Array, size: Float32Array, { count, at, pale }: Hues, { luck, held }: Lots, choose: (kind: number) => number): void {
+export function parted(kinds: Float32Array, size: Float32Array, { count, at, pale }: Pick<Hues, 'count' | 'at' | 'pale'>, { luck, held }: Lots, [crowd, one, two]: number[], choose: (kind: number) => number): void {
   const all = size.reduce((x, y) => x + y, 0);
   const given: [number, number][] = [];
   for (const c of [...size.keys()].sort((x, y) => held[y] - held[x] || size[y] - size[x])) {
     for (const [d, hue] of given) {
       let alike = 0;
       for (let k = 0; k < TRAITS; k++) alike += kinds[c * TRAITS + k] * kinds[d * TRAITS + k];
-      const much = CROWD * (1 - held[c]) * Math.min(1, Math.max(0, (UNLIKE - alike) / 0.25)) * Math.min(1, (3 * size[d]) / all);
+      const much = crowd * (1 - held[c]) * Math.min(1, Math.max(0, (one - alike) / (one - two))) * Math.min(1, (3 * size[d]) / all);
       if (much > 0) for (let f = 0; f < count; f++) luck[c * count + f] -= much * (1 - pale[f]) * Math.exp(-((apart(at[f], at[hue]) / NEAR) ** 2) / 2);
     }
-    given.push([c, choose(c)]);
+    const hue = choose(c);
+    if (hue >= 0) given.push([c, hue]);
   }
 }

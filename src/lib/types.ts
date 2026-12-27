@@ -239,10 +239,10 @@ export interface Page {
   /**
    * A page in black and white: the layer that colours it (a small JPEG,
    * tint.ts); none: it has its own colours. `v`: what made it; `of`: which
-   * letters were off its drawing (colour.ts), none when not said; `luck`:
-   * that of its series when it was made.
+   * letters were off its drawing (colour.ts), none when not said; `luck`,
+   * `palette`: those of its series when it was made.
    */
-  tint?: { v: number; layer?: string; of?: number; luck?: number };
+  tint?: { v: number; layer?: string; of?: number; luck?: number; palette?: string };
   /** In the reader only: not read yet, its size alone is known (opening.ts). */
   hollow?: boolean;
 }
@@ -335,6 +335,8 @@ export interface Settings {
   letterCase: LetterCase;
   /** Pages in black and white are shown in colour, in the series where nothing else was chosen (colour.ts). */
   colour?: boolean;
+  /** The palette they are shown in, where none was chosen (tintpalettes.ts). */
+  palette?: string;
   corsProxy: string;
   /** Maximum size of an exported .cbz in megabytes (0 = no limit). */
   exportMaxMB: number;

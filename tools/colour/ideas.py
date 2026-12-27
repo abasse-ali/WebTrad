@@ -110,12 +110,34 @@ LAY = [(1, 'One single full-page panel'), (2, 'A page of two panels'), (2, 'A ta
 MORE = [(5, 'A dense page of five panels'), (6, 'A dense page of six small panels'), (6, 'A page of six panels of different sizes'), (7, 'A dense page of seven small panels')]
 SAY = ['round white speech bubbles with short text', 'a few white speech bubbles', 'white speech bubbles and white caption boxes', 'no text', 'one white speech bubble', 'white speech bubbles and big handwritten sound effects']
 
+# (From story 12000 on: the manga of today, dense pages, and colours that are not brown: with the others, whatever nothing told was brown or teal.)
+TODAY = 12000
+BRIGHT = {'white': {'white': 26, 'light blue': 8, 'pale yellow': 7, 'pink': 7, 'mint green': 7, 'lavender': 6, 'sky blue': 7, 'light orange': 4, 'yellow': 6, 'light green': 6, 'turquoise': 4, 'red': 4, 'coral pink': 4, 'light gray': 4},
+  'gray': {'red': 11, 'crimson': 6, 'orange': 7, 'golden yellow': 7, 'green': 8, 'emerald green': 5, 'forest green': 4, 'royal blue': 11, 'navy blue': 8, 'sky blue': 6, 'purple': 9, 'violet': 5, 'pink': 6, 'magenta': 5, 'turquoise': 4, 'teal': 3, 'burgundy': 4, 'gray': 4, 'brown': 3}}
+LOCKS = {'light': {'blond': 11, 'golden blond': 9, 'silver': 7, 'white': 4, 'pink': 9, 'light blue': 8, 'light brown': 4, 'strawberry blond': 5, 'lavender': 7, 'orange': 5, 'pale green': 4},
+  'gray-toned': {'chestnut brown': 8, 'dark brown': 5, 'auburn': 5, 'red': 10, 'blue': 10, 'purple': 9, 'green': 6, 'orange': 6, 'ash gray': 3, 'teal': 3, 'burgundy': 4, 'dark pink': 5}}
+ROOMS2 = [
+  ('a classroom with windows', ['white walls, light blue curtains, pale green board', 'pale yellow walls, green board, light gray desks', 'light blue walls, white desks, blue sky outside', 'pale pink walls, blue chairs, green trees outside']), ('a school corridor', ['white walls, blue lockers, pale green floor', 'pale yellow walls, red lockers, gray floor', 'mint green walls, white floor']),
+  ('a school rooftop', ['bright blue sky, white clouds, gray floor, green fence', 'pink and orange evening sky, violet-gray floor']), ('a city street with shops', ['colorful shop signs in red, yellow and blue, white walls, blue sky', 'pink, yellow and mint green shop fronts, gray road', 'white and pale blue buildings, green trees, gray road']),
+  ('a bedroom', ['light blue walls, white furniture, yellow blanket', 'pale pink walls, white bed, purple cushions', 'pale green walls, blue bed, red posters', 'lavender walls, light furniture, green plant']), ('a living room', ['green sofa, white walls, red carpet', 'blue sofa, pale yellow walls, green plant', 'orange sofa, white walls, light blue curtains']),
+  ('a convenience store', ['white and green shelves, products of many colors', 'white and blue shelves, products of many colors, red baskets']), ('a cafe', ['mint green walls, white tables, pink cushions', 'pale yellow walls, blue chairs, green plants', 'white walls, red chairs, colorful cakes']), ('a kitchen', ['white tiles, light blue cupboards, red pots', 'yellow cupboards, white walls, green vegetables']),
+  ('a park', ['bright green trees, pink flowers, light gray path, blue sky', 'pink cherry trees, green lawn, pale blue sky']), ('a dense forest', ['fresh green leaves, blue-green shadows, gray trunks', 'emerald green trees, golden light']), ('a medieval fantasy town', ['red roofs, white walls, blue sky, colorful banners', 'blue roofs, cream walls, green trees']),
+  ('a castle hall', ['white marble, red carpet, golden ornaments', 'blue-gray stone, purple banners, golden light']), ('a dungeon', ['blue-gray stone, glowing green crystals', 'violet-gray stone, orange torches', 'dark teal stone, pale blue light']), ('a guild hall full of adventurers', ['gray stone walls, red and blue flags, light wooden tables', 'pale green walls, colorful clothes, golden lamps']),
+  ('a ruined battlefield', ['gray rubble, blue sky, orange flames', 'violet-gray ground, red sky']), ('a grass plain', ['bright green grass, deep blue sky, white clouds']), ('a beach', ['turquoise sea, pale sand, blue sky, colorful parasols']), ('a stadium', ['bright green pitch, colorful crowd, blue sky', 'green pitch at night, white floodlights, dark blue sky']), ('a gymnasium', ['light orange floor, white walls, blue mats', 'green floor, white walls, red lines']),
+  ('an arcade', ['purple and blue neon light, colorful machines', 'dark blue room, pink and cyan screens']), ('a street at night', ['dark blue night, pink and cyan neon signs', 'violet night, yellow windows']), ('a train', ['green seats, white walls, blue sky outside', 'red seats, pale gray walls']), ('an office', ['white walls, blue chairs, green plants', 'light gray walls, orange chairs, blue screens']), ('a laboratory', ['white tables, green and blue liquids, gray machines', 'pale blue walls, red cables, white machines']), ('a spaceship', ['white panels, blue lights, orange seats', 'dark blue room, green screens']),
+  ('a festival with stalls', ['red and yellow lanterns, dark blue night, colorful stalls']), ('a shrine', ['red gate, green trees, gray stones, blue sky']), ('a hospital room', ['white and mint green walls, blue curtains', 'pale pink walls, white sheets']), ('an empty white background', ['white background', 'white background', 'a pale yellow background', 'a pale blue background', 'a pale pink background', 'a pale green background', 'a lavender background']), ('an abstract background of speed lines', ['yellow and orange speed lines', 'blue speed lines', 'red speed lines', 'violet and pink speed lines', 'white background with gray speed lines']),
+]
+STYLES = ['modern shonen manga with clean digital inking', 'modern shonen manga with clean digital inking', 'romantic comedy manga with clean lines and screentones', 'romantic comedy manga with clean lines and screentones', 'modern isekai fantasy manga', 'battle shonen manga with dramatic shading', 'sports manga with dynamic poses', 'school slice-of-life manga', 'shojo manga with big eyes and sparkling screentones', 'dark fantasy manga with detailed hatching', 'comedy manga with simple expressive faces', 'science-fiction manga with detailed machines', 'cooking manga', 'mystery manga', 'girls band slice-of-life manga', 'delinquent manga with sharp faces and heavy blacks']
+TONED = ['screentones on hair and clothes', 'screentones on the backgrounds', 'gray screentones everywhere, white highlights', 'mostly white with light screentones', 'gradient screentones', 'dotted screentones and solid blacks', 'mostly white, only lines and solid blacks']
+DENSE = [(4, 'A page of four panels of different sizes'), (4, 'A page of four panels of different sizes'), (5, 'A page of five panels of different sizes'), (5, 'A page of five slanted panels'), (6, 'A page of six panels'), (6, 'A dense page of six small panels'), (7, 'A dense page of seven small panels'), (3, 'A page of three panels'), (2, 'A page of two panels')]
+SAID = ['many white speech bubbles with text', 'white speech bubbles with text', 'white speech bubbles and big handwritten sound effects drawn over the panels', 'white speech bubbles, white caption boxes and handwritten notes', 'white speech bubbles and small sound effects']
+
 
 def someone(r, cloth=CLOTH):
     who, hairs, outfits = r.choice(PEOPLE); hair = r.choice(hairs); outfit = r.choice(outfits); drawn, told = [], []
     if hair:
         tone = r.choices(['black', 'light', 'gray-toned'], [45, 35, 20])[0]; drawn.append(hair.format('white' if tone == 'light' and r.random() < .4 else tone))
-        told.append(hair.format('black') + ' (it stays black)' if tone == 'black' else hair.format(draw_of(r, HAIR[tone])))
+        told.append(hair.format('black') + ' (it stays black)' if tone == 'black' else hair.format(draw_of(r, (LOCKS if cloth is BRIGHT else HAIR)[tone])))
     for piece in outfit:
         name, _, fixed = piece.partition('=')
         if fixed: drawn.append(name if fixed in ('silver', 'gold') else f'{ {"white": "white", "black": "black"}.get(fixed, "gray") } {name}'); told.append(f'{fixed} {name}')
@@ -154,33 +176,33 @@ act = lambda r, p: r.choice(SPORT if ('player' in p[0] and r.random() < .6) else
 sheet_of = lambda people, look, things: '. '.join([p[2][0].upper() + p[2][1:] for p in people] + [f'Place: {look}'] + [t[0].upper() + t[1:] for t in things])
 
 
-lays = lambda k: LAY if k < 10400 else LAY + MORE
+lays = lambda k: LAY if k < 10400 else LAY + MORE if k < TODAY else DENSE
 ROOMY = 10480                                 # from this story on: rooms of many colours, garments less brown, more greys on faces, clothes and walls
-places = lambda k: OLD_PLACES if k < 10400 else PLACES if k < ROOMY else ROOMS
+places = lambda k: OLD_PLACES if k < 10400 else PLACES if k < ROOMY else ROOMS if k < TODAY else ROOMS2
 LATER = {'white': {**CLOTH['white'], 'beige': 3, 'cream': 4, 'light blue': 9}, 'gray': {**CLOTH['gray'], 'brown': 4, 'tan': 3, 'khaki': 2, 'olive green': 3, 'mustard yellow': 3, 'orange': 3, 'navy blue': 13, 'royal blue': 10, 'gray': 8, 'slate blue': 6}}
 MORE_TONES = ['gray screentones on the backgrounds and the clothes', 'gray screentones everywhere, white highlights', 'gray shadows over the faces, dark gray backgrounds']
 
 
-wear = lambda k: CLOTH if k < ROOMY else LATER
+wear = lambda k: CLOTH if k < ROOMY else LATER if k < TODAY else BRIGHT
 
 
 def page(k):
     """A page of its own: what is asked for its drawing, then its colours."""
     r = random.Random(k * 7 + 1); n, lay, people = cast(r, lays(k), wear(k)); place, look, shots, things = scene(r, people, n, places(k))
-    ink = f'A black and white Japanese manga page, {r.choice(STYLE)}, black ink line art on white paper, {r.choice(TONES if k < ROOMY else TONES + MORE_TONES)}{"" if k < 10400 or r.random() < .5 else ", detailed backgrounds"}, monochrome. {lay}, set in {place}. ' + '. Then, '.join(shots) + f'. {r.choice(SAY).capitalize()}. White gutters, black panel borders.'
+    ink = f'A black and white Japanese manga page, {r.choice(STYLE if k < TODAY else STYLES)}, black ink line art on white paper, {r.choice(TONES if k < ROOMY else TONES + MORE_TONES if k < TODAY else TONED)}{"" if k < 10400 or r.random() < .5 else ", detailed backgrounds"}, monochrome. {lay}, set in {place}. ' + '. Then, '.join(shots) + f'. {r.choice(SAY if k < TODAY else SAID).capitalize()}. White gutters, black panel borders.'
     return ink, sheet_of(people, look, things)
 
 
 def second(k):
     """Another page of the same story: the same people, elsewhere, doing something else."""
-    people = cast(random.Random(k * 7 + 1), lays(k), wear(k))[2]; r = random.Random(k * 7 + 2); n, lay = r.choice(lays(k)); place, look, shots, things = scene(r, people, n, PLACES if k < ROOMY else ROOMS)
+    people = cast(random.Random(k * 7 + 1), lays(k), wear(k))[2]; r = random.Random(k * 7 + 2); n, lay = r.choice(lays(k)); place, look, shots, things = scene(r, people, n, PLACES if k < ROOMY else places(k))
     ink = f'Draw the next page of this manga, with the same characters as in the image: same faces, same hair, same clothes, same drawing style. New panels, new poses. A black and white Japanese manga page, black ink line art on white paper, monochrome. {lay}, set in {place}. ' + '. Then, '.join(shots) + f'. {r.choice(SAY).capitalize()}. White gutters, black panel borders.'
     return ink, sheet_of(people, look, things)
 
 
 def cover(k):
     """The same people in colour, as on the cover of the volume."""
-    people = cast(random.Random(k * 7 + 1), lays(k), wear(k))[2]; r = random.Random(k * 7 + 3); who = people[:1 if r.random() < .6 else 2]; name = ' and '.join('the ' + p[0].split(' ', 1)[1] for p in who); back = r.choice(['a plain white background', 'a plain colored background', 'a colorful abstract background', 'a detailed background: ' + r.choice(r.choice(PLACES if k < ROOMY else ROOMS)[1])])
+    people = cast(random.Random(k * 7 + 1), lays(k), wear(k))[2]; r = random.Random(k * 7 + 3); who = people[:1 if r.random() < .6 else 2]; name = ' and '.join('the ' + p[0].split(' ', 1)[1] for p in who); back = r.choice(['a plain white background', 'a plain colored background', 'a colorful abstract background', 'a detailed background: ' + r.choice(r.choice(PLACES if k < ROOMY else places(k))[1])])
     return f'Full-color cover illustration of this manga: one single large picture of {name} from the image, same face, same hair, same clothes, same colors, {r.choice(["bust shot", "half-length shot", "full body", "dynamic pose"])}, {act(r, who[0])}, on {back}. {r.choice(["Professional anime coloring with soft light and shadow", "Cel-shaded anime coloring", "Painted illustration with rich light", "Flat pastel coloring with fine lines"])}. No panels, no speech bubbles, {r.choice(["no text", "no text", "a big colorful title logo at the top"])}.'
 
 

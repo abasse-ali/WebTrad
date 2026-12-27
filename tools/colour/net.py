@@ -4,6 +4,7 @@ import torch, torch.nn as nn, torch.nn.functional as F
 SHADES = 96                                   # the colours it chooses from
 TRAITS = 8                                    # what a place is like: the same garment, in two panels, is given the same numbers
 DEEP = (2, 4, 14)                             # blocks at a quarter, an eighth, a sixteenth of the size: all those of RepVGG-A0
+LINKS = ((0, 1), (1, 0), (0, 4), (4, 0), (0, 12), (12, 0), (8, 8), (8, -8))      # whether this place and the one that many rows and columns away are of one thing
 FAR = (1, 2, 4, 1)                            # at a thirty-second, how far each pair of convolutions looks
 
 
@@ -54,7 +55,7 @@ class ColourNet(nn.Module):
         s.u4 = Conv(192, 128, 1); s.p4 = Conv(192, 128, 1); s.f4 = Res(128)
         s.u3 = Conv(128, 96, 1); s.f3 = Res(96); s.u2 = Conv(96, 48, 1); s.f2 = Res(48)
         s.u1 = Conv(48, 32, 1); s.p1 = Conv(48, 32, 1); s.f1 = Res(32)
-        s.head = nn.Conv2d(32, shades + traits, 1)
+        s.head = nn.Conv2d(32, shades + traits + len(LINKS), 1)
         s.drop = 0.; s.mid = None              # (what it makes of the page at a sixteenth of its size, kept while it learns)
     def forward(s, x):
         up = lambda t: F.interpolate(t, scale_factor=2, mode='nearest')
@@ -78,6 +79,15 @@ class ColourNet(nn.Module):
         fill(s.stem, 'stem', True)
         for i, part in enumerate((s.s0, s.s1, s.s2)):
             for j, m in enumerate(part): fill(m, f'stages.{i}.{j}')
+
+
+def widened(state, name='head'):
+    """The numbers of a network that knew nothing of links, with room for them."""
+    out = dict(state)
+    for k in [k for k in state if k.endswith('head.weight') or k.endswith('head.bias')]:
+        v = state[k]; n = SHADES + TRAITS + len(LINKS)
+        if len(v) < n: more = torch.zeros((n - len(v), *v.shape[1:]), dtype=v.dtype, device=v.device); out[k] = torch.cat([v, more if k.endswith('bias') else more + .01 * torch.randn_like(more)])
+    return out
 
 
 def small(n): return sum(p.numel() for p in n.parameters())
