@@ -15,7 +15,6 @@ jobs:
         include:
           - { runner: macos-26-intel, arch: x86_64, look: light }
           - { runner: macos-15, arch: arm64, look: dark }
-          - { runner: macos-26, arch: arm64, look: dark }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:

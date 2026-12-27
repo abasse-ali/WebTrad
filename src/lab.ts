@@ -1,4 +1,5 @@
-/** Essai : les couleurs sur l'iPhone simulé, pour des pages de toutes les tailles, puis les palettes par les boutons de l'app, filmées ; enfin le temps d'une page, étape par étape. */
+/** À refaire avant de publier un changement des couleurs : poser cette branche sur la nouvelle version, la pousser, lire le journal (« LAB … ») et les photos.
+ * Essai : les couleurs sur l'iPhone simulé, pour des pages de toutes les tailles, puis les palettes par les boutons de l'app, filmées ; enfin le temps d'une page, étape par étape. */
 import { bytesOf } from './lib/bytes';
 import { getPages, patchChapter, patchPage } from './lib/db';
 import { seeColours } from './lib/eye';
@@ -93,7 +94,7 @@ async function sizes(blobs: Blob[]): Promise<void> {
     const made = await tintPage(page, [], drawn, new AbortController().signal);
     const ms = Math.round(performance.now() - since);
     say(`page ${i + 1} ${SIZES[i].join('x')} calque :`, made ? await told(made.layer) : 'aucun', ms, 'ms');
-    if (i < 2) for (const [k, url] of (await tryPalettes(page, [], { ...drawn, tried: ['natural', 'neon'] })).entries()) say(`page ${i + 1} aperçu ${k} :`, await told(url));
+    if (i < 2) for (const [k, url] of ((await tryPalettes(page, [], { ...drawn, tried: ['natural', 'neon'] })) ?? []).entries()) say(`page ${i + 1} aperçu ${k} :`, await told(url));
   }
   // Covers (880 and 940 wide came out all black) and small ones, and a zone read alone.
   for (const w of [880, 940, 822, 700, 900]) {
