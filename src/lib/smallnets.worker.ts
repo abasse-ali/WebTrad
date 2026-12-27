@@ -5,6 +5,17 @@ import { study } from './tintstudy';
 
 const scope = globalThis as unknown as { onmessage: ((e: MessageEvent) => void) | null; postMessage: (message: unknown, transfer?: Transferable[]) => void };
 
+/** Whether a layer hides its page instead of colouring it: whatever the colour, what is drawn light stays light. */
+export function hides(layer: ArrayLike<number>, grey: ArrayLike<number>): boolean {
+  let [light, hidden] = [0, 0];
+  for (let p = 0; p < grey.length; p += 97) {
+    if (grey[p] < 128) continue;
+    light++;
+    if (layer[p * 4] + layer[p * 4 + 1] + layer[p * 4 + 2] < 120) hidden++;
+  }
+  return hidden > light / 4;
+}
+
 /** The networks, and what each makes of a picture whose sides are multiples of `STEP`. */
 export const NETS = {
   /** RGBA → where the letters are, where anything drawn with them is. */
@@ -29,6 +40,8 @@ export const NETS = {
       if (drawn.own) return [new Uint8Array(0), new Uint8Array(study(page, drawn.own, w, drawn.known).buffer)];
       if (drawn.tried) return drawn.tried.map((palette) => new Uint8Array(page.small({ ...drawn, palette }).buffer));
       const { layer, known } = page.paint(drawn);
+      // (Said to have failed, the page stays in black and white.)
+      if (hides(layer, new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.length))) throw new Error('painter: a layer that hides its page');
       return [new Uint8Array(layer.buffer), new Uint8Array(known.buffer)];
     };
   },
