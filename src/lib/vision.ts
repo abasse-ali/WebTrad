@@ -8,7 +8,7 @@ import { alignToBubbles } from './align';
 import { app, type ChapterOf } from './appside';
 import { usualLettering, type FacesSoFar } from './chapterfaces';
 import { uid } from './ids';
-import { bitmapPixels, context2d, createCanvas, jpegOf, pixelsToCanvas, type DecodedImage } from './image';
+import { bitmapPixels, context2d, createCanvas, drawPart, jpegOf, pixelsToCanvas, type DecodedImage } from './image';
 import {
   boxSkew,
   boxSlant,
@@ -140,7 +140,7 @@ export async function visionPage(
     const canvas = createCanvas(W * k, h * k);
     const c = context2d(canvas);
     c.imageSmoothingQuality = 'high';
-    c.drawImage(bitmap.source, 0, top, W, h, 0, 0, canvas.width, canvas.height);
+    drawPart(c, bitmap, { x: 0, y: top, w: W, h }, { x: 0, y: 0, w: canvas.width, h: canvas.height });
     const slice = { top, h, image: await jpegOf(canvas, 0.88), width: canvas.width, height: canvas.height };
     canvas.width = canvas.height = 0;
     return slice;
@@ -1926,7 +1926,7 @@ export async function joinCut(image: DecodedImage, chapter: ChapterOf, signal: A
     const canvas = createCanvas(W * k, tall * k);
     const c = context2d(canvas);
     c.imageSmoothingQuality = 'high';
-    c.drawImage(image.source, 0, from, W, tall, 0, 0, canvas.width, canvas.height);
+    drawPart(c, image, { x: 0, y: from, w: W, h: tall }, { x: 0, y: 0, w: canvas.width, h: canvas.height });
     const sent = { image: await jpegOf(canvas, 0.88), width: canvas.width, height: canvas.height };
     canvas.width = canvas.height = 0;
     const answer = await withRetries(() => app().askImage(sent, chapter, signal, context), signal);

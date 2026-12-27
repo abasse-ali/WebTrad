@@ -106,16 +106,35 @@ export function context2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   return ctx;
 }
 
+/** Where a part starts and how far it goes on a side of `most` pixels, once what is past its ends is left out. */
+function inside(at: number, size: number, most: number): [number, number] {
+  const from = Math.min(most, Math.max(0, at));
+  const long = Math.min(most, at + size) - from;
+  // (The iPhone adds them up with fewer decimals: its sum may be past the end when ours is not.)
+  return [from, Math.fround(Math.fround(from) + Math.fround(long)) > most ? long - 1 / 64 : long];
+}
+
+/**
+ * Draws a part of an image on a part of a canvas; what is asked past its edges
+ * is left out. Every part of an image is drawn by this: asked for a third of a
+ * pixel more than there is, where other browsers do just that, the iPhone draws
+ * nothing at all, and a page was coloured as if it were black.
+ */
+export function drawPart(c: CanvasRenderingContext2D, image: Pick<DecodedImage, 'source' | 'width' | 'height'>, from: Box, to: Box): void {
+  const [x, w] = inside(from.x, from.w, image.width);
+  const [y, h] = inside(from.y, from.h, image.height);
+  if (w <= 0 || h <= 0) return;
+  const [across, down] = [to.w / from.w, to.h / from.h];
+  c.drawImage(image.source, x, y, w, h, to.x + (x - from.x) * across, to.y + (y - from.y) * down, w * across, h * down);
+}
+
 /** Draws (part of) a bitmap at `scale` and returns its RGBA pixels. */
 export function bitmapPixels(bitmap: DecodedImage, scale = 1, crop?: Box): Pixels {
-  const sx = crop?.x ?? 0;
-  const sy = crop?.y ?? 0;
-  const sw = crop?.w ?? bitmap.width;
-  const sh = crop?.h ?? bitmap.height;
-  const canvas = createCanvas(sw * scale, sh * scale);
+  const part = crop ?? { x: 0, y: 0, w: bitmap.width, h: bitmap.height };
+  const canvas = createCanvas(part.w * scale, part.h * scale);
   const ctx = context2d(canvas);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap.source, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  drawPart(ctx, bitmap, part, { x: 0, y: 0, w: canvas.width, h: canvas.height });
   const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
   return { data: img.data, width: img.width, height: img.height };
 }
@@ -139,7 +158,7 @@ export async function thumbnailOf(image: DecodedImage, width = 240): Promise<str
   const canvas = createCanvas(width, height);
   const ctx = context2d(canvas);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(image.source, 0, 0, image.width, height / scale, 0, 0, width, height);
+  drawPart(ctx, image, { x: 0, y: 0, w: image.width, h: height / scale }, { x: 0, y: 0, w: width, h: height });
   return jpegOf(canvas, 0.75);
 }
 
@@ -152,7 +171,7 @@ export async function coverOf(image: DecodedImage, width = 300): Promise<string>
   const canvas = createCanvas(width, height);
   const ctx = context2d(canvas);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(image.source, (image.width - sw) / 2, 0, sw, sh, 0, 0, width, height);
+  drawPart(ctx, image, { x: (image.width - sw) / 2, y: 0, w: sw, h: sh }, { x: 0, y: 0, w: width, h: height });
   return jpegOf(canvas, 0.82);
 }
 
