@@ -280,14 +280,17 @@ function died(): number {
 }
 
 /** A page as it is now, and what it is to be coloured with. */
-const asIs = (page: Page, { palette, luck }: Way): string => `${page.id} ${markOf(page)} ${palette} ${luck}`;
+const asIs = (page: Page, { palette, luck }: Way): string => `${markOf(page)} ${palette} ${luck}`;
+
+/** What each page was when it was coloured last, by its id: it is not again until something changes, back to a palette it had for one. */
+type Tried = Map<string, string>;
 
 /** The most useful page to colour next, but those already `tried` as they are; `alone`: no other than the one being read. */
-const nextOf = (pages: Page[], current: number, way: Way, tried: Set<string>, alone = false): Page | undefined =>
+const nextOf = (pages: Page[], current: number, way: Way, tried: Tried, alone = false): Page | undefined =>
   paintOrder(pages.length, current)
     .slice(0, alone ? 1 : pages.length)
     .map((i) => pages[i])
-    .find((p) => !p.hollow && !fits(p.tint, p, way) && !tried.has(asIs(p, way)));
+    .find((p) => !p.hollow && !fits(p.tint, p, way) && tried.get(p.id) !== asIs(p, way));
 
 /**
  * Colours the pages one at a time, always the most useful one next, until all
@@ -299,7 +302,7 @@ export async function paintAll(
   title: string,
   signal: AbortSignal,
   paint: (page: Page, title: string, signal: AbortSignal) => Promise<unknown> = coloursOf,
-  tried = new Set<string>(),
+  tried: Tried = new Map(),
   alone = () => false,
 ): Promise<boolean> {
   const start = performance.now();
@@ -316,7 +319,7 @@ export async function paintAll(
     const way = wayOf(title);
     const next = nextOf(pages(), current(), way, tried, alone());
     if (!next) break;
-    tried.add(asIs(next, way));
+    tried.set(next.id, asIs(next, way));
     busy = true;
     mark();
     const colours = await paint(next, title, signal).catch((err: unknown) => void (why = err));
@@ -398,7 +401,7 @@ export function useColours(chapter: Chapter | null | undefined, pages: Page[] | 
     if (!active) return;
     const stop = new AbortController();
     const { signal } = stop;
-    const tried = new Set<string>();
+    const tried: Tried = new Map();
     const now = () => latest.current.pages ?? [];
     const at = () => latest.current.current;
     const alone = () => latest.current.choosing;

@@ -518,7 +518,7 @@ describe('the painter', () => {
     const done: number[] = [];
     let choosing = true;
     const paint = async (p: Page) => (done.push(p.index), { v: TINT_V });
-    const tried = new Set<string>();
+    const tried = new Map<string, string>();
     await paintAll(() => pages, () => 2, TITLE, NEVER, paint, tried, () => choosing);
     expect(done).toEqual([2]);
     choosing = false;
@@ -694,6 +694,26 @@ describe('the palette of a series', () => {
     choosePalette(TITLE, 'sakura');
     await paintAll(() => pages, () => 0, TITLE, NEVER, paint);
     expect(done).toEqual([0, 1, 3]);
+  });
+
+  it('may be one it had before: its pages are made again, once', async () => {
+    const pages = [pageOf(0)];
+    const made: string[] = [];
+    const paint = async () => {
+      made.push(wayOf(TITLE).palette);
+      return (pages[0] = { ...pages[0], tint: { v: TINT_V, layer: 'new', ...wayOf(TITLE) } });
+    };
+    const tried = new Map<string, string>();
+    for (const name of ['natural', 'sakura', 'natural', 'natural', 'sakura']) {
+      choosePalette(TITLE, name);
+      await paintAll(() => pages, () => 0, TITLE, NEVER, paint, tried);
+    }
+    expect(made).toEqual(['natural', 'sakura', 'natural', 'sakura']);
+    // (What the reader knows of its pages comes a little later: that is no reason to make them twice.)
+    const late = vi.fn(async () => ({ v: TINT_V }));
+    choosePalette(TITLE, 'ocean');
+    await paintAll(() => pages, () => 0, TITLE, NEVER, late, tried);
+    expect(late).toHaveBeenCalledTimes(1);
   });
 });
 
