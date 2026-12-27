@@ -1,9 +1,9 @@
 /** Runs a small network away from the screen: a page takes it a second or two (see nets.ts, tintpage.ts). */
 import { LetterNet, TintNet } from './smallnets';
-import { paint, type Drawn } from './tint';
+import { Cut, type Drawn } from './tint';
 import { study } from './tintstudy';
 
-const scope = self as unknown as { onmessage: ((e: MessageEvent) => void) | null; postMessage: (message: unknown, transfer?: Transferable[]) => void };
+const scope = globalThis as unknown as { onmessage: ((e: MessageEvent) => void) | null; postMessage: (message: unknown, transfer?: Transferable[]) => void };
 
 /** The networks, and what each makes of a picture whose sides are multiples of `STEP`. */
 export const NETS = {
@@ -12,14 +12,23 @@ export const NETS = {
     const net = new LetterNet(file);
     return (rgba: Uint8ClampedArray, w: number, h: number): Uint8Array[] => net.run(rgba, w, h);
   },
-  /** Greys → the layer of colour, RGBA (none for a picture that has its own), then what is known of the series. */
+  /** Greys → the layer of colour, RGBA (none for a picture that has its own), then what is known of the series; or the page in small in each palette `tried`. */
   tint(file: ArrayBuffer) {
     const net = new TintNet(file);
-    return (grey: Uint8ClampedArray, w: number, h: number, drawn: Drawn = { luck: 1, known: new Float32Array(0) }): Uint8Array[] => {
-      const bytes = new Uint8Array(grey.buffer, grey.byteOffset, grey.length);
-      const told = net.run(bytes, w, h);
-      if (drawn.own) return [new Uint8Array(0), new Uint8Array(study(drawn.own, w, told, net.shades, drawn.known).buffer)];
-      const { layer, known } = paint(bytes, w, h, told, net.shades, drawn);
+    /** The last page, cut into its things: seen in other colours, it is not looked at again. */
+    let last: { grey: Uint8Array; w: number; page: Cut } | undefined;
+    const pageOf = (grey: Uint8Array, w: number, h: number): Cut => {
+      if (last?.w === w && last.grey.length === grey.length && last.grey.every((v, i) => v === grey[i])) return last.page;
+      last = undefined;
+      const page = new Cut(grey, w, h, net.run(grey, w, h), net.shades);
+      last = { grey, w, page };
+      return page;
+    };
+    return (pixels: Uint8ClampedArray, w: number, h: number, drawn: Drawn = { luck: 1, known: new Float32Array(0) }): Uint8Array[] => {
+      const page = pageOf(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.length), w, h);
+      if (drawn.own) return [new Uint8Array(0), new Uint8Array(study(page, drawn.own, w, drawn.known).buffer)];
+      if (drawn.tried) return drawn.tried.map((palette) => new Uint8Array(page.small({ ...drawn, palette }).buffer));
+      const { layer, known } = page.paint(drawn);
       return [new Uint8Array(layer.buffer), new Uint8Array(known.buffer)];
     };
   },

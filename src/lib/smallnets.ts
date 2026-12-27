@@ -302,17 +302,21 @@ const FAR = [1, 2, 4, 1] as const;
 export const SHADES = 96;
 /** What a place is like, in a few numbers: those of a garment are the same in the next panel, those of another garment are not. */
 export const TRAITS = 8;
+/** Whether a place and the one so many rows, so many columns farther are of one thing: above 0, more likely than not. */
+export const LINKS = [[0, 1], [1, 0], [0, 4], [4, 0], [0, 12], [12, 0], [8, 8], [8, -8]] as const;
+/** All it says of a place. */
+export const SAID = SHADES + TRAITS + LINKS.length;
 
 function tintLayers(): Layer[] {
   const [a, b, c, d] = BACK;
   const down = DEEP.flatMap((n, l) => Array.from({ length: n }, (_, k): Layer => [k > 0 ? BRUSH[l] : l > 0 ? BRUSH[l - 1] : 1, BRUSH[l], 9]));
   return [
     ...down, [BRUSH[3], BRUSH[4], 9], ...twice(BRUSH[4], FAR.length),
-    [BRUSH[4], d, 1], [BRUSH[3], d, 1], ...twice(d), [d, c, 1], ...twice(c), [c, b, 1], ...twice(b), [b, a, 1], [BRUSH[0], a, 1], ...twice(a), [a, SHADES + TRAITS, 1],
+    [BRUSH[4], d, 1], [BRUSH[3], d, 1], ...twice(d), [d, c, 1], ...twice(c), [c, b, 1], ...twice(b), [b, a, 1], [BRUSH[0], a, 1], ...twice(a), [a, SAID, 1],
   ];
 }
 
-/** What it says of a page: for each square of two pixels by two, how likely each shade is (`SHADES` numbers, any size), then its traits. */
+/** What it says of a page: for each square of two pixels by two, how likely each shade is (`SHADES` numbers, any size), its traits, its links. */
 export interface Told {
   w: number;
   h: number;
@@ -350,7 +354,7 @@ export class TintNet extends SmallNet {
       });
       this.back = BACK.map((c, l) => ({ x: plane(c, l), t: plane(c, l) }));
       this.aside = this.plane(1, Math.max(...BACK.map((c, l) => (w / (4 << l)) * (h / (4 << l)) * c)), 1, 0).at;
-      this.result = plane(SHADES + TRAITS, 0, 0);
+      this.result = plane(SAID, 0, 0);
     });
     const { input, maps, back, result } = this;
     const heap = this.heap();
@@ -380,7 +384,7 @@ export class TintNet extends SmallNet {
       up = x;
     }
     this.conv(up, result, { taps: 1, relu: 0 });
-    return { w: w / 2, h: h / 2, said: this.heap().subarray(result.at / 4, result.at / 4 + (w / 2) * (h / 2) * (SHADES + TRAITS)), room: this.lend(result.at) };
+    return { w: w / 2, h: h / 2, said: this.heap().subarray(result.at / 4, result.at / 4 + (w / 2) * (h / 2) * SAID), room: this.lend(result.at) };
   }
 
   private copy(from: Plane, to: Plane): void {

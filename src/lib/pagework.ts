@@ -280,6 +280,9 @@ export const greyPage = (page: Page): Promise<boolean> => on(page, (picture) => 
 export const tintPage = (page: Page, erased: Erased[], drawn: Drawn, signal: AbortSignal): Promise<Tinted | null | undefined> =>
   on(page, (picture) => run('tint', picture, signal, [erased, drawn]));
 
+/** A page in small in each of the palettes `drawn.tried` (see tintpage.ts); none: it has its own colours; undefined: not made. */
+export const tryPalettes = (page: Page, erased: Erased[], drawn: Drawn): Promise<string[] | undefined> => on(page, (picture) => run('palettes', picture, NEVER, [erased, drawn]));
+
 /** What is known of the colours of a series after a picture of it (see tintpage.ts); undefined: nothing more. */
 export const studyPage = (source: Page | { blob: Blob }, drawn: Drawn): Promise<Known | undefined> => on(source, (picture) => run('study', picture, NEVER, [drawn]));
 

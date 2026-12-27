@@ -1,24 +1,25 @@
 /**
- * Colour for the pages that have none: which series are read in colour and
- * with which luck (kept on the device), whether a chapter is in black and
- * white, and the painter, which colours its pages one after the other while it
- * is open, the one being read first (tintpage.ts). A page is never changed: its
- * colours are a layer kept beside it, put over it or not.
+ * Colour for the pages that have none: which series are read in colour, in
+ * which palette and with which luck (kept on the device), whether a chapter is
+ * in black and white, and the painter, which colours its pages one after the
+ * other while it is open, the one being read first (tintpage.ts). A page is
+ * never changed: its colours are a layer kept beside it, put over it or not.
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { bytesOf } from './bytes';
 import { getChapter, getPagesById, patchChapter, patchPage } from './db';
 import { erasedOf, type Erased } from './layout';
 import { logInfo, logWarn } from './log';
-import { greyPage, studyPage, tintPage } from './pagework';
+import { greyPage, studyPage, tintPage, tryPalettes } from './pagework';
 import { seriesOf } from './series';
 import type { Known } from './tint';
 import { trueOnes } from './tintluck';
+import { paletteOf, PALETTES } from './tintpalettes';
 import { getSettings, useSettings } from './settings';
 import type { Chapter, Page } from './types';
 
 /** What makes the layers: with another number, those already made are made again. */
-export const TINT_V = 2;
+export const TINT_V = 3;
 
 const listeners = new Set<() => void>();
 const subscribe = (l: () => void) => {
@@ -73,8 +74,10 @@ class Kept<T> {
 const chosen = new Kept<0 | 1>('webtrad.colour');
 /** How many times other colours were asked for a series. */
 const again = new Kept<number>('webtrad.colour.again');
-/** What is known of the series coloured last, with which luck (tint.ts), and what was looked at to know it: covers, chapters. */
-const things = new Kept<{ v: number; luck: number; known: number[]; seen?: string[] }>('webtrad.colour.known', 40);
+/** The palette chosen for a series, by its name. */
+const palettes = new Kept<string>('webtrad.colour.palette');
+/** What is known of the series coloured last, in which palette and with which luck (tint.ts), and what was looked at to know it: covers, chapters. */
+const things = new Kept<{ v: number; luck: number; palette?: string; known: number[]; seen?: string[] }>('webtrad.colour.known', 40);
 
 const keyOf = (title: string) => seriesOf(title).key || title;
 
@@ -84,7 +87,7 @@ export const inColour = (title: string): boolean => (chosen.of(keyOf(title)) ?? 
 export const setInColour = (title: string, on: boolean): void => chosen.set(keyOf(title), on ? 1 : 0);
 
 /** The lucks there are: likely colours, varied, unlike from one to the next, each looked at on some pages (tools/colour/lucks.mjs). */
-export const LUCKS = [76, 267, 210, 139, 231, 61, 229, 380, 393, 342, 131, 388, 276, 29, 227, 53];
+export const LUCKS = [119, 378, 241, 127, 141, 116, 343, 165, 333, 206, 8, 268, 187, 231, 154, 29];
 
 /**
  * The luck of a series: what draws the colours that nothing on its pages
@@ -98,20 +101,37 @@ export function luckOf(title: string): number {
   return LUCKS[((n >>> 0) + (again.of(key) ?? 0)) % LUCKS.length];
 }
 
+/** What a series is coloured with. */
+export interface Way {
+  palette: string;
+  luck: number;
+}
+
+/** That of a series: the palette chosen for it, that of the settings, or natural colours. */
+export const wayOf = (title: string): Way => ({ palette: paletteOf(palettes.of(keyOf(title)) ?? getSettings().palette).name, luck: luckOf(title) });
+
+const sameWay = (a: Partial<Way>, b: Way): boolean => a.luck === b.luck && paletteOf(a.palette).name === b.palette;
+
+/** The palette of a series, whose pages are then shown in colour. */
+export function choosePalette(title: string, name: string): void {
+  palettes.set(keyOf(title), name);
+  if (!inColour(title)) setInColour(title, true);
+}
+
 const thingsOf = (title: string) => {
   const kept = things.of(keyOf(title));
   return kept?.v === TINT_V ? kept : undefined;
 };
 
-/** What is known of the colours of a series, drawn with this luck (with another one, only what its pictures in colour told). */
-function knownOf(title: string, luck: number): Known {
+/** What is known of the colours of a series, coloured this way (in another one, only what its pictures in colour told). */
+function knownOf(title: string, way: Way): Known {
   const kept = thingsOf(title);
   const known = Float32Array.from(kept?.known ?? []);
-  return kept?.luck === luck ? known : trueOnes(known);
+  return kept && sameWay(kept, way) ? known : trueOnes(known);
 }
 
-const remember = (title: string, luck: number, known: Known, seen = thingsOf(title)?.seen): void =>
-  things.set(keyOf(title), { v: TINT_V, luck, known: Array.from(known, (n) => Math.round(n * 1000) / 1000), ...(seen ? { seen } : {}) });
+const remember = (title: string, way: Way, known: Known, seen = thingsOf(title)?.seen): void =>
+  things.set(keyOf(title), { v: TINT_V, ...way, known: Array.from(known, (n) => Math.round(n * 1000) / 1000), ...(seen ? { seen } : {}) });
 
 /** The first pages of a chapter, often in colour in a volume; how many that are so is enough to know its colours. */
 const FIRST = 6;
@@ -127,11 +147,12 @@ async function lookAtColours(chapter: Chapter): Promise<void> {
   const { title, id, seriesCover } = chapter;
   const cover = seriesCover?.startsWith('data:') ? seriesCover : undefined;
   const seen = thingsOf(title)?.seen ?? [];
+  const way = wayOf(title);
   const image = cover && `${cover.length} ${cover.slice(-24)}`;
   let known: Known | undefined;
   const found: string[] = [];
   const look = async (source: Page | { blob: Blob }, name: string) => {
-    const now = await studyPage(source, { luck: 0, known: known ?? knownOf(title, luckOf(title)) }).catch(() => undefined);
+    const now = await studyPage(source, { luck: 0, known: known ?? knownOf(title, way) }).catch(() => undefined);
     if (now) found.push(name);
     return (known = now ?? known) === now && Boolean(now);
   };
@@ -141,7 +162,7 @@ async function lookAtColours(chapter: Chapter): Promise<void> {
   for (const page of first) if (coloured < ENOUGH && !page.hollow && (await look(page, `page ${page.index + 1}`))) coloured++;
   // (Pages not downloaded yet: looked at again another time.)
   const now = [...new Set([...seen, ...(image ? [image] : []), ...(first.some((p) => p.hollow) ? [] : [id])])].slice(-SEEN);
-  if (known || now.length !== seen.length) remember(title, luckOf(title), known ?? knownOf(title, luckOf(title)), now);
+  if (known || now.length !== seen.length) remember(title, way, known ?? knownOf(title, way), now);
   if (found.length) logInfo('job', `Couleurs retrouvées : ${found.join(', ')}`);
 }
 
@@ -202,23 +223,22 @@ const markOf = (page: Page): number =>
   erasedOn(page).reduce((mark, { x, y, w, h, patch }) => [x, y, w, h, patch?.length ?? 1].reduce((m, v) => (Math.imul(m, 31) + Math.round(v)) | 0, mark), 0);
 
 /** Whether these are the colours of a page as it is now: its texts taken off since, theirs would still spell them. */
-const fits = (tint: Page['tint'], page: Page, luck: number): boolean =>
-  tint?.v === TINT_V && (!tint.layer || (tint.luck === luck && (page.status !== 'done' || (tint.of ?? 0) === markOf(page))));
+const fits = (tint: Page['tint'], page: Page, way: Way): boolean => tint?.v === TINT_V && (!tint.layer || (sameWay(tint, way) && (page.status !== 'done' || (tint.of ?? 0) === markOf(page))));
 
 /** Those made for a page read before it had them. */
 const made = new WeakMap<Page, Page['tint']>();
 
 /** The colours of a page of the series of this `title`, made now when it has none that fit, and kept; undefined: the device cannot make them. */
 export async function coloursOf(page: Page, title: string, signal: AbortSignal = NEVER): Promise<Page['tint']> {
-  const luck = luckOf(title);
-  const kept = [page.tint, made.get(page)].find((t) => fits(t, page, luck));
+  const way = wayOf(title);
+  const kept = [page.tint, made.get(page)].find((t) => fits(t, page, way));
   if (kept) return kept;
   await coloursLooked(page.chapterId);
-  const tinted = await tintPage(page, erasedOn(page), { luck, known: knownOf(title, luck) }, signal);
+  const tinted = await tintPage(page, erasedOn(page), { ...way, known: knownOf(title, way) }, signal);
   if (tinted === undefined) return undefined;
-  if (tinted && luckOf(title) === luck) remember(title, luck, tinted.known);
+  if (tinted && sameWay(wayOf(title), way)) remember(title, way, tinted.known);
   const of = markOf(page);
-  const tint = { v: TINT_V, ...(tinted ? { layer: tinted.layer, luck } : {}), ...(tinted && of ? { of } : {}) };
+  const tint = { v: TINT_V, ...(tinted ? { layer: tinted.layer, ...way } : {}), ...(tinted && of ? { of } : {}) };
   made.set(page, tint);
   await patchPage(page.id, { tint });
   return tint;
@@ -259,14 +279,15 @@ function died(): number {
   return deaths;
 }
 
-/** A page as it is now, and the luck it is to be coloured with. */
-const asIs = (page: Page, luck: number): string => `${page.id} ${markOf(page)} ${luck}`;
+/** A page as it is now, and what it is to be coloured with. */
+const asIs = (page: Page, { palette, luck }: Way): string => `${page.id} ${markOf(page)} ${palette} ${luck}`;
 
-/** The most useful page to colour next, but those already `tried` as they are. */
-const nextOf = (pages: Page[], current: number, luck: number, tried: Set<string>): Page | undefined =>
+/** The most useful page to colour next, but those already `tried` as they are; `alone`: no other than the one being read. */
+const nextOf = (pages: Page[], current: number, way: Way, tried: Set<string>, alone = false): Page | undefined =>
   paintOrder(pages.length, current)
+    .slice(0, alone ? 1 : pages.length)
     .map((i) => pages[i])
-    .find((p) => !p.hollow && !fits(p.tint, p, luck) && !tried.has(asIs(p, luck)));
+    .find((p) => !p.hollow && !fits(p.tint, p, way) && !tried.has(asIs(p, way)));
 
 /**
  * Colours the pages one at a time, always the most useful one next, until all
@@ -279,6 +300,7 @@ export async function paintAll(
   signal: AbortSignal,
   paint: (page: Page, title: string, signal: AbortSignal) => Promise<unknown> = coloursOf,
   tried = new Set<string>(),
+  alone = () => false,
 ): Promise<boolean> {
   const start = performance.now();
   let done = 0;
@@ -291,10 +313,10 @@ export async function paintAll(
     return false;
   }
   while (!signal.aborted && failed < GIVE_UP) {
-    const luck = luckOf(title);
-    const next = nextOf(pages(), current(), luck, tried);
+    const way = wayOf(title);
+    const next = nextOf(pages(), current(), way, tried, alone());
     if (!next) break;
-    tried.add(asIs(next, luck));
+    tried.add(asIs(next, way));
     busy = true;
     mark();
     const colours = await paint(next, title, signal).catch((err: unknown) => void (why = err));
@@ -327,7 +349,10 @@ export interface Colours {
   /** Its colours are shown. */
   on: boolean;
   set: (on: boolean) => void;
-  /** Other ones for the whole series. */
+  /** Its palette, and another one for the whole series. */
+  palette: string;
+  choose: (palette: string) => void;
+  /** The same palette, given out otherwise. */
   others: () => void;
   /** Pages coloured so far, while the others are. */
   painting: { done: number; total: number } | null;
@@ -338,15 +363,20 @@ export interface Colours {
 /** The chapter needs a moment to open before anything else is asked of the device. */
 const SETTLED = 700;
 
-/** The colours of the chapter being read: its pages are painted while it is open, then the first ones of the `next` one. */
-export function useColours(chapter: Chapter | null | undefined, pages: Page[] | undefined, current: number, next: string | undefined): Colours {
+/**
+ * The colours of the chapter being read: its pages are painted while it is
+ * open, then the first ones of the `next` one. While a palette is being chosen,
+ * only the page being read is: it changes at once, and nothing is painted in vain.
+ */
+export function useColours(chapter: Chapter | null | undefined, pages: Page[] | undefined, current: number, next: string | undefined, choosing = false): Colours {
   const title = chapter?.title ?? '';
   const id = chapter?.id;
   useSettings();
   const on = useSyncExternalStore(subscribe, () => title !== '' && inColour(title));
   const luck = useSyncExternalStore(subscribe, () => luckOf(title));
-  const latest = useRef({ chapter, pages, current });
-  latest.current = { chapter, pages, current };
+  const palette = useSyncExternalStore(subscribe, () => wayOf(title).palette);
+  const latest = useRef({ chapter, pages, current, choosing });
+  latest.current = { chapter, pages, current, choosing };
   const [running, setRunning] = useState(false);
   const [failed, setFailed] = useState(false);
   const whole = Boolean(pages?.length);
@@ -361,9 +391,9 @@ export function useColours(chapter: Chapter | null | undefined, pages: Page[] | 
   const active = on && grey === true && whole;
   const following = useRef(next);
   following.current = next;
-  /** Called when the pages change: a page translated since is coloured again, without the letters now off its drawing. And when other colours are asked. */
+  /** Called when the pages change: a page translated since is coloured again, without the letters now off its drawing. And when other colours are asked, or chosen. */
   const changed = useRef<(() => void) | undefined>(undefined);
-  useEffect(() => changed.current?.(), [pages, luck]);
+  useEffect(() => changed.current?.(), [pages, luck, palette, choosing, choosing && current]);
   useEffect(() => {
     if (!active) return;
     const stop = new AbortController();
@@ -371,12 +401,13 @@ export function useColours(chapter: Chapter | null | undefined, pages: Page[] | 
     const tried = new Set<string>();
     const now = () => latest.current.pages ?? [];
     const at = () => latest.current.current;
+    const alone = () => latest.current.choosing;
     const timer = setTimeout(async () => {
       setFailed(false);
       for (let ahead = false; !signal.aborted; ) {
-        if (nextOf(now(), at(), luckOf(title), tried)) {
+        if (nextOf(now(), at(), wayOf(title), tried, alone())) {
           setRunning(true);
-          const able = await paintAll(now, at, title, signal, coloursOf, tried);
+          const able = await paintAll(now, at, title, signal, coloursOf, tried, alone);
           if (signal.aborted) return;
           setRunning(false);
           if (!able) {
@@ -384,7 +415,7 @@ export function useColours(chapter: Chapter | null | undefined, pages: Page[] | 
             setInColour(title, false);
             return;
           }
-        } else if (!ahead) {
+        } else if (!ahead && !alone()) {
           ahead = true;
           if (following.current) await paintNext(following.current, signal).catch(() => undefined);
         } else await new Promise<void>((go) => (changed.current = go));
@@ -399,14 +430,63 @@ export function useColours(chapter: Chapter | null | undefined, pages: Page[] | 
   }, [active, id, title]);
 
   const set = useCallback((next: boolean) => setInColour(title, next), [title]);
+  const choose = useCallback((name: string) => choosePalette(title, name), [title]);
   const others = useCallback(() => otherColours(title), [title]);
-  const done = running ? pages!.filter((p) => p.tint?.v === TINT_V && (!p.tint.layer || p.tint.luck === luck)).length : 0;
+  const done = running ? pages!.filter((p) => p.tint?.v === TINT_V && (!p.tint.layer || sameWay(p.tint, { palette, luck }))).length : 0;
   return {
     possible: grey === true,
     on: on && grey === true,
     set,
+    palette,
+    choose,
     others,
-    painting: running && done < pages!.length ? { done, total: pages!.length } : null,
+    painting: running && !choosing && done < pages!.length ? { done, total: pages!.length } : null,
     failed,
   };
+}
+
+/** Palettes a page is shown in at once: the first ones on the screen do not wait for the last ones. */
+const SOME = 4;
+/** The page reached is looked at once it stays. */
+const STILL = 160;
+/** The pictures made last, and what of. */
+let shown: { of: string; pictures: Record<string, string> } = { of: '', pictures: {} };
+
+/** The page being read, in small, in each palette: a picture by its name, as they are made. While the chapter is in black and white too. */
+export function useTries(pages: Page[], current: number, title: string): Record<string, string> {
+  const luck = useSyncExternalStore(subscribe, () => luckOf(title));
+  // (Or the nearest one that has no colours of its own.)
+  const page = paintOrder(pages.length, current)
+    .map((i) => pages[i])
+    .find((p) => !p.hollow && !(p.tint?.v === TINT_V && !p.tint.layer));
+  const latest = useRef(page);
+  latest.current = page;
+  const what = page ? `${page.id} ${markOf(page)} ${luck}` : '';
+  const [seen, setSeen] = useState<Record<string, string>>(() => (shown.of === what ? shown.pictures : {}));
+  useEffect(() => {
+    if (!what) return;
+    let over = false;
+    const timer = setTimeout(async () => {
+      const page = latest.current!;
+      const own = wayOf(title).palette;
+      const had = shown.of === what ? Object.keys(shown.pictures) : [];
+      const names = PALETTES.map((p) => p.name).filter((name) => name !== own && !had.includes(name));
+      const all = [[own], ...Array.from({ length: Math.ceil(names.length / SOME) }, (_, i) => names.slice(i * SOME, (i + 1) * SOME))];
+      await coloursLooked(page.chapterId);
+      for (const tried of all) {
+        if (over) return;
+        const made = await tryPalettes(page, erasedOn(page), { luck, known: knownOf(title, { luck, palette: tried[0] }), tried }).catch((err: Error) => logWarn('job', `Aperçu des palettes impossible : ${err.message.slice(0, 160)}`));
+        if (over || !made?.length) return;
+        const now = Object.fromEntries(tried.map((name, i) => [name, made[i]]));
+        shown = { of: what, pictures: shown.of === what ? { ...shown.pictures, ...now } : now };
+        // (Those of the page before stay until then.)
+        setSeen((before) => ({ ...before, ...now }));
+      }
+    }, STILL);
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  }, [what, luck, title]);
+  return seen;
 }

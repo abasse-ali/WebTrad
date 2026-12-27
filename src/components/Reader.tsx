@@ -31,6 +31,7 @@ import { Cover } from './Cover';
 import { Icon } from './Icon';
 import { LangSelect } from './LangSelect';
 import { PageView } from './PageView';
+import { PaletteSheet } from './PaletteSheet';
 import { ReadAloud } from './ReadAloud';
 import { Range } from './Range';
 import { Sheet } from './Sheet';
@@ -108,7 +109,10 @@ export function Reader({ id }: { id: string }) {
   useEffect(() => () => forgetPageUrls(id), [id]);
 
   /** The colours given to a chapter in black and white. */
-  const colours = useColours(chapter, pages, current, siblings.next?.id);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const choosing = useRef(false);
+  choosing.current = paletteOpen;
+  const colours = useColours(chapter, pages, current, siblings.next?.id, paletteOpen);
   useEffect(() => {
     if (colours.failed) setNotice(t('reader.colour.failed'));
   }, [colours.failed, t]);
@@ -324,6 +328,7 @@ export function Reader({ id }: { id: string }) {
   /** A tap on the artwork shows or hides the bar (not the tap that closes the menu). */
   const onTap = useCallback(() => {
     if (Date.now() - lastDismiss.current <= 400) return;
+    if (choosing.current) return setPaletteOpen(false);
     // While the page scrolls on its own, a tap on the artwork pauses and resumes it.
     if (autoRef.current !== 'off') setAuto((a) => (a === 'play' ? 'pause' : 'play'));
     else setBarHidden((v) => !v);
@@ -608,7 +613,8 @@ export function Reader({ id }: { id: string }) {
   }, [failure]);
   // What the reader is interacting with keeps the bars in place.
   const open = editing || menuOpen || viewOpen || nowOpen || langOpen || renameOpen || exportOpen || draft !== null;
-  const hidden = barHidden && !open;
+  // (While its colours are chosen, the page is all there is over the sheet.)
+  const hidden = (barHidden || paletteOpen) && !open;
   // The page does not move under an open menu, dialog or bubble editor.
   useAutoScroll(auto === 'play' && !open && there, settings.scrollSpeed, () => setAuto('off'));
   const speed = clampSpeed(settings.scrollSpeed);
@@ -765,13 +771,13 @@ export function Reader({ id }: { id: string }) {
                 <Icon name="text" size={20} /> {t('reader.settings')}
               </button>
               {colours.possible && (
-                <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), colours.set(!colours.on))}>
-                  <Icon name="palette" size={20} /> {t(colours.on ? 'reader.colour.off' : 'reader.colour.on')}
+                <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), setPaletteOpen(true), colours.set(true))}>
+                  <Icon name="palette" size={20} /> {t(colours.on ? 'reader.palette' : 'reader.colour.on')}
                 </button>
               )}
               {colours.on && (
-                <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), colours.others())}>
-                  <Icon name="shuffle" size={20} /> {t('reader.colour.others')}
+                <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), colours.set(false))}>
+                  <Icon name="contrast" size={20} /> {t('reader.colour.off')}
                 </button>
               )}
               <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), setExportOpen(true))} disabled={!pages?.length}>
@@ -962,6 +968,7 @@ export function Reader({ id }: { id: string }) {
         </div>
       )}
       {notice && <Toast key={notice} text={notice} raised={!hidden || voiceOn || auto !== 'off'} onClose={() => setNotice(null)} />}
+      {paletteOpen && pages && <PaletteSheet colours={colours} pages={pages} current={current} title={chapter?.title ?? ''} onClose={() => setPaletteOpen(false)} />}
       {nowOpen && <NowSheet id={id} provider={providerName} usesAi={usesAi} exporting={exporting} colours={colours} onClose={() => setNowOpen(false)} />}
       {viewOpen && (
         <ReaderSettings

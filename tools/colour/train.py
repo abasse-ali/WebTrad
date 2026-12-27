@@ -5,12 +5,14 @@ python train.py <pairs dir[::first story]>[,<another>…] <repvgg_a0.pt> <out.pt
 Pairs: 00001_n.png (the page in black and white), 00001_c.jpg (the same coloured). One in twenty is never trained on.
 What is learned is the layer of colour that, multiplied by the grey page, gives the coloured one: black stays black, paper is white.
 And what makes two places alike: a garment is told apart from the others, and known again in the next panel, on another page (00001_m.png, 00001_d.jpg), on a cover (00001_v.jpg), by its traits.
+And whether two places near each other are of one thing, whatever is drawn on it (LINKS): it is then filled with one colour.
+SHARP: a folder where the same greys are larger, for the real pages; the app looks at a page 832 pixels wide.
 """
 import copy, glob, math, os, sys, time
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np, torch, torch.nn.functional as F
 from PIL import Image
-from net import ColourNet, SHADES, TRAITS
+from net import ColourNet, SHADES, TRAITS, LINKS, widened
 from paper import papers
 from faithful import kept as faithful
 from teacher import Helped
@@ -20,7 +22,9 @@ start = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] != '-' else None
 rate = float(sys.argv[6]) if len(sys.argv) > 6 else 1.5e-3
 dev = os.environ.get('DEV', 'cuda'); torch.backends.cudnn.benchmark = True; B = int(os.environ.get('B', 12)); SIDE = int(os.environ.get('SIDE', 512)); MOST = int(os.environ.get('MOST', 99999)); EVERY = float(os.environ.get('EVERY', 60)); ALIKE = float(os.environ.get('ALIKE', .3)); SEE = float(os.environ.get('SEE', 1)); CROSS = int(os.environ.get('CROSS', 1)); EVEN = float(os.environ.get('EVEN', .4)); EYE = os.environ.get('EYE', 'dinov2-small')
 HELP = os.environ.get('HELP', ''); TEACH = os.environ.get('TEACH', ''); HEED = float(os.environ.get('HEED', .6))     # the folder of the big network when it is the one that learns; what it learned when it teaches the small one, how much that one heeds it
-W, H = 640, 896
+TIED = float(os.environ.get('TIED', 1)); KNOWS = int(os.environ.get('KNOWS', 0)); ALL = SHADES + TRAITS     # how much the links count; whether the teacher knows them
+W, H = 640, 896; W2, H2 = W * 11 // 8, H * 11 // 8     # the colours' pages; their greys, seen from nearer
+SHARP = os.environ.get('SHARP', ''); LOOK = (1152, 832)     # the same greys as sharp as they were scanned; how large the app looks at a page
 
 # ---- the pages, all of them in memory (that of the graphics card when they are few): the greys as they are, the colours at half their size
 # A story is a page (n, c), maybe another one with the same people (m, d), maybe a cover that shows them in colour (v).
@@ -34,9 +38,15 @@ number = lambda k: int(k.rsplit('/', 1)[1]); stories = stories[:MOST]; pages = [
 # (Pages no one painted: the teacher tells what they could be.)
 plain = sorted(f for d in os.environ['PLAIN'].split(',') for f in glob.glob(d + '/*.png') + glob.glob(d + '/*.jpg')) if TEACH and os.environ.get('PLAIN') else []
 G = np.empty((len(pages) + len(plain), H, W), np.uint8); C4 = np.empty((len(pages) + len(plain), 4, H // 2, W // 2), np.uint8)
+S2 = {}
+def sharp(i, f):
+    """Its greys as they were scanned."""
+    f = f'{SHARP}/{os.path.basename(f)}'
+    if SHARP and os.path.exists(f): S2[i] = torch.from_numpy(np.asarray(Image.open(f)).copy())
 def read(i):
     """Its greys; at half their size its colours, and where the painter kept the drawing as it was."""
     _, a, b = pages[i]; g = np.asarray(Image.open(a).convert('L').resize((W, H), Image.LANCZOS)); c = Image.open(b).convert('RGB').resize((W, H), Image.LANCZOS); m = faithful(g, np.asarray(c)) if a != b else np.ones((H // 2, W // 2))
+    if '/vraies/' in a: sharp(i, a)
     G[i] = g; C4[i, :3] = np.asarray(c.resize((W // 2, H // 2), Image.BOX)).transpose(2, 0, 1); C4[i, 3] = m * 255; return float(m.mean())
 with ThreadPoolExecutor(8) as p: same = list(p.map(read, range(len(pages))))
 ok = [i for i, x in enumerate(same) if x > .35]; print(len(stories), 'stories,', len(pages), 'pages,', len(same) - len(ok), 'left out,', round(float(np.mean([same[i] for i in ok])), 2), 'of the others kept', flush=True)
@@ -44,22 +54,26 @@ aside = lambda i: number(stories[pages[i][0]]) % 20 == 7
 held = [i for i in ok if aside(i) and pages[i][1].endswith('_n.png')]; held = held[::max(1, math.ceil(len(held) / 48))]; train = [i for i in ok if not aside(i)]; story = [pages[i][0] for i in train]; others = {}
 for n, s in enumerate(story): others.setdefault(s, []).append(n)
 if plain:
-    def read_plain(i): G[len(pages) + i] = np.asarray(Image.open(plain[i]).convert('L').resize((W, H), Image.LANCZOS))
+    def read_plain(i): sharp(len(pages) + i, plain[i]); G[len(pages) + i] = np.asarray(Image.open(plain[i]).convert('L').resize((W, H), Image.LANCZOS))
     with ThreadPoolExecutor(8) as p: list(p.map(read_plain, range(len(plain))))
     C4[len(pages):, :3] = 255; C4[len(pages):, 3] = 0; print(len(plain), 'pages no one painted', flush=True)
     for n in range(len(plain)): others[len(stories) + n] = [len(train)]; train.append(len(pages) + n); story.append(len(stories) + n)
-G, C4 = torch.from_numpy(G), torch.from_numpy(C4); HG, HC = G[held].to(dev), C4[held].to(dev); more = {pages[i][0]: i for i in ok if aside(i) and pages[i][1].endswith(('_m.png', '_v.jpg'))}; MH = [more.get(pages[i][0]) for i in held]
+G, C4 = torch.from_numpy(G), torch.from_numpy(C4); seen = lambda i: F.interpolate(S2.get(i, G[i])[None, None].float(), size=LOOK, mode='bilinear', antialias=True, align_corners=False)[0, 0].round().clamp(0, 255).byte().to(dev); hues = lambda i: F.interpolate(C4[i][None].float(), size=(LOOK[0] // 2, LOOK[1] // 2), mode='bilinear', align_corners=False)[0].round().byte().to(dev)
+HG, HC = torch.stack([seen(i) for i in held]), torch.stack([hues(i) for i in held]); more = {pages[i][0]: i for i in ok if aside(i) and pages[i][1].endswith(('_m.png', '_v.jpg'))}; MH = [more.get(pages[i][0]) for i in held]
 if len(G) < int(os.environ.get("ONCARD", 0)): G, C4 = G.to(dev), C4.to(dev)
 # One more in twelve has nothing to colour: its paper stays white.
 PG = torch.from_numpy(papers(max(1, len(train) // 12), W, H)).to(dev); PC = F.avg_pool2d(PG[:, None].float(), 2).round().byte(); PC = torch.cat([PC, PC, PC, torch.full_like(PC, 255)], 1); N = len(train) + len(PG)
 def pair(i):
     """The i-th page to learn from: its greys, its colours."""
-    if i >= len(train): return PG[i - len(train)], PC[i - len(train)]
-    return G[train[i]].to(dev), C4[train[i]].to(dev)
+    if i >= len(train): return nearer(PG[i - len(train)]), PC[i - len(train)]
+    return nearer(S2.get(train[i], G[train[i]]).to(dev)), C4[train[i]].to(dev)
+def nearer(g):
+    """Greys as large as those of the sharpest pages."""
+    return g if g.shape[0] == H2 else F.interpolate(g[None, None].float(), size=(H2, W2), mode='bicubic', align_corners=False)[0, 0].round().clamp(0, 255).byte()
 def toned(g, c):
     """The greys of the page once coloured: what a cover, or a page printed in colour, looks like without them."""
-    g, c = g.float() / 255, c.float() / 255; f = F.avg_pool2d(g[None, None], 2)[0]; l = c / f.clamp_min(.1); l = l / l.amax(0, keepdim=True).clamp_min(1); v = (l * torch.tensor([.299, .587, .114], device=l.device)[:, None, None]).sum(0)
-    return (g * F.interpolate(v[None, None], scale_factor=2, mode='bilinear', align_corners=False)[0, 0] * 255).round().byte()
+    g, c = g.float() / 255, c.float() / 255; f = F.interpolate(g[None, None], size=c.shape[1:], mode='area')[0]; l = c / f.clamp_min(.1); l = l / l.amax(0, keepdim=True).clamp_min(1); v = (l * torch.tensor([.299, .587, .114], device=l.device)[:, None, None]).sum(0)
+    return (g * F.interpolate(v[None, None], size=g.shape, mode='bilinear', align_corners=False)[0, 0] * 255).round().byte()
 # (Those of people drawn more than once are looked at more often: that is how they are known again.)
 MEET = float(os.environ.get('MEET', .25)); met = [n for n in range(len(train)) if len(others[story[n]]) > 1]
 print(N, 'pages to learn from,', len(met), 'of them of people seen elsewhere,', len(HG), 'to check,', sum(m is not None for m in MH), 'of them with another picture of the same people', flush=True)
@@ -95,7 +109,7 @@ def shades():
             if (a == k).sum() > 4: c[k] = x[a == k].mean(0)
     return torch.cat([lab(torch.ones(1, 3, device=dev)), c])
 
-if start or TEACH: s = torch.load(TEACH or start, map_location=dev); C = s['shades'].to(dev)
+if start or TEACH: s = torch.load(TEACH or start, map_location='cpu'); C = s['shades'].to(dev)
 else: C = shades()
 def soft(x):
     """How much of each shade a colour (OKLab) is: its nearest ones."""
@@ -133,16 +147,16 @@ def retoned(g, c):
     was = flat[:, 0].clamp_min(.12); keep = ((was - .2) / .15).clamp(0, 1) * (.5 + .5 * r(1, 1)); new = torch.minimum((t / was) ** keep, 1 / was)
     return torch.where(r(1, 1, 1) < TONED, (g * F.interpolate(new[:, None], scale_factor=2, mode='bilinear', align_corners=False)).clamp(0, 1), g)
 
-SCALES = [.42, .48, .55, .62, .7, .78, .86, .94, 1., 1.12, 1.3]
+SCALES = [.5, .58, .66, .76, .86, .96, 1.08, 1.2, 1.3, 1.45, 1.6]
 def batch():
     """Greys, colours at half their size, and which story each place comes from (small pages are laid side by side). The second half shows the same stories as the first one: another page, a cover, or the page itself as it looks coloured then turned to greys."""
-    k = SCALES[int(torch.randint(len(SCALES), (1,)))]; side = int(round(SIDE / k / 4)) * 4; gs, cs, ps, told = [], [], [], []
+    k = SCALES[int(torch.randint(len(SCALES), (1,)))]; side = int(round(SIDE / k / 8)) * 8; q = lambda v: v * 11 // 8; gs, cs, ps, told = [], [], [], []
     for b in range(B):
-        g = torch.full((side, side), 255, dtype=torch.uint8, device=dev); c = torch.full((4, side // 2, side // 2), 255, dtype=torch.uint8, device=dev); p = torch.zeros((side // 2, side // 2), device=dev); n = 0; first = b < B - B // 2; mine = []
-        x0 = -2 * int(torch.randint(0, W // 2, (1,))) if side > W * .9 else -2 * int(torch.randint(0, max(1, (W - side) // 2 + 1), (1,)))
+        g = torch.full((q(side), q(side)), 255, dtype=torch.uint8, device=dev); c = torch.full((4, side // 2, side // 2), 255, dtype=torch.uint8, device=dev); p = torch.zeros((side // 2, side // 2), device=dev); n = 0; first = b < B - B // 2; mine = []
+        x0 = -8 * int(torch.randint(0, W // 8, (1,))) if side > W * .9 else -8 * int(torch.randint(0, max(1, (W - side) // 8 + 1), (1,)))
         x = x0
         while x < side:
-            y = -2 * int(torch.randint(0, H // 2, (1,))) if side > H * .8 else -2 * int(torch.randint(0, max(1, (H - side) // 2 + 1), (1,)))
+            y = -8 * int(torch.randint(0, H // 8, (1,))) if side > H * .8 else -8 * int(torch.randint(0, max(1, (H - side) // 8 + 1), (1,)))
             while y < side:
                 if first: i, grey = met[int(torch.randint(len(met), (1,)))] if met and torch.rand(1) < MEET else int(torch.randint(N, (1,))), torch.rand(1) < .1; tag = n + 1
                 else:
@@ -152,10 +166,10 @@ def batch():
                 n += 1; mine.append((tag, i, grey)); flip = torch.rand(1) < .5
                 a, d, e, f = max(0, x), max(0, y), min(side, x + W), min(side, y + H)
                 pg, pc = pair(i); pg = toned(pg, pc[:3]) if grey and i < len(train) else pg; pg, pc = (pg.flip(1), pc.flip(2)) if flip else (pg, pc)
-                g[d:f, a:e] = pg[d - y:f - y, a - x:e - x]; c[:, d // 2:f // 2, a // 2:e // 2] = pc[:, (d - y) // 2:(f - y) // 2, (a - x) // 2:(e - x) // 2]; p[d // 2:f // 2, a // 2:e // 2] = tag; y += H
+                g[q(d):q(f), q(a):q(e)] = pg[q(d - y):q(f - y), q(a - x):q(e - x)]; c[:, d // 2:f // 2, a // 2:e // 2] = pc[:, (d - y) // 2:(f - y) // 2, (a - x) // 2:(e - x) // 2]; p[d // 2:f // 2, a // 2:e // 2] = tag; y += H
             x += W
         gs.append(g); cs.append(c); ps.append(p); told.append(mine)
-    g = F.interpolate(torch.stack(gs)[:, None].float() / 255, size=(SIDE, SIDE), mode='bilinear', antialias=k < 1, align_corners=False).clamp(0, 1)
+    g = F.interpolate(torch.stack(gs)[:, None].float() / 255, size=(SIDE, SIDE), mode='bilinear', antialias=k < 11 / 8, align_corners=False).clamp(0, 1)
     c = F.interpolate(torch.stack(cs).float() / 255, size=(SIDE // 2, SIDE // 2), mode='bilinear', antialias=k < 1, align_corners=False).clamp(0, 1)
     # (Its colours stay what they were: a darker grey asks for a lighter layer.)
     if TONED: g = retoned(g, c[:, :3])
@@ -186,6 +200,35 @@ def alike(t, x, w, page, many=224):
     z = z.masked_fill(~(same | other), -1e4); q = z - torch.logsumexp(z, 2, keepdim=True); n = same.sum(2); a = (n > 0) & (other.sum(2) > 0)
     return -((q * same).sum(2) / n.clamp_min(1))[a].mean() if a.any() else t.sum() * 0
 
+def reached(x, v, d, back):
+    """For each place the colour of the nearest one that has one, itself or up to five farther along `d` (a line is crossed), and whether there is one."""
+    for _ in range(5):
+        y, u = torch.roll(x, 1 if back else -1, d), torch.roll(v, 1 if back else -1, d); e = 0 if back else x.shape[d] - 1
+        u = u.index_fill(d, torch.tensor([e], device=u.device), False); x = torch.where(v[..., None], x, y); v = v | u
+    return x, v
+
+def moved(z, dy, dx):
+    """The map as seen from the place `dy`, `dx` away; and where that place is on the page."""
+    b, h, w = z.shape[:3]; o = torch.roll(z, (-dy, -dx), (1, 2)); ok = torch.zeros((b, h, w), dtype=torch.bool, device=z.device); ok[:, :h - dy, max(0, -dx):w - max(0, dx)] = True; return o, ok
+
+def far_apart(a, b): d = a - b; return torch.sqrt((d[..., 1:] ** 2).sum(-1) + (.4 * d[..., 0]) ** 2 + 1e-9)
+
+def tied(x, v, page=None):
+    """For each link, 1: one colour, 0: two, and where it is told (neither too near nor too far to say, both on one page)."""
+    out = []
+    for dy, dx in LINKS:
+        if dy + abs(dx) == 1: d = 1 if dy else 2; (a, va), (c, vc) = reached(x, v, d, True), reached(x, v, d, False)
+        else: a = c = x; va = vc = v
+        b, ok = moved(c, dy, dx); vb, _ = moved(vc, dy, dx); f = far_apart(a, b); told = va & vb & ok & ((f < .045) | (f > .1))
+        if page is not None: told &= moved(page, dy, dx)[0] == page
+        out.append((f < .07, told))
+    return torch.stack([o[0] for o in out], 1), torch.stack([o[1] for o in out], 1)
+
+def tied_loss(y, same, told):
+    """Lines that part two things are few: they count as much as all the rest."""
+    e = F.binary_cross_entropy_with_logits(y.float(), same.float(), reduction='none'); a, b = same & told, ~same & told; s = lambda m: (e * m).sum((0, 2, 3)) / m.sum((0, 2, 3)).clamp_min(1)
+    return ((s(a) + s(b)) / 2).mean()
+
 class Eye:
     """A big network that knows what things are (DINOv2 small, Apache 2.0) looks at the coloured page: ours learns to see the same in the grey one."""
     def __init__(s, many):
@@ -205,18 +248,19 @@ class Hint:
 @torch.no_grad()
 def checked(n):
     """On the pages kept aside: how unlikely the true colours seem to it; how sure it is of skins; how white the paper stays; how well traits tell a colour from another."""
-    n.eval(); a = np.zeros(4); m = 0; auc, far_ = [], []
-    for i in range(0, len(HG), 4):
-        g = HG[i:i + 4][:, None].float() / 255; c = HC[i:i + 4, :3].float() / 255; ours = (HC[i:i + 4, 3] > 250).float()
+    torch.cuda.empty_cache(); n.eval(); a = np.zeros(4); m = 0; auc, far_ = [], []; good, many = np.zeros((2, len(LINKS))), np.zeros((2, len(LINKS)))
+    for i in range(0, len(HG), AT):
+        g = HG[i:i + AT][:, None].float() / 255; c = HC[i:i + AT, :3].float() / 255; ours = (HC[i:i + AT, 3] > 250).float()
         with torch.amp.autocast(dev, dtype=torch.bfloat16, enabled=dev == 'cuda'): y = n(g)
         l, w = layer(half(g), c); x = lab(l.permute(0, 2, 3, 1)); w = w[:, 0] * ours; a[0] += told_loss(y[:, :SHADES], x, w).item() * len(g); m += len(g)
         p = torch.softmax(y[:, :SHADES].float(), 1); near = torch.cdist(x.flatten(0, 2), C).argmin(1).view(w.shape); q = SKIN[near] & (w > .9); a[1] += (p[:, SKIN].sum(1)[q].mean().item() if q.any() else 1) * len(g)
         white = (l.amin(1) > .97) & (w > .9); a[2] += (p[:, 0][white] > .5).float().mean().item() * len(g)
-        t = F.normalize(y[:, SHADES:].float(), dim=1)
+        t = F.normalize(y[:, SHADES:ALL].float(), dim=1); same, told = tied(x, w > .5); yes = y[:, ALL:] > 0
+        for k, q in enumerate((same & told, ~same & told)): good[k] += ((yes == (k == 0)) & q).sum((0, 2, 3)).cpu().numpy(); many[k] += q.sum((0, 2, 3)).cpu().numpy()
         # (The other picture of the same people, or the page itself coloured then turned to greys.)
-        O = [(G[MH[i + b]].to(dev), C4[MH[i + b]].to(dev)) if MH[i + b] is not None else (toned(HG[i + b], HC[i + b, :3]), HC[i + b]) for b in range(len(g))]; g2 = torch.stack([o[0] for o in O])[:, None].float() / 255; c2 = torch.stack([o[1] for o in O]).float() / 255
+        O = [(seen(MH[i + b]), hues(MH[i + b])) if MH[i + b] is not None else (toned(HG[i + b], HC[i + b, :3]), HC[i + b]) for b in range(len(g))]; g2 = torch.stack([o[0] for o in O])[:, None].float() / 255; c2 = torch.stack([o[1] for o in O]).float() / 255
         with torch.amp.autocast(dev, dtype=torch.bfloat16, enabled=dev == 'cuda'): y2 = n(g2)
-        l2, w2 = layer(half(g2), c2[:, :3]); x2 = lab(l2.permute(0, 2, 3, 1)); w2 = w2[:, 0] * (c2[:, 3] > .98); t2 = F.normalize(y2[:, SHADES:].float(), dim=1)
+        l2, w2 = layer(half(g2), c2[:, :3]); x2 = lab(l2.permute(0, 2, 3, 1)); w2 = w2[:, 0] * (c2[:, 3] > .98); t2 = F.normalize(y2[:, SHADES:ALL].float(), dim=1)
         for b in range(len(g)):
             s = torch.nonzero((w[b] > .9) & ((x[b] - WHITE).norm(dim=-1) > .06)); s = s[torch.randperm(len(s), device=dev)[:700]]
             if len(s) < 200: continue
@@ -227,20 +271,24 @@ def checked(n):
             v, e = x[b][s[:, 0], s[:, 1]], t[b][:, s[:, 0], s[:, 1]].T; d = torch.cdist(v, v); z = e @ e.T; far = torch.cdist(s.float(), s.float()) > 70     # (not the same piece of cloth)
             u, o = z[(d < .035) & far], z[(d > .12) & far]
             if len(u) > 50 and len(o) > 50: u, o = u[torch.randperm(len(u), device=dev)[:1500]], o[torch.randperm(len(o), device=dev)[:1500]]; auc.append((u[:, None] > o[None]).float().mean().item())
-    return a[0] / m, a[1] / m, a[2] / m, float(np.mean(auc)) if auc else 0, float(np.mean(far_)) if far_ else 0
+    if dev == 'cuda': torch.cuda.empty_cache()
+    return a[0] / m, a[1] / m, a[2] / m, float(np.mean(auc)) if auc else 0, float(np.mean(far_)) if far_ else 0, good / many
+
+AT = int(os.environ.get('AT', 1 if HELP else 2))     # pages checked at once
+if dev == 'cuda': torch.cuda.set_per_process_memory_fraction(float(os.environ.get('PART', .84)))     # (past the card's own memory, all of it goes ten times slower)
 
 def main():
     make = (lambda: Helped(HELP)) if HELP else ColourNet
     net = make(); net.drop = .1
-    if start: net.load_state_dict(torch.load(start, map_location=dev)['net'])
+    if start: net.load_state_dict(widened(torch.load(start, map_location='cpu')['net']))
     else: net.start_from(first)
     net = net.to(dev).to(memory_format=torch.channels_last); mean = make().to(dev).eval(); mean.load_state_dict(net.state_dict())
     small = net.net if HELP else net; teacher = None
-    if TEACH: teacher = Helped(os.environ.get('HELPED', 'dinov2-base')).to(dev).eval().requires_grad_(False); teacher.load_state_dict(s['net'])
+    if TEACH: teacher = Helped(os.environ.get('HELPED', 'dinov2-base')).to(dev).eval().requires_grad_(False); teacher.load_state_dict(widened(s['net']))
     eye = Hint(128) if TEACH and SEE else Eye(128) if SEE else None
     old = {id(p) for m in (small.stem, small.s0, small.s1, small.s2) for p in m.parameters()}; big = {id(p) for p in net.eye.parameters()} if HELP else set(); learn = [p for p in net.parameters() if p.requires_grad]
     opt = torch.optim.AdamW([{'params': [p for p in learn if id(p) in old], 'k': .3}, {'params': [p for p in learn if id(p) not in old and id(p) not in big], 'k': 1.}] + ([{'params': [p for p in learn if id(p) in big], 'k': .03}] if big else []) + ([{'params': list(eye.to.parameters()), 'k': 1.}] if eye else []), lr=rate, weight_decay=2e-2)
-    begun = time.time(); end = minutes * 60; step = 0; shown = begun - EVERY * .5; best = 99; total = [0, 0, 0]
+    begun = time.time(); end = minutes * 60; step = 0; shown = begun - EVERY * .5; best = 99; total = [0, 0, 0, 0]
     while time.time() - begun < end:
         net.train(); k = min(1, (time.time() - begun) / end)
         for o in opt.param_groups: o['lr'] = o['k'] * (rate * min(1, (step + 1) / 200) * (.5 + .5 * math.cos(math.pi * k)) + 1e-6)
@@ -250,17 +298,17 @@ def main():
         if teacher:
             with torch.no_grad(), torch.amp.autocast(dev, dtype=torch.bfloat16, enabled=dev == 'cuda'): m = teacher(g)
             # (What could be there, whatever its painter chose; and the traits of each thing.)
-            v = ((half(g)[:, 0] - .15) / .4).clamp(0, 1); a = (1 - HEED) * a + HEED * (F.kl_div(torch.log_softmax(y[:, :SHADES].float(), 1), torch.log_softmax(m[:, :SHADES].float(), 1), reduction='none', log_target=True).sum(1) * v).sum() / v.sum() + ((1 - F.cosine_similarity(y[:, SHADES:].float(), m[:, SHADES:].float(), 1)) * v).sum() / v.sum()
-        b = alike(y[:, SHADES:], x, w, page); d = eye(net.mid, teacher.mid if teacher else (g * F.interpolate(l, scale_factor=2, mode='bilinear', align_corners=False)).clamp(0, 1)) if eye else a * 0; opt.zero_grad(set_to_none=True); loss = a + ALIKE * b + SEE * d; step += 1
+            v = ((half(g)[:, 0] - .15) / .4).clamp(0, 1); a = (1 - HEED) * a + HEED * (F.kl_div(torch.log_softmax(y[:, :SHADES].float(), 1), torch.log_softmax(m[:, :SHADES].float(), 1), reduction='none', log_target=True).sum(1) * v).sum() / v.sum() + ((1 - F.cosine_similarity(y[:, SHADES:ALL].float(), m[:, SHADES:ALL].float(), 1)) * v).sum() / v.sum()
+        same, link = tied(x, w > .5, page); e = tied_loss(y[:, ALL:], same, link); e = e + (F.binary_cross_entropy_with_logits(y[:, ALL:].float(), torch.sigmoid(m[:, ALL:].float()), reduction='none') * v[:, None]).sum() / v.sum() / len(LINKS) if KNOWS and teacher else e; b = alike(y[:, SHADES:ALL], x, w, page); d = eye(net.mid, teacher.mid if teacher else (g * F.interpolate(l, scale_factor=2, mode='bilinear', align_corners=False)).clamp(0, 1)) if eye else a * 0; opt.zero_grad(set_to_none=True); loss = a + ALIKE * b + SEE * d + TIED * e; step += 1
         if not torch.isfinite(loss): print('a step left out', a.item(), b.item(), d.item(), flush=True); continue
         loss.backward(); torch.nn.utils.clip_grad_norm_(net.parameters(), 1.); opt.step(); q = min(.999, step / (step + 9))
-        total = [u * .98 + v.item() * .02 if step > 1 else v.item() for u, v in zip(total, (a, b, d))]
+        total = [u * .98 + v.item() * .02 if step > 1 else v.item() for u, v in zip(total, (a, b, d, e))]
         with torch.no_grad():
             for u, v in zip(mean.state_dict().values(), net.state_dict().values()): u.lerp_(v, 1 - q) if u.dtype.is_floating_point else u.copy_(v)
         if time.time() - shown < EVERY: continue
-        shown = time.time(); ce, skin, white, auc, cross = checked(mean); print(f'{(shown - begun) / 60:.1f} min · step {step} · learned {total[0]:.3f} {total[1]:.3f} {total[2]:.3f} · new pages {ce:.4f} · skin {skin:.3f} · paper {white:.3f} · alike {auc:.3f} {cross:.3f} · {torch.cuda.max_memory_allocated() / 1e9 if dev == "cuda" else 0:.1f} GB', flush=True)
+        shown = time.time(); ce, skin, white, auc, cross, tie = checked(mean); print(f'{(shown - begun) / 60:.1f} min · step {step} · learned {total[0]:.3f} {total[1]:.3f} {total[2]:.3f} {total[3]:.3f} · new pages {ce:.4f} · skin {skin:.3f} · paper {white:.3f} · alike {auc:.3f} {cross:.3f} · one thing {' '.join(f'{v:.2f}' for v in tie[0])} two {' '.join(f'{v:.2f}' for v in tie[1])} · {torch.cuda.max_memory_allocated() / 1e9 if dev == "cuda" else 0:.1f} GB', flush=True)
         torch.save({'net': mean.state_dict(), 'shades': C.cpu()}, out)
         if ce < best: best = ce; torch.save({'net': mean.state_dict(), 'shades': C.cpu()}, out.replace('.pt', '_best.pt'))
-    ce, skin, white, auc, cross = checked(mean); print(f'end · step {step} · learned {total[0]:.3f} {total[1]:.3f} {total[2]:.3f} · new pages {ce:.4f} · skin {skin:.3f} · paper {white:.3f} · alike {auc:.3f} {cross:.3f}'); torch.save({'net': mean.state_dict(), 'shades': C.cpu()}, out)
+    ce, skin, white, auc, cross, tie = checked(mean); print(f'end · step {step} · learned {total[0]:.3f} {total[1]:.3f} {total[2]:.3f} {total[3]:.3f} · new pages {ce:.4f} · skin {skin:.3f} · paper {white:.3f} · alike {auc:.3f} {cross:.3f} · one thing {' '.join(f'{v:.2f}' for v in tie[0])} two {' '.join(f'{v:.2f}' for v in tie[1])}'); torch.save({'net': mean.state_dict(), 'shades': C.cpu()}, out)
 
 if __name__ == '__main__': main()

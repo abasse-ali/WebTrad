@@ -7,6 +7,7 @@ import { clearLayoutCache } from '../lib/layout';
 import { isNativeApp } from '../lib/native';
 import { clearAllPositions } from '../lib/progress';
 import { LLM_PRESETS, updateSettings, useSettings } from '../lib/settings';
+import { paletteOf, PALETTES } from '../lib/tintpalettes';
 import { builtinAvailability, hasBuiltinTranslator } from '../lib/translate/chrome';
 import type { FontId, LetterCase, OcrEngine, ProviderId, Settings, ThemeId } from '../lib/types';
 import { checkNow, installNow, type UpdateStatus } from '../lib/update';
@@ -335,6 +336,17 @@ function ReaderPage() {
             {t('settings.colour')}
             <small className="block muted">{t('settings.colour.hint')}</small>
           </span>
+        </label>
+        <label className="field">
+          <span>{t('settings.palette')}</span>
+          <select value={paletteOf(s.palette).name} onChange={(e) => updateSettings({ palette: e.target.value })}>
+            {PALETTES.map(({ name }) => (
+              <option key={name} value={name}>
+                {t(`palette.${name}`)}
+              </option>
+            ))}
+          </select>
+          <small className="block muted">{t('settings.palette.hint')}</small>
         </label>
       </section>
       {isNativeApp() && (

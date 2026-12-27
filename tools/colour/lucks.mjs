@@ -3,7 +3,7 @@
  *
  *   node lucks.mjs <tint.bin> <first luck> <how many> <page.raw> <width> <height> …
  *
- * A page: its greys, one byte a pixel, 640 pixels wide or so, both sides multiples of 32.
+ * A page: its greys, one byte a pixel, 832 pixels wide or so (what the app looks at), both sides multiples of 32.
  * For each luck, the best first: its score; how likely the network finds the colours that were chosen; how many hues are
  * seen on a page (those that take 4 % of what has a colour); the share of the largest one. Then sixteen of them: likely,
  * where no hue rules a page, much unlike one another, in an order where each is far from the one before.
@@ -16,26 +16,20 @@ registerHooks({
     return next(name.startsWith('.') && !/\.\w+$/.test(name) ? `${name}.ts` : name, context);
   },
 });
-const { SHADES, TRAITS, TintNet } = await import('../../src/lib/smallnets.ts');
-const { paint } = await import('../../src/lib/tint.ts');
-const { apart, huesOf, lean, toLab } = await import('../../src/lib/tinthues.ts');
+const { SAID, SHADES, TintNet } = await import('../../src/lib/smallnets.ts');
+const { Cut } = await import('../../src/lib/tint.ts');
+const { apart, lean, toLab } = await import('../../src/lib/tinthues.ts');
 
 const [, , file, first, many, ...files] = process.argv;
 const bytes = readFileSync(file);
 const net = new TintNet(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 const { shades } = net;
-const hues = huesOf(shades);
-const pages = [];
-for (let i = 0; i + 2 < files.length; i += 3) {
-  const [w, h] = [+files[i + 1], +files[i + 2]];
-  const grey = new Uint8Array(readFileSync(files[i]));
-  // (Half as precise, so that many pages can be looked at together.)
-  pages.push({ grey, w, h, said: new Float16Array(net.run(grey, w, h).said) });
-}
 
-/** What the colours of a page are worth. */
-function look({ grey, w, h, said }, luck) {
-  const { layer } = paint(grey, w, h, { w: w / 2, h: h / 2, said: Float32Array.from(said) }, shades, { luck, known: new Float32Array(0) });
+/** What the colours of a page are worth: `page`, cut into its things; `said`, what the network says of it, how likely each shade is from there on. */
+function look({ grey, w, h, said, page }, luck) {
+  const { hues } = page;
+  const { up } = page.places();
+  const { layer } = page.paint({ luck, known: new Float32Array(0) });
   const lab = new Float32Array(3);
   const areas = new Float32Array(hues.count);
   const small = new Float32Array((w >> 5) * (h >> 5) * 2);
@@ -44,17 +38,15 @@ function look({ grey, w, h, said }, luck) {
   for (let y = 8; y < h; y += 12)
     for (let x = 8; x < w; x += 12) {
       const p = y * w + x;
-      if (grey[p] < 90) continue;
+      const place = (y >> 1) * (w / 2) + (x >> 1);
+      if (grey[p] < 90 || up[place] < 0) continue;
       toLab(layer[p * 4] / 255, layer[p * 4 + 1] / 255, layer[p * 4 + 2] / 255, lab, 0);
       const square = ((y >> 5) * (w >> 5) + (x >> 5)) * 2;
       small[square] += lab[1];
       small[square + 1] += lab[2];
-      const at = ((y >> 1) * (w / 2) + (x >> 1)) * (SHADES + TRAITS);
-      let top = -Infinity;
-      for (let k = 0; k < SHADES; k++) top = Math.max(top, said[at + k]);
-      let [all, near] = [0, 0];
+      let [all, near] = [1e-6, 0];
       for (let k = 0; k < SHADES; k++) {
-        const v = Math.exp(said[at + k] - top);
+        const v = said[place * SAID + k];
         const [L, a, b] = [lab[0] - shades[k * 3], lab[1] - shades[k * 3 + 1], lab[2] - shades[k * 3 + 2]];
         all += v;
         near += v * Math.exp(-(L * L * 0.3 + a * a + b * b) / 0.0032);
@@ -79,9 +71,18 @@ function look({ grey, w, h, said }, luck) {
 }
 
 const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
+/** For each page, what each luck makes of it: a page is cut once, then painted as many times as there are lucks. */
+const pages = [];
+for (let i = 0; i + 2 < files.length; i += 3) {
+  const [w, h] = [+files[i + 1], +files[i + 2]];
+  const grey = new Uint8Array(readFileSync(files[i]));
+  const told = net.run(grey, w, h);
+  const page = new Cut(grey, w, h, told, shades);
+  pages.push(Array.from({ length: +many }, (_, k) => look({ grey, w, h, said: told.said, page }, +first + k)));
+}
 const seen = Array.from({ length: +many }, (_, i) => {
   const luck = +first + i;
-  const looks = pages.map((page) => look(page, luck));
+  const looks = pages.map((lucks) => lucks[i]);
   const [likely, count, largest] = [0, 1, 2].map((k) => mean(looks.map((v) => v[k])));
   return { luck, score: likely + 0.08 * count - 1.2 * Math.max(0, largest - 0.35), likely, count, largest, small: looks.map((v) => v[3]) };
 });

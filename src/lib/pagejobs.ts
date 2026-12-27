@@ -11,7 +11,7 @@ import { numberedStrip } from './numbered';
 import { detectPageLanguage, ocrPage, ocrRegion, type PageOcrOptions } from './ocr';
 import type { Box } from './text';
 import type { Drawn } from './tint';
-import { greyPage, studyPage, tintPage } from './tintpage';
+import { greyPage, studyPage, tintPage, tryPalettes } from './tintpage';
 import type { Bubble } from './types';
 import { cutAtEnd, guardRows, hasLettering, joinCut, rowBusy, showsLetters, visionPage, type VisionOptions } from './vision';
 
@@ -89,6 +89,7 @@ export const pageJobs = {
   grey: (image: DecodedImage) => greyPage(image),
   tint: (image: DecodedImage, signal: AbortSignal, erased: Erased[], drawn: Drawn) => tintPage(image, signal, erased, drawn),
   study: (image: DecodedImage, signal: AbortSignal, drawn: Drawn) => studyPage(image, signal, drawn),
+  palettes: (image: DecodedImage, _signal: AbortSignal, erased: Erased[], drawn: Drawn) => tryPalettes(image, erased, drawn),
   cutAtEnd: async (image: DecodedImage) => cutAtEnd(image),
   joinCut: (image: DecodedImage, signal: AbortSignal, chapter: ChapterOf, at: number, first: { height: number; bubbles: Bubble[] }, context?: string) => joinCut(image, chapter, signal, at, first, context),
 };

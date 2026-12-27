@@ -10,11 +10,14 @@ import type { Erased } from './layout';
 import { STEP } from './smallnets';
 import type { Drawn, Known } from './tint';
 
-/** How wide the network looks at a page: its faces are then the size of those it learned from. */
-const WIDE = 640;
-/** Rows given at once, and those two pieces share: one fades into the other. */
+/** How wide the network looks at a page: near enough for a collar to be told from the neck, far enough for a face to be one. */
+const WIDE = 832;
+/** Rows given at once (up to `ONCE` as many when there are no more than that), and those two pieces share: one fades into the other. */
 const TALL = 1024;
+const ONCE = 1.4;
 const SHARED = 128;
+/** Places looked at in two pages side by side: more would take a phone too much memory. */
+const MOST = 1.3e6;
 /** Width a page is looked at to tell whether it has colours. */
 const GLANCE = 160;
 
@@ -53,14 +56,14 @@ export const greyPage = async (image: DecodedImage): Promise<boolean> => isGrey(
 /** The size a page is coloured at, and the pieces it is cut in (from which row, how many). */
 export function plan(width: number, height: number): { w: number; h: number; pieces: { at: number; h: number }[] } {
   // (Two pages side by side are looked at as two pages.)
-  const one = width > height ? height / 1.4 : width;
-  const w = Math.max(STEP * 4, Math.round((width * Math.min(1, WIDE / one)) / STEP) * STEP);
+  const less = width > height ? Math.min((WIDE * 1.4) / height, Math.sqrt(MOST / width / height)) : WIDE / width;
+  const w = Math.max(STEP * 4, Math.round((width * Math.min(1, less)) / STEP) * STEP);
   const h = Math.max(1, Math.round((height * w) / width));
   const up = (n: number) => Math.ceil(n / STEP) * STEP;
-  if (h <= TALL * 1.25) return { w, h, pieces: [{ at: 0, h: up(h) }] };
+  if (h <= TALL * ONCE) return { w, h, pieces: [{ at: 0, h: up(h) }] };
   const pieces: { at: number; h: number }[] = [];
   for (let at = 0; ; at += TALL - SHARED) {
-    const last = at + TALL * 1.25 >= h;
+    const last = at + TALL * ONCE >= h;
     pieces.push({ at, h: last ? up(h - at) : TALL });
     if (last) return { w, h, pieces };
   }
@@ -119,6 +122,39 @@ export async function studyPage(image: DecodedImage, signal: AbortSignal, { luck
   return now;
 }
 
+/** The pictures of what is under the letters taken off a page. (One that does not open is hidden by its band.) */
+const patchesOf = (erased: Erased[]): Promise<(DecodedImage | undefined)[]> =>
+  Promise.all(erased.map(async ({ patch }) => (patch ? decodeImage(new Blob([bytesOf(patch.slice(patch.indexOf(',') + 1))], { type: 'image/jpeg' })).catch(() => undefined) : undefined)));
+
+/** How wide a page is shown in a palette before it is chosen. */
+const SMALL = 330;
+
+/** A page in small in each of the palettes `drawn.tried`, JPEGs written as text; none: it has its own colours; undefined: the device cannot make them. */
+export async function tryPalettes(image: DecodedImage, erased: Erased[], drawn: Drawn): Promise<string[] | undefined> {
+  if (!isGrey(glance(image))) return [];
+  const { w, h, pieces } = plan(image.width, image.height);
+  const patches = await patchesOf(erased);
+  const own = Math.min(pieces[0].h, h);
+  const { grey } = rowsOf(image, w, 0, own, pieces[0].h, (c) => clean(c, erased, patches));
+  for (const patch of patches) patch?.close();
+  const seen = await app().seeColours(grey, w, pieces[0].h, drawn);
+  if (!seen) return undefined;
+  const [whole, small] = [createCanvas(w / 2, own >> 1), createCanvas(Math.min(SMALL, w / 2), Math.round((Math.min(SMALL, w / 2) * own) / w))];
+  const c = context2d(small);
+  c.imageSmoothingQuality = 'high';
+  try {
+    const all: string[] = [];
+    for (const { buffer, byteOffset } of seen) {
+      context2d(whole).putImageData(new ImageData(new Uint8ClampedArray(buffer as ArrayBuffer, byteOffset, whole.width * whole.height * 4), whole.width, whole.height), 0, 0);
+      c.drawImage(whole, 0, 0, small.width, small.height);
+      all.push(await jpegOf(small, 0.8));
+    }
+    return all;
+  } finally {
+    for (const canvas of [whole, small]) canvas.width = canvas.height = 0;
+  }
+}
+
 /** A page coloured: its layer, a JPEG written as text, and what is known of its series after it. */
 export interface Tinted {
   layer: string;
@@ -131,21 +167,18 @@ export interface Tinted {
  * drawing repaired under them still showed their shape, in its colours.
  * `drawn`: what its series is coloured with (see tint.ts).
  */
-export async function tintPage(image: DecodedImage, signal: AbortSignal, erased: Erased[], { luck, known }: Drawn): Promise<Tinted | null | undefined> {
+export async function tintPage(image: DecodedImage, signal: AbortSignal, erased: Erased[], { luck, known, palette }: Drawn): Promise<Tinted | null | undefined> {
   if (!isGrey(glance(image))) return null;
   const { w, h, pieces } = plan(image.width, image.height);
   const layer = createCanvas(w, h);
   const c = context2d(layer);
-  // (One that does not open is hidden by its band.)
-  const patches = await Promise.all(
-    erased.map(async ({ patch }) => (patch ? decodeImage(new Blob([bytesOf(patch.slice(patch.indexOf(',') + 1))], { type: 'image/jpeg' })).catch(() => undefined) : undefined)),
-  );
+  const patches = await patchesOf(erased);
   try {
     for (const { at, h: tall } of pieces) {
       if (signal.aborted) return undefined;
       const own = Math.min(tall, h - at);
       const { grey } = rowsOf(image, w, at, own, tall, (c) => clean(c, erased, patches));
-      const seen = await app().seeColours(grey, w, tall, { luck, known });
+      const seen = await app().seeColours(grey, w, tall, { luck, known, palette });
       if (!seen) return undefined;
       const [colours, now] = seen;
       known = new Float32Array(now.slice().buffer);
