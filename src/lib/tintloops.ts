@@ -152,7 +152,7 @@ export class Desk {
       // (What the painter works in is twice as big as what was said.)
       const bytes = (said.length + w * h * SAID * 2 + 65536) * 4;
       if (!own || own.buffer.byteLength < bytes) own = new WebAssembly.Memory({ initial: Math.ceil(bytes / 65536) });
-      this.room = { memory: own, at: 1024, end: own.buffer.byteLength };
+      this.room = { memory: own, at: 1024, end: own.buffer.byteLength, most: 1024 };
       this.said = this.put(said);
     }
     const { memory } = this.room;
@@ -163,9 +163,11 @@ export class Desk {
 
   /** Room for `n` numbers; what is there is not known. */
   take(n: number): number {
-    const { at, end } = this.room;
-    this.room.at = at + ((n * 4 + 15) & ~15);
-    if (this.room.at > end) throw new Error(`painter: ${this.room.at - end} bytes short`);
+    const { at, end, most } = this.room;
+    const next = at + ((n * 4 + 15) & ~15);
+    if (next > end) throw new Error(`painter: ${next - end} bytes short`);
+    this.room.at = next;
+    this.room.most = Math.max(most, next);
     return at;
   }
 

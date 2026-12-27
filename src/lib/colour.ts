@@ -19,7 +19,7 @@ import { getSettings, useSettings } from './settings';
 import type { Chapter, Page } from './types';
 
 /** What makes the layers: with another number, those already made are made again. */
-export const TINT_V = 3;
+export const TINT_V = 4;
 
 const listeners = new Set<() => void>();
 const subscribe = (l: () => void) => {

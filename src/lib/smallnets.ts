@@ -81,11 +81,12 @@ export function canRunNets(): boolean {
   }
 }
 
-/** Memory lent to whoever works on what a network said: free from `at` on (moved as it is taken), up to `end`. */
+/** Memory lent to whoever works on what a network said: free from `at` on (moved as it is taken, or given back), up to `end`. `most`: how far it ever went. */
 export interface Room {
   readonly memory: WebAssembly.Memory;
   at: number;
   readonly end: number;
+  most: number;
 }
 
 /** What such a network is made of. */
@@ -155,7 +156,8 @@ class SmallNet {
   /** Makes room for the maps of a picture `w`×`h`, unless the last one was of that size; with zeros around them. */
   protected lay(w: number, h: number, make: () => void): void {
     this.next = 0;
-    let end = this.lent?.at ?? this.free;
+    // (All that was ever taken of it, even given back since: the zeros around the maps were there.)
+    let end = this.lent?.most ?? this.free;
     this.lent = undefined;
     if (this.size !== `${w}x${h}`) {
       this.at = this.free;
@@ -169,7 +171,7 @@ class SmallNet {
 
   /** The maps are of no more use until the next picture, up to `end`. */
   protected lend(end: number): Room {
-    return (this.lent = { memory: this.memory, at: this.free, end });
+    return (this.lent = { memory: this.memory, at: this.free, end, most: this.free });
   }
 
   /** A map with `pad` places of zeros around it: as far as its convolutions reach. */

@@ -6,7 +6,7 @@ import { erasedOf, type Erased } from '../src/lib/layout';
 import { updateSettings } from '../src/lib/settings';
 import { canRunNets, LINKS, SAID, SHADES, STEP, TintNet, TRAITS, type Told } from '../src/lib/smallnets';
 import { Cut, paint as painted, type Known } from '../src/lib/tint';
-import { NETS } from '../src/lib/smallnets.worker';
+import { hides, NETS } from '../src/lib/smallnets.worker';
 import { huesOf, toLab } from '../src/lib/tinthues';
 import { trueOnes } from '../src/lib/tintluck';
 import { paletteOf, PALETTES } from '../src/lib/tintpalettes';
@@ -443,7 +443,24 @@ describe('the network that colours', () => {
     paint(page(23), w, h, { luck: 3, known });
     expect(paint(page(17), w, h, { luck: 3, known, palette: 'neon' })[0]).toEqual(layer);
     expect(run).toHaveBeenCalledTimes(3);
+    // As in the reader: a page, its palettes, then the next page.
+    paint(page(23), w, h, { luck: 3, known });
+    paint(page(23), w, h, { luck: 3, known, tried: ['natural', 'neon'] });
+    expect(paint(page(17), w, h, { luck: 3, known, palette: 'neon' })[0]).toEqual(layer);
     run.mockRestore();
+  });
+
+  it.runIf(net)('gives no layer that would hide the page: it stays in black and white', () => {
+    const [w, h] = [128, 160];
+    const page = new Uint8ClampedArray(w * h).map((_, i) => (i % 17 < 3 ? 10 : 200));
+    const paint = NETS.tint(file.buffer.slice(file.byteOffset, file.byteOffset + file.length) as ArrayBuffer);
+    const known = new Float32Array(0);
+    const wrong = vi.spyOn(Cut.prototype, 'paint').mockReturnValueOnce({ layer: new Uint8ClampedArray(w * h * 4), known });
+    expect(() => paint(page.slice(), w, h, { luck: 3, known })).toThrow('hides its page');
+    wrong.mockRestore();
+    expect(hides(paint(page.slice(), w, h, { luck: 3, known })[0], page)).toBe(false);
+    // What is drawn black may well be black.
+    expect(hides(new Uint8Array(w * h * 4), new Uint8Array(w * h).fill(20))).toBe(false);
   });
 
   it.runIf(net)('says the same thing twice, whatever was looked at, or painted where it works, in between', () => {
@@ -453,6 +470,11 @@ describe('the network that colours', () => {
     const layer = paint(page(17), 64, 96, says(), net!.shades);
     expect(says().said).toEqual(first);
     net!.run(page(23), 96, 64);
+    expect(says().said).toEqual(first);
+    // (Seen in small once it is painted, it takes less room than before: all it ever took is to be cleared.)
+    const cut = new Cut(page(17), 64, 96, says(), net!.shades);
+    cut.paint({ luck: 1, known: new Float32Array(0) });
+    cut.small({ luck: 1, known: new Float32Array(0) });
     expect(says().said).toEqual(first);
     // The painter does the same in a memory of its own.
     expect(paint(page(17), 64, 96, { w: 32, h: 48, said: first }, net!.shades)).toEqual(layer);
