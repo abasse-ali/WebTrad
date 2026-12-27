@@ -15,6 +15,8 @@ import type { JobArgs, JobName, JobResult, Rows } from './pagejobs';
 import { PagesThread, type Port, type SentPart } from './pagelink';
 import { services } from './services';
 import type { Box } from './text';
+import type { Drawn, Known } from './tint';
+import type { Tinted } from './tintpage';
 import type { Bubble, Page } from './types';
 import type { DetectedText, PageOcrOptions } from './ocr';
 import type { Joined, VisionOptions } from './vision';
@@ -275,7 +277,11 @@ export async function looksOf(page: Page, items: Bubble[]): Promise<Map<string, 
 export const greyPage = (page: Page): Promise<boolean> => on(page, (picture) => run('grey', picture, NEVER, []));
 
 /** The layer that colours a page without the letters `erased` from it (see tintpage.ts); null: it has its own colours; undefined: not made. */
-export const tintPage = (page: Page, erased: Erased[], signal: AbortSignal): Promise<string | null | undefined> => on(page, (picture) => run('tint', picture, signal, [erased]));
+export const tintPage = (page: Page, erased: Erased[], drawn: Drawn, signal: AbortSignal): Promise<Tinted | null | undefined> =>
+  on(page, (picture) => run('tint', picture, signal, [erased, drawn]));
+
+/** What is known of the colours of a series after a picture of it (see tintpage.ts); undefined: nothing more. */
+export const studyPage = (source: Page | { blob: Blob }, drawn: Drawn): Promise<Known | undefined> => on(source, (picture) => run('study', picture, NEVER, [drawn]));
 
 /** A strip of pages with its texts numbered, for the AI (see numbered.ts). */
 export const numbered = (picture: Picture, places: Box[]): Promise<{ image: string; arrows: number }> => run('numbered', picture, NEVER, [places]);

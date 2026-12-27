@@ -31,6 +31,9 @@ Il faut Python 3, PyTorch, NumPy, Pillow et une carte graphique (une demi-heure 
 ## La boucle en WebAssembly
 
 Tout le calcul lourd est dans `conv.ts` ([AssemblyScript](https://www.assemblyscript.org)), quatre nombres à la fois.
+La plupart des convolutions passent par `squares`, qui en fait seize places d’un coup avec quatre fois moins de
+multiplications (la méthode de Winograd, [décrite ici](https://arxiv.org/abs/1509.09308)) : deux fois plus rapide, pour le
+même résultat.
 Compilé, puis collé en base64 dans `src/lib/smallnets.ts` :
 
 ```sh

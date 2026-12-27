@@ -9,19 +9,44 @@
  * here. Their numbers come in files of their own, one byte each.
  */
 const LOOP =
-  'AGFzbQEAAAABHQJgB39/f39/f38AYA9/f39/f39/f39/f39/f38AAg8BA2VudgZtZW1vcnkCAAADAwIAAQcRAgRjb252AAEGc3ByZWFkAAAKjwoCqQECBn8BeyAEQQJ0IQkDQCAIIAZBAXRIBEAgAC' +
-  'AIQQF1IAFsaiEHIAIgAyAIbGohBEEAIQoDQCAFIApKBEAgByAJaiELA0AgByALSQRAIAQgBP0ABAAgB/0ABAAiDf3kAf0LBAAgBCAJaiIMIAz9AAQAIA395AH9CwQAIAdBEGohByAEQRBqIQQMAQsL' +
-  'IAQgCWohBCAKQQFqIQoMAQsLIAhBAWohCAwBCwsL4QgCDXsPfyAIQQJ0ISQgBCAFbEEFdCEoA0AgCiAnSgRAQQAhJQNAIAggJUoEQCALICVBA3UgKGxqIR0gJUECdCIeIAxqIhz9AAQAIRIgHP0ABB' +
-  'AhEyAAIAIgJ2xqISIgBiAHICdsaiAeaiEqQQAhIwNAICNBBGogCUwEQCASIhAhFiATIg8hFyAQIhQhGyAPIhEhGiAdIRxBACEpA0AgBCApSgRAICIgAyApQQJ0aigCAGoiJiABaiIfIAFqIiAgAWoh' +
-  'ISAmIAVBAnRqIR4DQCAeICZLBEAgECAm/QkCACIVIBz9AAQAIhj95gH95AEhECAPIBUgHP0ABBAiGf3mAf3kASEPIBYgH/0JAgAiFSAY/eYB/eQBIRYgFyAVIBn95gH95AEhFyAUICD9CQIAIhUgGP' +
-  '3mAf3kASEUIBEgFSAZ/eYB/eQBIREgGyAh/QkCACIVIBj95gH95AEhGyAaIBUgGf3mAf3kASEaIBxBIGohHCAmQQRqISYgH0EEaiEfICBBBGohICAhQQRqISEMAQsLIClBAWohKQwBCwsgJCAqaiIf' +
-  'ICRqIh4gJGohHCANBEAgFiAf/QAEAP3kASEWIBcgH/0ABBD95AEhFyAUIB79AAQA/eQBIRQgGyAc/QAEAP3kASEbIBogHP0ABBD95AEhGiAPICr9AAQQ/eQBIQ8gECAq/QAEAP3kASEQIBEgHv0ABB' +
-  'D95AEhEQsgKiAOBHsgFv0MAAAAAAAAAAAAAAAAAAAAAP3pASEWIBf9DAAAAAAAAAAAAAAAAAAAAAD96QEhFyAU/QwAAAAAAAAAAAAAAAAAAAAA/ekBIRQgG/0MAAAAAAAAAAAAAAAAAAAAAP3pASEb' +
-  'IBr9DAAAAAAAAAAAAAAAAAAAAAD96QEhGiAP/QwAAAAAAAAAAAAAAAAAAAAA/ekBIQ8gEf0MAAAAAAAAAAAAAAAAAAAAAP3pASERIBD9DAAAAAAAAAAAAAAAAAAAAAD96QEFIBAL/QsEACAqIA/9Cw' +
-  'QQIB8gFv0LBAAgHyAX/QsEECAeIBT9CwQAIB4gEf0LBBAgHCAb/QsEACAcIBr9CwQQIBwgJGohKiAiIAFBAnRqISIgI0EEaiEjDAELCwNAIAkgI0oEQCASIRAgEyEPIB0hHEEAISEDQCAEICFKBEAg' +
-  'IiADICFBAnRqKAIAaiIgIAVBAnRqIR4DQCAeICBLBEAgECAg/QkCACIRIBz9AAQA/eYB/eQBIRAgDyARIBz9AAQQ/eYB/eQBIQ8gHEEgaiEcICBBBGohIAwBCwsgIUEBaiEhDAELCyANBEAgECAq/Q' +
-  'AEAP3kASEQIA8gKv0ABBD95AEhDwsgDgRAIBD9DAAAAAAAAAAAAAAAAAAAAAD96QEhECAP/QwAAAAAAAAAAAAAAAAAAAAA/ekBIQ8LICogEP0LBAAgKiAP/QsEECAkICpqISogASAiaiEiICNBAWoh' +
-  'IwwBCwsgJUEIaiElDAELCyAnQQFqIScMAQsLCw==';
+  'AGFzbQEAAAABMwRgD39/f39/f39/f39/f39/fwBgDX9/f39/f39/f39/f38AYAd/f39/f39/AGACf38BfwIPAQNlbnYGbWVtb3J5AgAAAwUEAAECAwclBARjb252AAAGc3ByZWFkAAIHcm9vbUZvcgADB3NxdW' +
+  'FyZXMAAQq0IQThCAINew9/IAhBAnQhJCAEIAVsQQV0ISgDQCAKICdKBEBBACElA0AgCCAlSgRAIAsgJUEDdSAobGohHSAlQQJ0Ih4gDGoiHP0ABAAhEiAc/QAEECETIAAgAiAnbGohIiAGIAcgJ2xqIB5qISpB' +
+  'ACEjA0AgI0EEaiAJTARAIBIiECEWIBMiDyEXIBAiFCEbIA8iESEaIB0hHEEAISkDQCAEIClKBEAgIiADIClBAnRqKAIAaiImIAFqIh8gAWoiICABaiEhICYgBUECdGohHgNAIB4gJksEQCAQICb9CQIAIhUgHP' +
+  '0ABAAiGP3mAf3kASEQIA8gFSAc/QAEECIZ/eYB/eQBIQ8gFiAf/QkCACIVIBj95gH95AEhFiAXIBUgGf3mAf3kASEXIBQgIP0JAgAiFSAY/eYB/eQBIRQgESAVIBn95gH95AEhESAbICH9CQIAIhUgGP3mAf3k' +
+  'ASEbIBogFSAZ/eYB/eQBIRogHEEgaiEcICZBBGohJiAfQQRqIR8gIEEEaiEgICFBBGohIQwBCwsgKUEBaiEpDAELCyAkICpqIh8gJGoiHiAkaiEcIA0EQCAWIB/9AAQA/eQBIRYgFyAf/QAEEP3kASEXIBQgHv' +
+  '0ABAD95AEhFCAbIBz9AAQA/eQBIRsgGiAc/QAEEP3kASEaIA8gKv0ABBD95AEhDyAQICr9AAQA/eQBIRAgESAe/QAEEP3kASERCyAqIA4EeyAW/QwAAAAAAAAAAAAAAAAAAAAA/ekBIRYgF/0MAAAAAAAAAAAA' +
+  'AAAAAAAAAP3pASEXIBT9DAAAAAAAAAAAAAAAAAAAAAD96QEhFCAb/QwAAAAAAAAAAAAAAAAAAAAA/ekBIRsgGv0MAAAAAAAAAAAAAAAAAAAAAP3pASEaIA/9DAAAAAAAAAAAAAAAAAAAAAD96QEhDyAR/QwAAA' +
+  'AAAAAAAAAAAAAAAAAA/ekBIREgEP0MAAAAAAAAAAAAAAAAAAAAAP3pAQUgEAv9CwQAICogD/0LBBAgHyAW/QsEACAfIBf9CwQQIB4gFP0LBAAgHiAR/QsEECAcIBv9CwQAIBwgGv0LBBAgHCAkaiEqICIgAUEC' +
+  'dGohIiAjQQRqISMMAQsLA0AgCSAjSgRAIBIhECATIQ8gHSEcQQAhIQNAIAQgIUoEQCAiIAMgIUECdGooAgBqIiAgBUECdGohHgNAIB4gIEsEQCAQICD9CQIAIhEgHP0ABAD95gH95AEhECAPIBEgHP0ABBD95g' +
+  'H95AEhDyAcQSBqIRwgIEEEaiEgDAELCyAhQQFqISEMAQsLIA0EQCAQICr9AAQA/eQBIRAgDyAq/QAEEP3kASEPCyAOBEAgEP0MAAAAAAAAAAAAAAAAAAAAAP3pASEQIA/9DAAAAAAAAAAAAAAAAAAAAAD96QEh' +
+  'DwsgKiAQ/QsEACAqIA/9CwQQICQgKmohKiABICJqISIgI0EBaiEjDAELCyAlQQhqISUMAQsLICdBAWohJwwBCwsL7BYCCHsdfyAMIhYgBUECdCIdIAJsQcACaiIhQSRsaiIoIAJBAnQiHEEFdEHAAmoiIEEkbG' +
+  'oiJSAdQQV0QcACaiIiQSRsaiIXIBxBJGxqIhUgHUEEdGoiJiAcIB0gHCAdSxsiDGohIyAmQQAgDPwLACACQQV0IQwDQCAFIBhKBEBBACEZA0AgGSACQQF0SARAIBlBBHQiGiAIIBhBA3UiG0EJbCAMbGpqIR4g' +
+  'FiAMIBtsaiAaaiEbQQAhGgNAIBpBA0kEQCAeIAwgGmxqIh/9AAQAIg0gHyAMQQZsav0ABAAiDv3kAf0Mq6oqvquqKr6rqiq+q6oqvv3mASEPIB8gDEEDbGr9AAQAIhD9DKuqKr6rqiq+q6oqvquqKr795gEhES' +
+  'AjIBpBBHRqIh8gDf0MAACAPgAAgD4AAIA+AACAPv3mAf0LBAAgHyAPIBH95AH9CwQwIB8gDyAR/eUB/QsEYCAfIA39DKuqKj2rqio9q6oqPauqKj395gEgDv0Mq6oqPquqKj6rqio+q6oqPv3mAf3kASINIBD9' +
+  'DKuqqj2rqqo9q6qqPauqqj395gEiD/3kAf0LBJABIB8gDSAP/eUB/QsEwAEgHyAO/QsE8AEgGkEBaiEaDAELC0EAIRoDQCAaQQZJBEAgIyAaQTBsaiIe/QAEACINIB79AAQgIg795AH9DKuqKr6rqiq+q6oqvq' +
+  'uqKr795gEhDyAe/QAEECIQ/Qyrqiq+q6oqvquqKr6rqiq+/eYBIREgGyAaQQZsICFsaiIeIA39DAAAgD4AAIA+AACAPgAAgD795gH9CwQAIB4gIWogDyAR/eQB/QsEACAeICFBAXRqIA8gEf3lAf0LBAAgHiAh' +
+  'QQNsaiAN/Qyrqio9q6oqPauqKj2rqio9/eYBIA79DKuqKj6rqio+q6oqPquqKj795gH95AEiDSAQ/Qyrqqo9q6qqPauqqj2rqqo9/eYBIg/95AH9CwQAIB4gIUECdGogDSAP/eUB/QsEACAeICFBBWxqIA79Cw' +
+  'QAIBpBAWohGgwBCwsgGUEBaiEZDAELCyAYQQhqIRgMAQsLIAZBA2pBAnUiJCAHQQNqQQJ1bCEpQQAhGgNAIBogKUgEQEEgICkgGmsiCCAIQSBKGyEnQQAhGANAIBggJ0gEQCAAIBggGmoiCCAkbUECdCIbQQFr' +
+  'IAFsaiAIICRvQQJ0Ih5BAWsgHGxqIQwgG0EEaiAHSiAeQQRqIAZKcgR/QQAhCANAIAhBBkgEQEEAIRkDQCAZQQZIBEAgFyAIQQZsIBlqIBxsaiEfIBkgHmogBkEBakwgCCAbaiAHQQFqTHEEQCAfIAwgASAIbG' +
+  'ogGSAcbGogHPwKAAAFIB9BACAc/AsACyAZQQFqIRkMAQsLIAhBAWohCAwBCwsgFyEMIBxBBmwFIAELIQggKCAYIBxsaiEeQQAhGQNAIBkgHEkEQEEAIRsDQCAbQQZJBEAgCCAMIBsgHGxqIBlqIh9q/QAEACEN' +
+  'IB8gCEEFbGr9AAQAIQ4gHyAIQQJ0av0ABAAiD/0MAACAQAAAgEAAAIBAAACAQCAfIAhBAXRq/QAEACIQ/eYB/eUBIREgHyAIQQNsav0ABAAiEv0MAACAQAAAgEAAAIBAAACAQCAN/eYBIhP95QEhFCAjIBtBBH' +
+  'RqIir9DAAAgEAAAIBAAACAQAAAgEAgH/0ABAD95gH9DAAAoEAAAKBAAACgQAAAoEAgEP3mAf3lASAP/eQB/QsEACAqIBEgFP3kAf0LBGAgKiARIBT95QH9CwTAASAqIA8gEP3lASIP/QwAAABAAAAAQAAAAEAA' +
+  'AABAIBIgDf3lAf3mASIN/eQB/QsEoAIgKiAPIA395QH9CwSAAyAqIBP9DAAAoEAAAKBAAACgQAAAoEAgEv3mAf3lASAO/eQB/QsE4AMgG0EBaiEbDAELC0EAIRsDQCAbQQZJBEAgIyAbQeAAbGoiH/0ABBAhDS' +
+  'Af/QAEUCEOIB/9AARAIg/9DAAAgEAAAIBAAACAQAAAgEAgH/0ABCAiEP3mAf3lASERIB/9AAQwIhL9DAAAgEAAAIBAAACAQAAAgEAgDf3mASIT/eUBIRQgGSAeaiAbQQZsICBsaiIq/QwAAIBAAACAQAAAgEAA' +
+  'AIBAIB/9AAQA/eYB/QwAAKBAAACgQAAAoEAAAKBAIBD95gH95QEgD/3kAf0LBAAgICAqaiARIBT95AH9CwQAICogIEEBdGogESAU/eUB/QsEACAqICBBA2xqIA8gEP3lASIP/QwAAABAAAAAQAAAAEAAAABAIB' +
+  'IgDf3lAf3mASIN/eQB/QsEACAqICBBAnRqIA8gDf3lAf0LBAAgKiAgQQVsaiAT/QwAAKBAAACgQAAAoEAAAKBAIBL95gH95QEgDv3kAf0LBAAgG0EBaiEbDAELCyAZQRBqIRkMAQsLIBhBAWohGAwBCwtBACEI' +
+  'A0AgCEEkSQRAICggCCAgbGogHEEAICZBASACICUgCCAibGpBACAFICdBA2pBfHFBASAWIAggIWxqICZBAEEAEAAgCEEBaiEIDAELC0EAIRsDQCAbICdIBEAgAyAaIBtqIgggJG1BAnQiHiAEbGogCCAkb0ECdC' +
+  'IZIB1saiEYQQQgBiAZayIIIAhBBEobISpBBCAHIB5rIgggCEEEShshLCAYIQggBCEMIBlBBGogBkoiGUUEQCAeQQRqIAdKIRkLIBkEQCAVIQggHUECdCEMIAoEQEEAIR4DQCAeICxIBEAgFSAMIB5saiAYIAQg' +
+  'HmxqIB0gKmz8CgAAIB5BAWohHgwBCwsLCyAlIBsgHWxqIS1BACEeA0AgHSAeSwRAQQAhHwNAIB9BBkkEQCAeIC1qIB8gImxqIisgIkEGbGr9AAQAIQ0gKyAiQR5sav0ABAAhDiAjIB9BBHRqIi4gK/0ABAAgDS' +
+  'ArICJBDGxq/QAEACIP/eQBIhD95AEgKyAiQRJsav0ABAAiESArICJBGGxq/QAEACIS/eQBIhP95AH9CwQAIC4gDSAP/eUBIg39DAAAAEAAAABAAAAAQAAAAEAgESAS/eUBIg/95gH95AH9CwRgIC4gEP0MAACA' +
+  'QAAAgEAAAIBAAACAQCAT/eYB/eQB/QsEwAEgLiAN/QwAAABBAAAAQQAAAEEAAABBIA/95gH95AEgDv3kAf0LBKACIB9BAWohHwwBCwsgCSAeav0ABAAhEUEAIR8DQCAfQQRJBEAgIyAfQeAAbGoiMP0ABBAhDS' +
+  'AIIAwgH2xqIB5qIjEgHWoiKyAdaiIuIB1qIS8gMP0ABAAgDSAw/QAEICIO/eQBIhL95AEgMP0ABDAiDyAw/QAEQCIT/eQBIhT95AEgEf3kASEQIA0gDv3lASIN/QwAAABAAAAAQAAAAEAAAABAIA8gE/3lASIT' +
+  '/eYB/eQBIBH95AEhDyAS/QwAAIBAAACAQAAAgEAAAIBAIBT95gH95AEgEf3kASEOIA39DAAAAEEAAABBAAAAQQAAAEEgE/3mAf3kASAw/QAEUP3kASAR/eQBIQ0gCgRAIA8gK/0ABAD95AEhDyAOIC79AAQA/e' +
+  'QBIQ4gECAx/QAEAP3kASEQIA0gL/0ABAD95AEhDQsgCwRAIA/9DAAAAAAAAAAAAAAAAAAAAAD96QEhDyAO/QwAAAAAAAAAAAAAAAAAAAAA/ekBIQ4gEP0MAAAAAAAAAAAAAAAAAAAAAP3pASEQIA39DAAAAAAA' +
+  'AAAAAAAAAAAAAAD96QEhDQsgMSAQ/QsEACArIA/9CwQAIC4gDv0LBAAgLyAN/QsEACAfQQFqIR8MAQsLIB5BEGohHgwBCwsgGQRAQQAhCANAIAggLEgEQCAYIAQgCGxqIBUgCCAMbGogHSAqbPwKAAAgCEEBai' +
+  'EIDAELCwsgG0EBaiEbDAELCyAaQSBqIRoMAQsLC6kBAgZ/AXsgBEECdCEJA0AgCCAGQQF0SARAIAAgCEEBdSABbGohByACIAMgCGxqIQRBACEKA0AgBSAKSgRAIAcgCWohCwNAIAcgC0kEQCAEIAT9AAQAIAf9' +
+  'AAQAIg395AH9CwQAIAQgCWoiDCAM/QAEACAN/eQB/QsEACAHQRBqIQcgBEEQaiEEDAELCyAEIAlqIQQgCkEBaiEKDAELCyAIQQFqIQgMAQsLCzYAIAAgAWxBAnQgACABakEHdGpBJGwgAEGQAWxqIAFBBnRqIA' +
+  'AgASAAIAFKG0ECdGpBwJICags=';
 
 /** The sides of the pictures given to it are multiples of this. */
 export const STEP = 32;
@@ -41,7 +66,7 @@ type Layer = readonly [number, number, 1 | 9];
 
 const twice = (n: number, times = 1): Layer[] => Array.from({ length: times * 2 }, (): Layer => [n, n, 9]);
 
-const bytesOf = (base64: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+export const bytesOf = (base64: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
 
 /** How many bytes the file of a network's numbers holds (`fine`: see SmallNet). */
 export const bytesFor = (layers: readonly Layer[], fine = false): number =>
@@ -56,16 +81,26 @@ export function canRunNets(): boolean {
   }
 }
 
+/** Memory lent to whoever works on what a network said: free from `at` on (moved as it is taken), up to `end`. */
+export interface Room {
+  readonly memory: WebAssembly.Memory;
+  at: number;
+  readonly end: number;
+}
+
 /** What such a network is made of. */
 class SmallNet {
   protected readonly memory = new WebAssembly.Memory({ initial: 1 });
-  private readonly loop: { conv: (...n: number[]) => void; spread: (...n: number[]) => void };
+  private readonly loop: { conv: (...n: number[]) => void; squares: (...n: number[]) => void; spread: (...n: number[]) => void; roomFor: (...n: number[]) => number };
   private readonly numbers: { weights: number; bias: number }[] = [];
-  /** Where the maps begin, after the numbers. */
+  /** Room for the convolutions to work in, after the numbers. */
+  private readonly work: number;
+  /** Where the maps begin, after that. */
   private readonly free: number;
   private at = 0;
   private size = '';
   private next = 0;
+  private lent?: Room;
 
   /**
    * Its numbers take a byte each, and each channel out has its own step.
@@ -103,7 +138,9 @@ class SmallNet {
       this.numbers.push({ bias: at, weights: w * 4 });
       at += (o + n) * 4;
     }
-    this.free = (at + 15) & ~15;
+    this.work = (at + 15) & ~15;
+    this.free = this.work + Math.max(...layers.map(([i, o, taps]) => (taps === 9 ? (this.loop.roomFor(i, o) + 15) & ~15 : 0)));
+    this.room(this.free);
   }
 
   protected heap(): Float32Array {
@@ -115,15 +152,24 @@ class SmallNet {
     if (more > 0) this.memory.grow(more);
   }
 
-  /** Makes room for the maps of a picture `w`×`h`, unless the last one was of that size. */
+  /** Makes room for the maps of a picture `w`×`h`, unless the last one was of that size; with zeros around them. */
   protected lay(w: number, h: number, make: () => void): void {
     this.next = 0;
-    if (this.size === `${w}x${h}`) return;
-    this.at = this.free;
-    make();
-    this.room(this.at);
-    new Uint8Array(this.memory.buffer, this.free, this.at - this.free).fill(0);
-    this.size = `${w}x${h}`;
+    let end = this.lent?.at ?? this.free;
+    this.lent = undefined;
+    if (this.size !== `${w}x${h}`) {
+      this.at = this.free;
+      make();
+      this.room(this.at);
+      end = this.at;
+      this.size = `${w}x${h}`;
+    }
+    new Uint8Array(this.memory.buffer, this.free, end - this.free).fill(0);
+  }
+
+  /** The maps are of no more use until the next picture, up to `end`. */
+  protected lend(end: number): Room {
+    return (this.lent = { memory: this.memory, at: this.free, end });
   }
 
   /** A map with `pad` places of zeros around it: as far as its convolutions reach. */
@@ -137,10 +183,14 @@ class SmallNet {
   /** The next convolution of the file, from one map to another. */
   protected conv(s: Plane, d: Plane, { taps = 9, step = 1, apart = 1, add = 0, relu = 1 } = {}): void {
     const px = s.channels * 4;
+    const l = this.numbers[this.next++];
+    if (taps === 9 && step === 1 && apart === 1) {
+      this.loop.squares(s.at, s.row, s.channels, d.at, d.row, d.channels, d.w, d.h, l.weights, l.bias, add, relu, this.work);
+      return;
+    }
     const at = new Int32Array(this.memory.buffer, 1024, 9);
     if (taps === 1) at[0] = 0;
     else for (let j = -1, t = 0; j <= 1; j++) for (let i = -1; i <= 1; i++) at[t++] = apart * (j * s.row + i * px);
-    const l = this.numbers[this.next++];
     this.loop.conv(s.at, step * px, step * s.row, 1024, taps, s.channels, d.at, d.row, d.channels, d.w, d.h, l.weights, l.bias, add, relu);
   }
 
@@ -243,26 +293,32 @@ export class LetterNet extends SmallNet {
 /** Channels of its maps, each half the size of the one before (the first one: half the page). */
 const BRUSH = [48, 48, 96, 192, 192] as const;
 /** Those on the way back to half the page. */
-const BACK = [24, 48, 96, 128] as const;
+const BACK = [32, 48, 96, 128] as const;
 /** How many convolutions make each of those maps. */
-const DEEP = [1, 2, 4, 8] as const;
+const DEEP = [1, 2, 4, 14] as const;
+/** How far each pair of convolutions looks on the smallest one. */
+const FAR = [1, 2, 4, 1] as const;
 /** The colours it chooses from; the first one is white. */
-export const SHADES = 48;
+export const SHADES = 96;
+/** What a place is like, in a few numbers: those of a garment are the same in the next panel, those of another garment are not. */
+export const TRAITS = 8;
 
 function tintLayers(): Layer[] {
   const [a, b, c, d] = BACK;
   const down = DEEP.flatMap((n, l) => Array.from({ length: n }, (_, k): Layer => [k > 0 ? BRUSH[l] : l > 0 ? BRUSH[l - 1] : 1, BRUSH[l], 9]));
   return [
-    ...down, [BRUSH[3], BRUSH[4], 9], ...twice(BRUSH[4], 2),
-    [BRUSH[4], d, 1], [BRUSH[3], d, 1], ...twice(d), [d, c, 1], ...twice(c), [c, b, 1], ...twice(b), [b, a, 1], [BRUSH[0], a, 1], ...twice(a), [a, SHADES, 9],
+    ...down, [BRUSH[3], BRUSH[4], 9], ...twice(BRUSH[4], FAR.length),
+    [BRUSH[4], d, 1], [BRUSH[3], d, 1], ...twice(d), [d, c, 1], ...twice(c), [c, b, 1], ...twice(b), [b, a, 1], [BRUSH[0], a, 1], ...twice(a), [a, SHADES + TRAITS, 1],
   ];
 }
 
-/** What it says of a page: for each square of two pixels by two, how likely each shade is (`SHADES` numbers, any size). */
+/** What it says of a page: for each square of two pixels by two, how likely each shade is (`SHADES` numbers, any size), then its traits. */
 export interface Told {
   w: number;
   h: number;
-  likely: Float32Array;
+  said: Float32Array;
+  /** Where to work on it, in the same memory. */
+  room?: Room;
 }
 
 export class TintNet extends SmallNet {
@@ -282,15 +338,19 @@ export class TintNet extends SmallNet {
     if (this.shades.length !== SHADES * 3) throw new Error(`network: ${this.shades.length / 3} shades`);
   }
 
-  /** `grey`: `w`×`h` pixels, both multiples of `STEP`. */
+  /** `grey`: `w`×`h` pixels, both multiples of `STEP`. What it says is read where it wrote it: until it looks at something else. */
   run(grey: Uint8Array, w: number, h: number): Told {
     this.lay(w, h, () => {
-      const pair = (c: number, l: number) => ({ x: this.plane(w / (2 << l), h / (2 << l), c, 2), t: this.plane(w / (2 << l), h / (2 << l), c, 2) });
+      const plane = (c: number, l: number, pad = 1) => this.plane(w / (2 << l), h / (2 << l), c, pad);
       this.input = this.plane(w, h, 1);
-      this.maps = BRUSH.map(pair);
-      this.back = BACK.map(pair);
+      this.maps = BRUSH.map((c, l) => {
+        const x = plane(c, l, l === 4 ? Math.max(...FAR) : 1);
+        // (Made by one convolution, the biggest one needs no other to work in.)
+        return { x, t: DEEP[l] === 1 ? x : plane(c, l, l === 4 ? Math.max(...FAR) : 1) };
+      });
+      this.back = BACK.map((c, l) => ({ x: plane(c, l), t: plane(c, l) }));
       this.aside = this.plane(1, Math.max(...BACK.map((c, l) => (w / (4 << l)) * (h / (4 << l)) * c)), 1, 0).at;
-      this.result = this.plane(w / 2, h / 2, SHADES, 0);
+      this.result = plane(SHADES + TRAITS, 0, 0);
     });
     const { input, maps, back, result } = this;
     const heap = this.heap();
@@ -307,8 +367,7 @@ export class TintNet extends SmallNet {
     }
     const deep = maps[4];
     this.conv(from, deep.x, { step: 2 });
-    this.refine(deep.x, deep.t);
-    this.refine(deep.x, deep.t, 2);
+    for (const apart of FAR) this.refine(deep.x, deep.t, apart);
     // Back to half the page, with what was seen at each size on the way down.
     let up = deep.x;
     for (let l = 3; l >= 0; l--) {
@@ -320,8 +379,8 @@ export class TintNet extends SmallNet {
       this.refine(x, t);
       up = x;
     }
-    this.conv(up, result, { relu: 0 });
-    return { w: w / 2, h: h / 2, likely: this.heap().slice(result.at / 4, result.at / 4 + (w / 2) * (h / 2) * SHADES) };
+    this.conv(up, result, { taps: 1, relu: 0 });
+    return { w: w / 2, h: h / 2, said: this.heap().subarray(result.at / 4, result.at / 4 + (w / 2) * (h / 2) * (SHADES + TRAITS)), room: this.lend(result.at) };
   }
 
   private copy(from: Plane, to: Plane): void {

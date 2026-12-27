@@ -239,9 +239,10 @@ export interface Page {
   /**
    * A page in black and white: the layer that colours it (a small JPEG,
    * tint.ts); none: it has its own colours. `v`: what made it; `of`: which
-   * letters were off its drawing (colour.ts), none when not said.
+   * letters were off its drawing (colour.ts), none when not said; `luck`:
+   * that of its series when it was made.
    */
-  tint?: { v: number; layer?: string; of?: number };
+  tint?: { v: number; layer?: string; of?: number; luck?: number };
   /** In the reader only: not read yet, its size alone is known (opening.ts). */
   hollow?: boolean;
 }

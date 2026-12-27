@@ -769,6 +769,11 @@ export function Reader({ id }: { id: string }) {
                   <Icon name="palette" size={20} /> {t(colours.on ? 'reader.colour.off' : 'reader.colour.on')}
                 </button>
               )}
+              {colours.on && (
+                <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), colours.others())}>
+                  <Icon name="shuffle" size={20} /> {t('reader.colour.others')}
+                </button>
+              )}
               <button className="sheet-item" role="menuitem" onClick={() => (setMenuOpen(false), setExportOpen(true))} disabled={!pages?.length}>
                 <Icon name="download" size={20} /> {t('reader.export')}
               </button>

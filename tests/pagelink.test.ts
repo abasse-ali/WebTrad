@@ -65,7 +65,7 @@ const side: AppSide = {
   },
   readByTesseract: async () => ({ data: { blocks: null } }),
   seeLetters: async (rgba) => [new Uint8Array(rgba.length).fill(7)],
-  seeColours: async (grey) => new Uint8Array(grey.length * 4).fill(9),
+  seeColours: async (grey) => [new Uint8Array(grey.length * 4).fill(9), new Uint8Array(0)],
 };
 
 let link: InstanceType<typeof PagesThread>;

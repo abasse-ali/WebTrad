@@ -3,9 +3,10 @@ import { bytesOf } from './bytes';
 import { logInfo, logWarn } from './log';
 import { canRunNets } from './smallnets';
 import type { Asked, NetName } from './smallnets.worker';
+import type { Drawn } from './tint';
 
 /** What a network makes of a picture whose sides are multiples of `STEP`. */
-type Runner = (pixels: Uint8ClampedArray, w: number, h: number) => Promise<Uint8Array[]>;
+type Runner = (pixels: Uint8ClampedArray, w: number, h: number, drawn?: Drawn) => Promise<Uint8Array[]>;
 
 /** The memory it takes is given back once no page has needed it for that long. */
 const IDLE = 45_000;
@@ -70,24 +71,24 @@ class NetThread {
     if (this.thread) {
       const worker = this.thread;
       await this.ask(worker, { net: this.name, file }, [file]);
-      return (pixels, w, h) => this.ask(worker, { pixels, w, h }, [pixels.buffer as ArrayBuffer]);
+      return (pixels, w, h, drawn) => this.ask(worker, { pixels, w, h, drawn }, [pixels.buffer as ArrayBuffer]);
     }
     const { NETS } = await import('./smallnets.worker');
     const run = NETS[this.name](file);
-    return async (pixels, w, h) => {
+    return async (pixels, w, h, drawn) => {
       // (The screen first.)
       await new Promise((done) => setTimeout(done, 0));
-      return run(pixels, w, h);
+      return run(pixels, w, h, drawn);
     };
   }
 
   /** What the network makes of a picture; null when the device cannot run it. */
-  async see(pixels: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array[] | null> {
+  async see(pixels: Uint8ClampedArray, w: number, h: number, drawn?: Drawn): Promise<Uint8Array[] | null> {
     this.busy++;
     clearTimeout(this.idle);
     try {
       const run = await (this.runner ??= this.start());
-      return run && (await run(pixels, w, h));
+      return run && (await run(pixels, w, h, drawn));
     } catch (err) {
       // Started again for the next page.
       this.stop('stopped');
@@ -105,5 +106,5 @@ const tint = new NetThread('tint', () => import('../assets/tint.bin?url&inline')
 /** Where the letters of a picture are, and all that is drawn with them (RGBA); null when the device cannot tell. */
 export const seeLetters = (rgba: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array[] | null> => letters.see(rgba, w, h);
 
-/** The layer of colour of a picture in black and white (one number a pixel), RGBA; null when the device cannot make it. */
-export const seeColours = async (grey: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array | null> => (await tint.see(grey, w, h))?.[0] ?? null;
+/** The layer of colour of a picture in black and white (one number a pixel), RGBA, then what is known of its series (see tint.ts); null when the device cannot make them. */
+export const seeColours = (grey: Uint8ClampedArray, w: number, h: number, drawn: Drawn): Promise<Uint8Array[] | null> => tint.see(grey, w, h, drawn);

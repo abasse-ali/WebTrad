@@ -7,6 +7,7 @@
  */
 import type { OcrResult } from './nativeocr';
 import type { NativeLine } from './plugin';
+import type { Drawn } from './tint';
 import type { visionTranslate } from './translate/llm';
 import type { Chapter } from './types';
 
@@ -42,8 +43,8 @@ export interface AppSide {
   readByTesseract(lang: string, image: HTMLCanvasElement | Blob, psm: string): Promise<OcrResult>;
   /** The two maps of a picture (see smallnets.ts); null when the device cannot run the network. */
   seeLetters(rgba: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array[] | null>;
-  /** The layer of colour of a page in black and white (see tint.ts); null when the device cannot make it. */
-  seeColours(grey: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array | null>;
+  /** The layer of colour of a page in black and white, then what is known of its series (see tint.ts); null when the device cannot make them. */
+  seeColours(grey: Uint8ClampedArray, w: number, h: number, drawn: Drawn): Promise<Uint8Array[] | null>;
 }
 
 let side: AppSide | undefined;

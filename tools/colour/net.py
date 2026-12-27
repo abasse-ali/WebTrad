@@ -1,8 +1,10 @@
 """The small network that colours black-and-white pages: 3×3 and 1×1 convolutions, ReLU, halvings, doublings (nothing the app could not run by itself, see src/lib/smallnets.ts)."""
 import torch, torch.nn as nn, torch.nn.functional as F
 
-SHADES = 48                                   # the colours it chooses from
-BLOCKS = 8                                    # of the fourteen of RepVGG-A0 at a sixteenth of the size
+SHADES = 96                                   # the colours it chooses from
+TRAITS = 8                                    # what a place is like: the same garment, in two panels, is given the same numbers
+DEEP = (2, 4, 14)                             # blocks at a quarter, an eighth, a sixteenth of the size: all those of RepVGG-A0
+FAR = (1, 2, 4, 1)                            # at a thirty-second, how far each pair of convolutions looks
 
 
 class Conv(nn.Module):
@@ -41,24 +43,24 @@ class Rep(nn.Module):
 
 
 class ColourNet(nn.Module):
-    """A grey page (0…1) → for each square of two pixels, how likely each shade is."""
-    def __init__(s, shades=SHADES, blocks=BLOCKS):
-        super().__init__()
+    """A grey page (0…1) → for each square of two pixels, how likely each shade is, then its traits."""
+    def __init__(s, shades=SHADES, traits=TRAITS, deep=DEEP, far=FAR):
+        super().__init__(); s.shades = shades
         s.stem = Rep(1, 48, 2)
-        s.s0 = nn.Sequential(Rep(48, 48, 2), Rep(48, 48))
-        s.s1 = nn.Sequential(Rep(48, 96, 2), *[Rep(96, 96) for _ in range(3)])
-        s.s2 = nn.Sequential(Rep(96, 192, 2), *[Rep(192, 192) for _ in range(blocks - 1)])
-        s.d5 = Conv(192, 192, stride=2); s.f5 = nn.Sequential(Res(192), Res(192, 2))
+        s.s0 = nn.Sequential(Rep(48, 48, 2), *[Rep(48, 48) for _ in range(deep[0] - 1)])
+        s.s1 = nn.Sequential(Rep(48, 96, 2), *[Rep(96, 96) for _ in range(deep[1] - 1)])
+        s.s2 = nn.Sequential(Rep(96, 192, 2), *[Rep(192, 192) for _ in range(deep[2] - 1)])
+        s.d5 = Conv(192, 192, stride=2); s.f5 = nn.Sequential(*[Res(192, d) for d in far])
         s.u4 = Conv(192, 128, 1); s.p4 = Conv(192, 128, 1); s.f4 = Res(128)
         s.u3 = Conv(128, 96, 1); s.f3 = Res(96); s.u2 = Conv(96, 48, 1); s.f2 = Res(48)
-        s.u1 = Conv(48, 24, 1); s.p1 = Conv(48, 24, 1); s.f1 = Res(24)
-        s.head = nn.Conv2d(24, shades, 3, 1, 1)
-        s.drop = 0.
+        s.u1 = Conv(48, 32, 1); s.p1 = Conv(48, 32, 1); s.f1 = Res(32)
+        s.head = nn.Conv2d(32, shades + traits, 1)
+        s.drop = 0.; s.mid = None              # (what it makes of the page at a sixteenth of its size, kept while it learns)
     def forward(s, x):
         up = lambda t: F.interpolate(t, scale_factor=2, mode='nearest')
         x1 = s.stem(x); x2 = s.s0(x1); x3 = s.s1(x2); x4 = s.s2(x3); x5 = s.f5(s.d5(x4))
         if s.training and s.drop: x5 = F.dropout2d(x5, s.drop); x4 = F.dropout2d(x4, s.drop)
-        y = s.f4(s.p4(x4) + up(s.u4(x5))); y = s.f3(x3 + up(s.u3(y))); y = s.f2(x2 + up(s.u2(y))); y = s.f1(s.p1(x1) + up(s.u1(y)))
+        y = s.f4(s.p4(x4) + up(s.u4(x5))); s.mid = y if s.training else None; y = s.f3(x3 + up(s.u3(y))); y = s.f2(x2 + up(s.u2(y))); y = s.f1(s.p1(x1) + up(s.u1(y)))
         return s.head(y)
     def start_from(s, file):
         """The numbers RepVGG-A0 learned on photographs (timm, MIT licence)."""
@@ -81,11 +83,6 @@ class ColourNet(nn.Module):
 def small(n): return sum(p.numel() for p in n.parameters())
 
 if __name__ == '__main__':
-    n = ColourNet(); n.start_from('E:/tmp_couleur_webtrad/repvgg_a0.pt'); n.eval(); print(small(n) / 1e6, 'M'); x = torch.rand(1, 1, 256, 256)
-    with torch.no_grad():
-        print(n(x).shape)
-        import timm; t = timm.create_model('repvgg_a0', pretrained=False); t.load_state_dict(torch.load('E:/tmp_couleur_webtrad/repvgg_a0.pt')); t.eval()
-        m = torch.tensor([.485, .456, .406])[None, :, None, None]; v = torch.tensor([.229, .224, .225])[None, :, None, None]
-        a = t.stem((x.expand(-1, 3, -1, -1) - m) / v); b = n.stem(x); print('same start', (a - b)[..., 1:-1, 1:-1].abs().max().item(), a.abs().max().item())
-        a = t.stages[1](t.stages[0](a)); b = n.s1(n.s0(b)); print((a - b)[..., 12:-12, 12:-12].abs().max().item(), a.abs().max().item())
-        w, c = n.s1[1].folded(); z = torch.rand(1, 96, 16, 16); print('folded', (F.relu(F.conv2d(z, w, c, 1, 1)) - n.s1[1](z)).abs().max().item())
+    import time
+    n = ColourNet(); n.start_from('repvgg_a0.pt'); n.eval(); print(round(small(n) / 1e6, 2), 'M')
+    with torch.no_grad(): t = time.time(); print(n(torch.rand(1, 1, 896, 640)).shape, round(time.time() - t, 2), 's')
